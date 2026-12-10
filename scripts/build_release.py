@@ -263,8 +263,8 @@ def portable(payload: Path, destination: Path) -> None:
 
 
 def zip_folder(folder: Path, target: Path, keep_parent: bool = False) -> None:
-    if keep_parent:  # an app bundle keeps its metadata with ditto
-        run("ditto", "-c", "-k", "--keepParent", folder, target)
+    if keep_parent:  # an app bundle keeps its launcher bits with ditto; its attributes stay out, or another unarchiver turns them into files inside the bundle
+        run("ditto", "-c", "-k", "--keepParent", "--norsrc", "--noextattr", "--noacl", "--noqtn", folder, target)
         return
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as bundle:
         for path in sorted(folder.rglob("*")):
@@ -285,7 +285,9 @@ def hygiene(*targets: Path) -> None:
         else:
             entries = [(path.relative_to(target).as_posix(), path.read_bytes()) for path in target.rglob("*") if path.is_file()]
         for name, data in entries:
-            if set(Path(name).parts) & forbidden or name.endswith(suffixes) or any(marker in data for marker in markers):
+            parts = Path(name).parts
+            if set(parts) & forbidden or name.endswith(suffixes) or any(marker in data for marker in markers) \
+                    or "__MACOSX" in parts or parts[-1].startswith("._"):  # stored attributes would break the app's seal under another unarchiver
                 problems.append(f"{target.name}: {name}")
     if problems:
         raise SystemExit("发布包卫生检查未通过：\n  " + "\n  ".join(problems[:20]))
