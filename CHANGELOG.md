@@ -2,6 +2,19 @@
 
 本文件记录各版本的改动，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。各版本的下载包和 SHA-256 见 [Releases](https://github.com/smkzw/meddra-browser-mac/releases)。
 
+## [0.3.3] - 2026-12-11
+
+修正安装盘窗口和指引里的两处问题，应用功能没有变化。
+
+### 修复
+
+- **安装盘窗口放进了标签页**：访达设成“始终以标签页打开”的 Mac 上，安装盘会开在现有窗口的标签页里，窗口图右侧约 26 点被那个窗口的侧边栏挡住，卡片贴着窗口右缘。窗口图从 780 点宽改为 752 点宽（920 点宽的窗口减去 166 点的侧边栏还剩 754 点），右侧的三个图标相应左移。开成独立窗口时看起来和原来一样。
+- **指引第三步的标题**：0.3.2 的《安装与配置指引》里，小标题写的是“点「仍要打开」，再点「打开」”，而在 macOS 27 上两次提示的按钮都是「仍要打开」，正文和 README 写的也是「仍要打开」。标题已改，并加了一项测试，标题或 README 再写成「再点「打开」」就失败。
+
+### 开发
+
+- 安装包测试增至 12 项，共 442 项。
+
 ## [0.3.2] - 2026-12-10
 
 修正 0.3.1 安装盘的三处问题，应用功能没有变化。
@@ -173,6 +186,7 @@
 
 - 首个源码可见的个人非商业版本。本地服务加浏览器界面，便携包一个。
 
+[0.3.3]: https://github.com/smkzw/meddra-browser-mac/releases/tag/v0.3.3
 [0.3.2]: https://github.com/smkzw/meddra-browser-mac/releases/tag/v0.3.2
 [0.3.1]: https://github.com/smkzw/meddra-browser-mac/releases/tag/v0.3.1
 [0.3.0]: https://github.com/smkzw/meddra-browser-mac/releases/tag/v0.3.0

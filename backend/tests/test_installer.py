@@ -15,11 +15,12 @@ from tempfile import TemporaryDirectory
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
-VERSION = "0.3.2"
-WINDOW = (240, 160, 780, 608)  # where the release script opens the Finder window
+VERSION = "0.3.3"
+WINDOW = (240, 160, 752, 608)  # where the release script opens the Finder window
 # The digest of layout() for the arguments above. It is what ds_store 1.3.1 (github.com/al45tair/ds_store) writes for the same
-# records, byte for byte; Finder 27 draws that window as intended. A change here means the file format changed.
-LAYOUT_SHA256 = "978cf7b05e5e850c097de30137914a280261b320063ff1bef88bdd85407210ac"
+# records, byte for byte; Finder 27 draws that window as intended. A change here means the file format changed, or VERSION did:
+# the volume's name is inside the picture's alias, so every release gets its own digest.
+LAYOUT_SHA256 = "7ccfc9c7a0212c955d648d7967461026bea3ff8be82801913ee3e88845b2780f"
 
 
 def release_build():
@@ -113,6 +114,12 @@ class InstallerPageTests(unittest.TestCase):
         command = f'xattr -dr com.apple.quarantine "/Applications/{self.build.APP_NAME}.app"'
         start = self.guide.index(command)
         self.assertIn("SHA-256", self.guide[start:start + 400])
+
+    def test_the_second_prompt_is_confirmed_with_the_same_button_in_heading_and_text(self) -> None:
+        # measured on macOS 27.0.1: the row in 「安全性」 and the prompt after it are both confirmed with 「仍要打开」
+        for page in (self.guide, (REPO / "README.md").read_text(encoding="utf-8")):
+            self.assertNotIn("再点「打开」", page)
+        self.assertRegex(self.guide, r"<h3>3\. 两次都点「仍要打开」</h3>")
 
 
 class ReleaseVersionTests(unittest.TestCase):

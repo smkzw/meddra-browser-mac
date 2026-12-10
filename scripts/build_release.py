@@ -130,10 +130,12 @@ print(done)
 DMG_FILES = ROOT / "scripts" / "dmg"  # the two pages that headless Chrome renders into the disk image
 DMG_VOLUME, GUIDE, UNBLOCK = "MedDRA Browser", "安装与配置指引.pdf", "放行入口.inetloc"
 SECURITY_PANE = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"  # where 「仍要打开」 appears
-DMG_WINDOW, DMG_PICTURE, DMG_ICON = (780, 580), ".background/background.png", 80  # window content in points; what Finder draws there
+DMG_WINDOW, DMG_PICTURE, DMG_ICON = (752, 580), ".background/background.png", 80  # window content in points; what Finder draws there
+# 752 wide, not 780: a Finder set to open folders in tabs draws the picture in a tab, beside the sidebar of the window that hosts it.
+# A 920-point window with a 166-point sidebar leaves 754. A window of its own takes exactly this size.
 DMG_PAPER = (243, 240, 234)  # the warm paper of the pages: the picture's canvas and what Finder draws where a window reaches past it
-DMG_ICONS = {  # item: Finder position, the icon's left edge and 30 points below its top edge at this icon size
-    f"{APP_NAME}.app": (100, 176), "Applications": (600, 176), GUIDE: (500, 395), UNBLOCK: (640, 395),
+DMG_ICONS = {  # item: Finder position. Measured on macOS 27 at this icon size: the 80-point tile is centred on x and runs from y - 36 to y + 44
+    f"{APP_NAME}.app": (100, 176), "Applications": (572, 176), GUIDE: (472, 395), UNBLOCK: (612, 395),
 }
 DMG_TUCKED = {".background": (1600, 900)}  # the picture's folder, which a Mac that shows hidden files would otherwise park over the title
 
