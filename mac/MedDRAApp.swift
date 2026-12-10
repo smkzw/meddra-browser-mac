@@ -45,7 +45,6 @@ private final class MedDRAApp: NSObject, NSApplicationDelegate, NSWindowDelegate
     func applicationDidFinishLaunching(_ notification: Notification) {
         window.title = title
         window.tabbingMode = .disallowed
-        window.appearance = NSAppearance(named: .aqua)
         window.minSize = NSSize(width: 830, height: 580)
         if let screen = window.screen ?? NSScreen.main {
             let available = screen.visibleFrame.insetBy(dx: 18, dy: 22)
@@ -95,7 +94,11 @@ private final class MedDRAApp: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func showStatus(_ heading: String, _ detail: String, error: Bool = false) {
         let panel = NSView()
         panel.wantsLayer = true
-        panel.layer?.backgroundColor = NSColor(srgbRed: 0.989, green: 0.973, blue: 0.95, alpha: 1).cgColor
+        panel.layer?.backgroundColor = NSColor(name: nil) { appearance in
+            // the same paper as the workbench, in both of its themes
+            let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            return dark ? NSColor(srgbRed: 0.078, green: 0.071, blue: 0.063, alpha: 1) : NSColor(srgbRed: 0.953, green: 0.941, blue: 0.918, alpha: 1)
+        }.cgColor
         let label = NSTextField(labelWithString: heading)
         label.font = .systemFont(ofSize: 24, weight: .semibold)
         let message = NSTextField(wrappingLabelWithString: detail)
@@ -177,11 +180,10 @@ private final class MedDRAApp: NSObject, NSApplicationDelegate, NSWindowDelegate
             let pipe = Pipe()
             let process = Process()
             process.executableURL = interpreter
-            process.arguments = ["-I", "-B", "-X", "utf8", payload.appendingPathComponent("scripts/run_portable_server.py").path, "--native", ready.path]
+            process.arguments = ["-I", "-B", "-X", "utf8", payload.appendingPathComponent("backend/meddra_browser/__main__.py").path, "--native", ready.path]
             process.currentDirectoryURL = state
             var env = ProcessInfo.processInfo.environment
             env["MEDDRA_BROWSER_STATE_DIR"] = state.path
-            env["MEDDRA_APP_STORE_MODE"] = Bundle.main.object(forInfoDictionaryKey: "MedDRAAppStoreCandidate") as? Bool == true ? "1" : "0"
             process.environment = env
             process.standardInput = pipe
             process.standardOutput = output
