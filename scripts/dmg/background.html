@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>安装 MedDRA Browser</title>
+<!-- Rendered by headless Chrome into the disk image window's background. The canvas is the same warm paper that Finder
+     shows past the picture's edge, so a wider window or a Finder tab sees one sheet.
+     Finder draws the icon names itself; nothing here may sit under an icon or its name. -->
+<style>
+/*{{layout}}*/
+html, body { margin: 0; width: var(--width); height: var(--height); overflow: hidden; }
+html { background: rgb(var(--paper)); }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  color: #1d1915;
+}
+.card {
+  position: absolute; left: 20px; top: 20px; box-sizing: border-box;
+  width: calc(var(--width) - 40px); height: calc(var(--height) - 40px);
+  border-radius: 20px;
+  background: linear-gradient(180deg, #f8f5ef, #efe9dd);
+  border: 1px solid rgba(29, 25, 21, 0.12);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7), 0 14px 34px -16px rgba(40, 28, 10, 0.4);
+}
+.head { position: absolute; left: 56px; top: 46px; right: 60px; display: flex; align-items: baseline; gap: 14px; }
+h1 { margin: 0; font-size: 23px; font-weight: 650; letter-spacing: 0.3px; line-height: 30px; }
+.meta { margin-left: auto; font-size: 12.5px; color: #797066; white-space: nowrap; }
+.rule { position: absolute; left: 56px; right: 60px; height: 1px; background: rgba(29, 25, 21, 0.09); top: 96px; }
+
+.arrow { position: absolute; top: calc(var(--app-y) + 9px); left: calc(var(--app-x) + 150px); width: calc(var(--apps-x) - var(--app-x) - 220px); height: 2px; background: #b4530a; opacity: 0.75; }
+.arrow::after {
+  content: ""; position: absolute; right: -1px; top: -5px; border: 6px solid transparent; border-left: 9px solid #b4530a; border-right: 0; opacity: 1;
+}
+.drag {
+  position: absolute; top: calc(var(--app-y) - 23px); left: calc(var(--app-x) + 150px); width: calc(var(--apps-x) - var(--app-x) - 220px); text-align: center;
+  font-size: 15px; font-weight: 600; color: #b4530a; white-space: nowrap;
+}
+.steps { position: absolute; left: 56px; top: calc(var(--app-y) + 106px); width: calc(var(--guide-x) - 106px); }
+.step { display: flex; gap: 12px; margin-bottom: 16px; font-size: 15px; line-height: 25px; color: #47403a; }
+.step b { font-weight: 600; color: #1d1915; }
+.step em { font-style: normal; color: #b4530a; font-weight: 600; }
+.num {
+  flex: none; width: 24px; height: 24px; border-radius: 50%; box-sizing: border-box;
+  background: #b4530a; color: #fff; font-size: 13px; font-weight: 650; line-height: 24px; text-align: center;
+}
+.foot { position: absolute; left: 56px; top: calc(var(--app-y) + 316px); right: 60px; font-size: 12.5px; color: #797066; line-height: 19px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="head"><h1>安装 MedDRA Browser</h1><div class="meta">{{meta}}</div></div>
+    <div class="rule"></div>
+
+    <div class="drag">① 拖进「应用程序」</div>
+    <div class="arrow"></div>
+
+    <div class="steps">
+      <div class="step"><div class="num">②</div><div>在「应用程序」里双击打开。<br>出现“Apple 无法验证…”提示时点<b>「完成」</b>，<br><em>不要点「移到废纸篓」</em>。</div></div>
+      <div class="step"><div class="num">③</div><div>回到这个安装盘窗口，双击<b>「放行入口」</b>，<br>在「安全性」下点<b>「仍要打开」</b>（只做一次）。</div></div>
+      <div class="step"><div class="num">④</div><div>打开后到<b>「设置」</b>选择 MedDRA 词典文件夹。</div></div>
+    </div>
+
+    <div class="foot">完整步骤与截图见「安装与配置指引」 · 应用不自带词典 · 运行时不联网</div>
+  </div>
+</body>
+</html>

@@ -43,6 +43,7 @@
 | 批量编码审阅 | 导入CSV/XLSX/XLSM或粘贴列表；分批建议可取消重试；接受、改码、拒绝、重置；批量接受精确匹配；正式清单与异常清单两种导出 | `test_import_suggest_validate_export_workflow`、`test_suggest_marks_non_current_llt_for_review`、`test_validate_pair_rejects_parent_mismatch`、`test_export_bundle_splits_confirmed_from_exceptions`、`test_to_csv_neutralizes_formula_prefixes`；实测完整流程与两份导出文件内容 |
 | 启动与分发 | Mac App、便携版复用同一启动器；同一目录只允许一个实例；原生模式随父进程退出；两个「第一步」启动文件都先回到自己的包目录再启动 | `test_portable_launch_announces_itself_and_shuts_down_cleanly`、`test_second_portable_launch_reuses_the_running_service`、`test_native_mode_reports_ready_and_exits_when_stdin_closes`、`test_mac_command_started_from_another_folder_runs_its_own_package`、`test_windows_batch_file_returns_to_its_own_folder_in_ascii_with_dos_line_endings`；实测 Mac App 构建、启动、搜索与退出（Apple 芯片原生运行；Intel 切片经 Rosetta 2 运行），便携版从主目录启动、入口页跳转、复用与退出 |
 | 请求校验 | 仅本机回环地址与同源请求可用；未知路径、方法、无法解析的请求行都返回JSON | `test_unknown_api_path_is_404`、`test_wrong_method_is_405_with_allow_header`、`test_garbage_request_line_gets_json_400`、`test_http2_request_line_gets_json_505` |
+| 安装盘与放行 | DMG 打开即是四步指引，随盘的《安装与配置指引》和「放行入口」；本地签名的 App 第一次打开一定被系统拦下，确认一次之后正常打开 | `test_no_page_keeps_an_unfilled_placeholder`、`test_the_window_layout_is_what_the_reference_library_writes`、`test_the_image_holds_the_guide_the_shortcut_and_a_sealed_app`；实测 macOS 27.0.1：Finder 窗口的背景与图标位置，被拦 → 「完成」→ 「放行入口」→ 「仍要打开」→ 启动，再次打开不再提示，`xattr` 的办法不出现提示 |
 
 ## 当前验收边界
 
@@ -50,3 +51,5 @@
 - 不含RAG/LLM建议功能；所有搜索与编码建议来自本地词典、同义词表和确定性算法。
 - 临床口语中文映射表用于检索和编码提示，未经医学团队逐条审阅；正式编码始终需要人工确认。
 - Intel Mac 切片在构建机上经 Rosetta 2 跑通了启动、建索引和接口检查，未在真实 Intel 处理器的 Mac 上运行过。Windows 便携版只校验了启动文件、包内容与字节码，未在 Windows 上运行过。
+- 安装与放行流程只在 macOS 27.0.1 上实测过，而且是以标签页方式查看的安装盘窗口；独立窗口的尺寸、macOS 12–26 的菜单和按钮名称、macOS 14 及更早的「右键 → 打开」都没有实测。应用没有 Developer ID 签名和公证，系统的安全提示无法靠打包方式避免。
+- macOS 27.0.1 上出现过双击 DMG 时系统连安装盘一起拦下的情况，原因没有查明。指引里针对它的两个办法，只有去掉 DMG 下载标记的那个实测有效。

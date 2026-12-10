@@ -2,6 +2,31 @@
 
 本文件记录各版本的改动，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。各版本的下载包和 SHA-256 见 [Releases](https://github.com/smkzw/meddra-browser-mac/releases)。
 
+## [0.3.1] - 2026-12-10
+
+安装体验的改进，应用本身没有变化：Mac App 多了一个 DMG 安装盘。
+
+### 新增
+
+- **DMG 安装盘**（`meddra-browser-mac.dmg`）：双击打开后，窗口背景就是四步指引——拖进「应用程序」→ 首次被拦时点「完成」→ 双击「放行入口」→ 配置词典。窗口里的位置和《安装与配置指引》里的示意图保持一致。
+- **《安装与配置指引》**（PDF，随安装盘提供）：安装步骤、系统提示的示意与放行方法、校验下载、配置词典、常见问题、数据位置。系统对话框是画出来的示意图，不含任何账户或桌面信息。
+- **「放行入口」**：安装盘里的一个文件，双击直接打开「系统设置 → 隐私与安全」底部的「安全性」，那里有「仍要打开」。macOS 15 起不再有“右键 → 打开”的绕过方式，这是最短的路。
+
+### 说明
+
+- 应用仍是本地签名，没有 Developer ID 签名和公证。浏览器下载后第一次打开，系统一定提示“Apple 无法验证…”，**任何打包方式都无法避免**；需要按指引确认一次，之后正常打开。想完全不提示，只有加入 Apple Developer Program、做 Developer ID 签名并公证。
+- 有的 Mac 会在双击安装盘时就先检查里面的 App，连安装盘一起拦下。指引和 README 写了这时怎么办：点「完成」后到「安全性」里放行，或先核对下载再去掉 DMG 的下载标记。
+- 指引里另写了不出现提示的办法（`xattr -dr com.apple.quarantine`），并要求先核对 SHA-256。
+
+### 开发
+
+- 构建脚本多出 DMG 一步：无头 Chrome 渲染窗口背景和指引，Finder 的窗口布局由脚本直接写出，不依赖第三方库；背景图渲染两次并逐字节比对，防止 Chrome 偶尔漏画一块；发布前的卫生检查同样覆盖 DMG 内的每一个文件。
+- 新增 9 项安装包测试（页面内容、窗口布局、用一个真实签名的小 App 打出的 DMG），共 439 项。
+
+### 已知限制
+
+- 安装、放行和 `xattr` 的流程只在 macOS 27.0.1 上实测过，而且安装盘窗口是以标签页方式查看的。独立窗口的尺寸、macOS 12–26 上的菜单和按钮名称都没有实测；指引里这部分按 Apple 的说明书写。
+
 ## [0.3.0] - 2026-12-10
 
 整体重做：后端换成紧凑的二进制快照引擎，界面重写，发布流程合并为一个脚本。
@@ -126,6 +151,7 @@
 
 - 首个源码可见的个人非商业版本。本地服务加浏览器界面，便携包一个。
 
+[0.3.1]: https://github.com/smkzw/meddra-browser-mac/releases/tag/v0.3.1
 [0.3.0]: https://github.com/smkzw/meddra-browser-mac/releases/tag/v0.3.0
 [0.2.1]: https://github.com/smkzw/meddra-browser-mac/releases/tag/v0.2.1
 [0.2.0]: https://github.com/smkzw/meddra-browser-mac/releases/tag/v0.2.0

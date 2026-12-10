@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>MedDRA Browser 安装与配置指引</title>
+<!-- Printed to the guide that ships inside the disk image. System dialogs are drawn here rather than photographed, so
+     the pictures carry no account name, no desktop and stay the same on every Mac. -->
+<style>
+@page { size: A4; margin: 15mm 17mm 15mm; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body {
+  font: 10.5pt/1.65 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  color: #1d1915; -webkit-font-smoothing: antialiased; margin: 0;
+}
+h1 { font-size: 23pt; line-height: 1.25; margin: 0 0 3mm; letter-spacing: 0.3pt; }
+h2 { font-size: 14.5pt; line-height: 1.3; margin: 8mm 0 3mm; padding-left: 10px; border-left: 4px solid #b4530a; break-after: avoid; }
+h3 { font-size: 11pt; margin: 5mm 0 2mm; break-after: avoid; }
+p { margin: 0 0 2.5mm; }
+ol, ul { margin: 0 0 3mm; padding-left: 6mm; }
+li { margin-bottom: 1.4mm; }
+b { font-weight: 600; }
+.lead { color: #797066; margin-bottom: 7mm; padding-bottom: 5mm; border-bottom: 1px solid #e5e0d7; }
+.note, .warn, .tip {
+  border-radius: 8px; padding: 3mm 4mm; margin: 3mm 0; break-inside: avoid;
+}
+.note { background: #fdeecc; border: 1px solid #f2c87a; }
+.warn { background: #fbe7e4; border: 1px solid #ebc6c1; }
+.tip { background: #e3ecf2; border: 1px solid #c9d8e1; }
+.note b, .warn b { color: #b4530a; }
+.warn b { color: #b3261e; }
+code { font: 9.5pt ui-monospace, "SF Mono", Menlo, monospace; background: #f0ece5; border-radius: 4px; padding: 0 4px; }
+pre {
+  font: 9.5pt/1.6 ui-monospace, "SF Mono", Menlo, monospace; background: #f0ece5;
+  border-radius: 8px; padding: 3mm 4mm; margin: 2mm 0 3mm; white-space: pre-wrap; word-break: break-all;
+}
+figure { margin: 4mm 0 5mm; break-inside: avoid; text-align: center; }
+figcaption { font-size: 9pt; color: #797066; margin-top: 1.5mm; }
+figure img { max-width: 100%; }
+.cols { display: flex; gap: 6mm; align-items: flex-start; }
+.cols > * { flex: 1; min-width: 0; }
+
+/* A disk image window, as Finder shows it. */
+.dmg { width: 390px; margin: 0 auto; border: 1px solid #d2cabd; border-radius: 10px; overflow: hidden; background: #fff; }
+.dmg .bar { height: 20px; background: #eae6de; display: flex; align-items: center; gap: 4px; padding-left: 7px; }
+.dmg .bar i { width: 8px; height: 8px; border-radius: 50%; background: #c9c2b7; }
+.dmg .view { position: relative; height: 290px; }
+.dmg .view > img { position: absolute; left: 0; top: 0; width: 390px; height: 290px; }
+.ico { position: absolute; width: 40px; height: 40px; }
+.lab { position: absolute; width: 120px; margin-left: -60px; text-align: center; font-size: 5.6pt; line-height: 1.25; color: #1d1915; white-space: nowrap; }
+.ico img { width: 40px; height: 40px; }
+.folder { position: relative; }
+.folder::before { content: ""; position: absolute; left: 1px; top: 7px; width: 17px; height: 6px; border-radius: 3px 3px 0 0; background: #3aa4ea; }
+.folder::after { content: ""; position: absolute; left: 0; top: 10px; width: 40px; height: 27px; border-radius: 4px; background: linear-gradient(#8ecdf6, #3aa4ea); }
+.doc { position: relative; width: 32px; height: 40px; margin: 0 auto; background: #fff; border: 1px solid #c9c2b7; border-radius: 3px; box-sizing: border-box; }
+.doc::before { content: ""; position: absolute; right: -1px; top: -1px; border: 9px solid transparent; border-top-color: #eae6de; border-right-color: #eae6de; border-radius: 0 2px 0 1px; }
+.doc span { position: absolute; left: 0; right: 0; bottom: 6px; text-align: center; font-size: 6pt; font-weight: 700; letter-spacing: 0.3px; }
+.doc.pdf span { color: #e2554a; }
+.doc.loc span { color: #797066; font-weight: 400; }
+.mark { position: absolute; font-size: 8pt; font-weight: 700; color: #b4530a; white-space: nowrap; }
+
+/* The system's warning and the Security section of System Settings. */
+.shot { display: inline-block; padding: 5mm; border-radius: 10px; border: 1px solid #e5e0d7; background: #f9f7f3; text-align: left; }
+.dialog { width: 250px; border-radius: 12px; background: #2a2a2a; color: #f1f1f1; padding: 14px 16px 16px; box-sizing: border-box; font-size: 9.5pt; line-height: 1.45; }
+.safe { width: 40px; height: 40px; border-radius: 10px; background: linear-gradient(160deg, #e6e6e6, #9c9c9c); position: relative; margin-bottom: 8px; }
+.safe::before { content: ""; position: absolute; left: 9px; top: 9px; width: 22px; height: 22px; border-radius: 50%; background: radial-gradient(circle at 50% 45%, #777 0 4px, #444 5px, #aaa 6px, #666 100%); }
+.safe::after { content: "⚠"; position: absolute; right: -8px; bottom: -8px; font-size: 17px; color: #ffd60a; text-shadow: 0 0 2px #000; }
+.dialog .t { font-weight: 700; font-size: 11pt; margin-bottom: 4px; }
+.dialog .btns { display: flex; gap: 10px; margin-top: 10px; }
+.dialog .btns span { flex: 1; text-align: center; background: #4a4a4a; border-radius: 9px; padding: 5px 0; }
+.pane { width: 390px; border-radius: 10px; background: #fff; border: 1px solid #e5e0d7; padding: 10px 12px; box-sizing: border-box; font-size: 9.5pt; }
+.pane h4 { margin: 0 0 4px; font-size: 10.5pt; }
+.pane .row { display: flex; align-items: center; gap: 7px; padding: 4px 0; }
+.pane .dot { width: 10px; height: 10px; border-radius: 50%; border: 1px solid #a79d90; box-sizing: border-box; flex: none; }
+.pane .dot.on { border: 3px solid #2f7cf6; }
+.pane .small { color: #797066; font-size: 8.5pt; line-height: 1.4; }
+.pane .go { margin-left: auto; background: #f0f0f0; border-radius: 6px; padding: 2px 8px; color: #1d1915; white-space: nowrap; }
+.hint { font-size: 9pt; color: #b4530a; font-weight: 700; margin-top: 2mm; text-align: center; }
+table { border-collapse: collapse; width: 100%; margin: 2mm 0 4mm; font-size: 10pt; break-inside: avoid; }
+thead { display: table-header-group; }
+.crop { height: 101mm; overflow: hidden; position: relative; }
+.patch { position: absolute; left: 50.5%; width: 33.7%; top: 76.3mm; height: 5.4mm; background: #fff; }
+.crop img { display: block; }
+th, td { text-align: left; padding: 1.8mm 3mm; border-bottom: 1px solid #e5e0d7; vertical-align: top; }
+th { background: #f9f7f3; font-weight: 600; white-space: nowrap; }
+td code { white-space: nowrap; }
+.foot { margin-top: 6mm; padding-top: 3mm; border-top: 1px solid #e5e0d7; font-size: 9pt; color: #797066; }
+</style>
+</head>
+<body>
+
+<h1>MedDRA Browser 安装与配置指引</h1>
+<p class="lead">适用于 macOS 12 及以上的 Mac App。安装盘里没有 MedDRA 词典，使用前需要准备自己有权使用的词典文件。</p>
+
+<h2>一、安装</h2>
+<ol>
+  <li>双击下载的 <code>meddra-browser-mac.dmg</code>，会打开下面的安装窗口。</li>
+  <li>把左边的 <b>MedDRA Browser Mac</b> 拖进右边的 <b>Applications</b>（「应用程序」）。</li>
+  <li>到「应用程序」里双击打开。安装完可以推出安装盘，但第一次打开被系统拦下时还要用到它，见第二节。</li>
+</ol>
+<figure>
+  <div class="dmg">
+    <div class="bar"><i></i><i></i><i></i></div>
+    <div class="view">
+      <img src="{{background}}" alt="">
+      <div class="ico" style="left:50px;top:73px"><img src="{{icon}}" alt=""></div><div class="lab" style="left:70px;top:116px">MedDRA Browser Mac</div>
+      <div class="ico folder" style="left:300px;top:73px"></div><div class="lab" style="left:320px;top:116px">Applications</div>
+      <div class="ico" style="left:250px;top:182px"><div class="doc pdf"><span>PDF</span></div></div><div class="lab" style="left:270px;top:224px">安装与配置指引.pdf</div>
+      <div class="ico" style="left:320px;top:182px"><div class="doc loc"><span>INETLOC</span></div></div><div class="lab" style="left:340px;top:224px">放行入口.inetloc</div>
+    </div>
+  </div>
+  <figcaption>安装窗口（示意）。窗口里的四步与本文档一致。</figcaption>
+</figure>
+<div class="tip">下载的是 <code>meddra-browser-mac-app.zip</code> 时，先用系统自带的「归档实用工具」解压，再把 App 拖进「应用程序」，后面的步骤相同。</div>
+<div class="note"><b>不要直接在安装盘里运行 App。</b> 那样每次都要重新打开 DMG，升级时也不会被替换。请先拖进「应用程序」。</div>
+
+<h2>二、第一次打开：系统的安全确认</h2>
+<p>从浏览器下载的 App 都带有“来自互联网”的标记。macOS 只对经过 Apple 开发者签名并公证的软件直接放行；MedDRA Browser 是本地签名的，没有 Apple 开发者签名和公证，所以<b>第一次打开一定会被系统拦下</b>。这不是安装包损坏，按下面三步确认一次即可，之后就可以像平常一样双击打开。</p>
+<div class="warn"><b>双击 DMG 时就被拦下？</b> 有的 Mac 会在打开安装盘之前先检查一遍里面的 App，提示“未打开…dmg / Apple 无法验证…”。点「完成」，不要点「移到废纸篓」，然后任选一种。两种做法都要先按第三节核对过下载文件，做完回到第一节继续安装：
+  <ul>
+    <li>打开「系统设置」→「隐私与安全」，滚到底部的「安全性」。那里出现带这个 DMG 文件名的「仍要打开」时，点它，再按提示点「仍要打开」或「打开」。</li>
+    <li>在「终端」里运行下面一行，去掉 DMG 的“来自互联网”标记，再双击它。路径按实际保存的位置修改。<pre>xattr -dr com.apple.quarantine ~/Downloads/meddra-browser-mac.dmg</pre></li>
+  </ul>
+</div>
+
+<h3>1. 出现提示时，点「完成」</h3>
+<figure>
+  <div class="shot">
+    <div class="dialog">
+      <div class="safe"></div>
+      <div class="t">未打开“MedDRA Browser Mac.app”</div>
+      <div>Apple 无法验证“MedDRA Browser Mac.app”是否包含可能危害 Mac 安全或泄漏隐私的恶意软件。</div>
+      <div class="btns"><span><b>完成</b></span><span>移到废纸篓</span></div>
+    </div>
+  </div>
+  <figcaption>第一次打开时的系统提示（示意）</figcaption>
+</figure>
+<p>点 <b>「完成」</b>。<span style="color:#b3261e;font-weight:600">不要点「移到废纸篓」</span>，那会把 App 删掉。</p>
+
+<h3>2. 打开放行入口</h3>
+<p>回到安装盘的窗口，双击 <b>「放行入口」</b>。它会直接打开「系统设置」里处理这件事的位置。如果安装盘已经推出，重新双击 DMG 就能看到它。</p>
+<div class="tip">也可以自己找：打开「系统设置」→「隐私与安全」，向下滚动到最底部的「安全性」。macOS 12 的名称是「系统偏好设置」→「安全性与隐私」→「通用」。</div>
+
+<h3>3. 点「仍要打开」，再点「打开」</h3>
+<figure>
+  <div class="shot">
+    <div class="pane">
+      <h4>安全性</h4>
+      <div class="row"><span class="dot on"></span>App Store 与已知开发者</div>
+      <div class="row"><span class="dot"></span>App Store</div>
+      <div class="row" style="margin-top:5px">已阻止“MedDRA Browser Mac”以保护 Mac<span class="go">仍要打开</span></div>
+      <div class="small">Apple 无法验证“MedDRA Browser Mac”是否包含可能危害 Mac 安全或泄漏隐私的恶意软件。</div>
+    </div>
+  </div>
+  <figcaption>「系统设置 → 隐私与安全」底部的「安全性」（示意）</figcaption>
+</figure>
+<p>「安全性」下面会出现一行“已阻止“MedDRA Browser Mac”以保护 Mac”，右边有 <b>「仍要打开」</b>。点它，系统会再提示一次“打开…？”，这时点 <b>「仍要打开」</b>（有的版本写作「打开」，可能要求输入登录密码或使用触控 ID）。App 随即打开，以后双击即可，不用再确认。</p>
+<div class="note"><b>看不到「仍要打开」？</b> 这一栏只在刚被拦下之后出现。先回到「应用程序」双击一次 App，出现提示后点「完成」，再看这里。如果「允许以下来源的应用程序」选的是「App Store」，请改成「App Store 与已知开发者」。</div>
+<div class="tip">macOS 14 及更早的版本还有更快的办法：在「应用程序」里右键点按（或按住 Control 点按）App，选「打开」，再点一次「打开」。</div>
+
+<h3>换一种办法：不出现任何提示</h3>
+<p>如果不想经过上面的确认，可以在「终端」里运行下面一行，去掉 App 的“来自互联网”标记，系统就不再检查它。它不会改动系统的任何安全设置，只对这一个 App 生效。</p>
+<pre>xattr -dr com.apple.quarantine "/Applications/MedDRA Browser Mac.app"</pre>
+<div class="warn"><b>先核对，再这样做。</b> 去掉标记等于告诉系统“这个文件我信过”。请只在下载自本项目的 GitHub Releases、并按第三节核对过 SHA-256 之后使用。</div>
+
+<h2>三、核对下载的文件</h2>
+<p>Releases 页面上的 <code>SHA256SUMS.txt</code> 列出了每个下载文件的 SHA-256。在下载目录打开「终端」，运行：</p>
+<pre>shasum -a 256 -c SHA256SUMS.txt</pre>
+<p>输出 <code>meddra-browser-mac.dmg: OK</code> 就说明文件与发布的一致。对不上时不要打开，重新下载。</p>
+
+<h2>四、配置词典</h2>
+<ol>
+  <li>打开 App，点右上角的齿轮（或按 <code>Alt+8</code>）进入「设置」，点 <b>「选择词典文件夹」</b>。</li>
+  <li>选择包含 <code>soc.asc</code>、<code>pt.asc</code>、<code>llt.asc</code>、<code>mdhier.asc</code> 等文件的目录；也可以选包含多个语言、多个版本的上级文件夹，应用会自己找到它们。</li>
+  <li>等索引建完，界面顶部会显示进度。之后在顶部的版本下拉框里切换版本。</li>
+</ol>
+<figure>
+  <div class="crop" style="width:150mm; border:1px solid #e5e0d7; border-radius:6px; box-sizing:border-box"><img src="{{settings}}" alt="设置页面" style="width:148mm"><i class="patch" title="隐藏截图中的版本号"></i></div>
+  <figcaption>「设置」里选择词典文件夹</figcaption>
+</figure>
+<ul>
+  <li><b>多语言</b>：同一版本的英文和中文发行文件放在同一个上级目录下时，自动合并为双语版本。</li>
+  <li><b>索引</b>：每个版本生成一个索引文件，下次直接载入；词典文件变化后会自动重建。</li>
+  <li><b>同义词表</b>：MDB4 的 <code>meddra_synonym_english.asc</code> 和 <code>meddra_synonym_chinese.asc</code> 放在词典文件夹或其上级目录时自动启用。</li>
+  <li>应用只读取词典文件，不会修改它们。移动了词典文件夹或换了电脑，回到「设置」重新选择。</li>
+</ul>
+
+<h2>五、常见问题</h2>
+<table>
+  <tr><th style="width:34%">现象</th><th>处理</th></tr>
+  <tr><td>双击安装盘（DMG）时就提示“Apple 无法验证…”</td><td>见第二节开头的说明。</td></tr>
+  <tr><td>升级到新版本后，又出现“Apple 无法验证”的提示</td><td>每份新下载的 App 都要确认一次。按第二节再做一遍即可。</td></tr>
+  <tr><td>提示“已损坏，无法打开”</td><td>App 被其他解压工具破坏了签名。改用 DMG 安装，或用系统自带的归档实用工具解压 ZIP；也可以用第二节的一行命令处理。</td></tr>
+  <tr><td>打开后要输入密码</td><td>那是系统在确认“仍要打开”，输入登录密码或用触控 ID 即可。App 本身不需要密码。</td></tr>
+  <tr><td>找不到系统文件选择窗口</td><td>把词典文件夹的路径粘贴到输入框，点「手动加入路径」。</td></tr>
+  <tr><td>提示本地服务启动失败</td><td>默认的 8765 端口被占用时应用会自动换一个端口；仍然失败时，用菜单「查看启动日志」查看原因。</td></tr>
+</table>
+
+<h3>升级、卸载与数据位置</h3>
+<p>升级时直接用新的 App 替换「应用程序」里的旧 App，词典路径配置会沿用，第一次启动会为新版建立索引。卸载时把 App 移到废纸篓；想同时清除词典路径配置、索引和日志，退出 App 后删除 <code>~/Library/Application Support/MedDRA Browser Mac</code>。外观、语言、Research Bin 和历史记录保存在浏览器里。</p>
+
+<h2>六、隐私与许可</h2>
+<p>应用只在本机运行，运行时不向外部发送任何请求，没有遥测，也不需要账号。导入的 Data Listing、编码草稿和导出文件都留在本机。MedDRA 数据适用相应的 MedDRA / MSSO / ICH 许可条款，本项目不包含也不分发这些数据；软件本身采用个人非商业许可，商业使用和机构生产环境使用需要另行取得许可。</p>
+
+<p class="foot">项目主页与问题反馈：github.com/smkzw/meddra-browser-mac · 反馈时请附上系统版本、MedDRA 版本和启动日志，不要上传词典文件或含受试者信息的内容。</p>
+
+</body>
+</html>

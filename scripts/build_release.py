@@ -1,15 +1,19 @@
-"""Build what is published: the universal Mac app and the portable folder, each as a ZIP with a checksum.
+"""Build what is published: the Mac app as a disk image that shows its installation guide and as a ZIP, and the portable
+folder as a ZIP. A checksum file covers them all.
 
     python3 scripts/build_release.py [--skip-frontend] [--only app|portable] [--sign IDENTITY]
 
-Needs Node.js for the frontend and, for the Mac app, Xcode's command line tools (swiftc, lipo, codesign, iconutil,
-sips, ditto), plus network access to fetch each pinned CPython runtime once. Artifacts and the runtime cache live in
-``build/``. The backend is standard library only, so nothing is installed into the runtimes.
+Needs Node.js for the frontend; Xcode's command line tools (swiftc, lipo, codesign, iconutil, sips, ditto, hdiutil);
+Google Chrome or Microsoft Edge to render the guide; and network access to fetch each pinned CPython runtime once.
+Artifacts and the runtime cache live in ``build/``. The backend is standard library only, so nothing is installed into the
+runtimes.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import contextlib
 import getpass
 import hashlib
 import json
@@ -18,6 +22,7 @@ from pathlib import Path
 import platform
 import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -121,6 +126,14 @@ for home, extras in zip(sys.argv[1::2], sys.argv[2::2]):  # library folder, and 
             done += 1
 print(done)
 """
+DMG_FILES = ROOT / "scripts" / "dmg"  # the two pages that headless Chrome renders into the disk image
+DMG_VOLUME, GUIDE, UNBLOCK = "MedDRA Browser", "安装与配置指引.pdf", "放行入口.inetloc"
+SECURITY_PANE = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"  # where 「仍要打开」 appears
+DMG_WINDOW, DMG_PICTURE, DMG_ICON = (780, 580), ".background/background.png", 80  # window content in points; what Finder draws there
+DMG_PAPER = (243, 240, 234)  # the warm paper of the pages: the picture's canvas and what Finder draws where a window reaches past it
+DMG_ICONS = {  # item: Finder position, the icon's left edge and 30 points below its top edge at this icon size
+    f"{APP_NAME}.app": (100, 176), "Applications": (600, 176), GUIDE: (500, 395), UNBLOCK: (640, 395),
+}
 
 
 def run(*command: object, cwd: Path | None = None, env: dict | None = None) -> str:
@@ -272,6 +285,181 @@ def zip_folder(folder: Path, target: Path, keep_parent: bool = False) -> None:
                 bundle.write(path, path.relative_to(folder.parent).as_posix())  # the permission bits travel with the entry
 
 
+def chrome() -> Path:
+    """Headless Chrome or Edge: what renders the pages of the installation guide."""
+    for name in ("Google Chrome", "Microsoft Edge"):
+        for folder in (Path("/Applications"), Path.home() / "Applications"):
+            binary = folder / f"{name}.app/Contents/MacOS/{name}"
+            if binary.is_file():
+                return binary
+    raise SystemExit("生成安装指引需要 Google Chrome 或 Microsoft Edge，在「应用程序」里没有找到。")
+
+
+def render(page: str, target: Path, kind: str, *options: str) -> None:
+    """Have headless Chrome write one page into a file: ``screenshot`` for a picture, ``print-to-pdf`` for a PDF."""
+    with tempfile.TemporaryDirectory(prefix="meddra-render-") as name:
+        source = Path(name) / "page.html"
+        source.write_text(page, encoding="utf-8")
+        run(chrome(), "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", f"--user-data-dir={name}/profile",
+            f"--{kind}={target}", *options, source.as_uri())
+
+
+def picture(path: Path, side: int | None = None) -> str:
+    """A PNG to embed in a page, shrunk to a square first when the page shows it small."""
+    with tempfile.TemporaryDirectory(prefix="meddra-picture-") as name:
+        if side:
+            run("sips", "-z", side, side, path, "--out", Path(name) / path.name)
+            path = Path(name) / path.name
+        return "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode()
+
+
+def background_page(version: str) -> str:
+    """The window picture as a page: the icon positions go in as style variables; Finder draws the icon names itself."""
+    app, applications, guide = (DMG_ICONS[name] for name in (f"{APP_NAME}.app", "Applications", GUIDE))
+    variables = {"width": DMG_WINDOW[0], "height": DMG_WINDOW[1], "app-x": app[0], "app-y": app[1], "apps-x": applications[0], "guide-x": guide[0],
+                 "paper": " ".join(str(value) for value in DMG_PAPER)}
+    css = ":root{" + "".join(f"--{key}:{value}px;" for key, value in variables.items()) + "}"
+    return (DMG_FILES / "background.html").read_text(encoding="utf-8").replace("/*{{layout}}*/", css).replace("{{meta}}", f"macOS 12 及以上 · {version}")
+
+
+def guide_page(window_picture: Path) -> str:
+    """The installation and configuration guide as a page, its pictures inside."""
+    page = (DMG_FILES / "guide.html").read_text(encoding="utf-8")
+    for key, value in ({"{{background}}": picture(window_picture), "{{icon}}": picture(ROOT / "frontend/public/brand/app-icon-1024.png", 160),
+                        "{{settings}}": picture(ROOT / "docs/screenshots/settings-light.png")}.items()):
+        page = page.replace(key, value)
+    return page
+
+
+def background(version: str, target: Path) -> None:
+    """Render the window picture at twice its size and tag it 144 dpi, so that Finder shows it at the size of the window.
+    Headless Chrome once in a while captures a page with one tile left unpainted. Two renders of one page come out byte for
+    byte the same, so a second one that differs means one of the two is broken: render again, and stop after three tries."""
+    options = ("--hide-scrollbars", f"--force-device-scale-factor=2", f"--window-size={DMG_WINDOW[0]},{DMG_WINDOW[1]}")
+    page = background_page(version)
+    with tempfile.TemporaryDirectory(prefix="meddra-picture-") as name:
+        render(page, target, "screenshot", *options)
+        for _ in (1, 2):
+            again = Path(name) / "again.png"
+            render(page, again, "screenshot", *options)
+            if again.read_bytes() == target.read_bytes():
+                break
+        else:
+            raise SystemExit("安装盘的背景图两次渲染不一致，Chrome 没有把页面画完整，请重新构建。")
+    run("sips", "--setProperty", "dpiWidth", "144", "--setProperty", "dpiHeight", "144", target)
+
+
+def guide(window_picture: Path) -> bytes:
+    """Render the guide into the PDF that lies next to the app in the disk image."""
+    with tempfile.TemporaryDirectory(prefix="meddra-guide-") as name:
+        target = Path(name) / GUIDE
+        render(guide_page(window_picture), target, "print-to-pdf", "--no-pdf-header-footer")
+        return target.read_bytes()
+
+
+def alias(volume: str, path: str) -> bytes:
+    """A version-3 Finder alias that names one file by volume and path alone, so nothing of the build machine is in it."""
+    folder, _, name = path.rpartition("/")
+
+    def tagged(number: int, data: bytes) -> bytes:
+        return struct.pack(">hh", number, len(data)) + data + b"\0" * (len(data) & 1)  # each tag starts on an even offset
+
+    def wide(number: int, text: str) -> bytes:
+        data = text.encode("utf-16be")
+        return struct.pack(">hhh", number, len(data) + 2, len(data) // 2) + data
+
+    body = b"".join([
+        struct.pack(">hQ4shIIQI14s", 0, 0, b"H+\0\0", 0, 16, 17, 0, 0, b"\0" * 14),  # a file, with no dates or ids for Finder to match
+        tagged(0, folder.encode()), struct.pack(">hhQhhQ", 16, 8, 0, 17, 8, 0), tagged(1, struct.pack(">I", 16)),  # parent, dates, folder ids
+        tagged(2, f"{volume}:{folder}:{name}".encode()), wide(14, name), wide(15, volume),
+        tagged(18, f"/{path}".encode()), tagged(19, f"/Volumes/{volume}".encode()), struct.pack(">hh", -1, 0),
+    ])
+    record = struct.pack(">4shh", b"\0\0\0\0", 0, 3) + body
+    return record[:4] + struct.pack(">h", len(record)) + record[6:]  # the record carries its own length
+
+
+def layout(volume: str, picture: str, icons: dict[str, tuple[int, int]], window: tuple[int, int, int, int]) -> bytes:
+    """A whole ``.DS_Store``: the Finder window of a disk image, as one leaf node inside the buddy allocator Finder expects.
+    The format is the one ``ds_store`` writes (github.com/al45tair/ds_store); its reader and Finder both read this output."""
+    x, y, width, height = window
+    paper = {f"backgroundColor{channel}": value / 255 for channel, value in zip(("Red", "Green", "Blue"), DMG_PAPER)}
+    records = [
+        (".", b"vSrn", b"long", struct.pack(">I", 1)),
+        (".", b"bwsp", b"blob", plistlib.dumps({
+            "ShowStatusBar": False, "WindowBounds": f"{{{{{x}, {y}}}, {{{width}, {height}}}}}", "ContainerShowSidebar": False,
+            "PreviewPaneVisibility": False, "SidebarWidth": 135, "ShowTabView": False, "ShowToolbar": False, "ShowPathbar": False, "ShowSidebar": False,
+        }, fmt=plistlib.FMT_BINARY)),
+        (".", b"icvp", b"blob", plistlib.dumps({
+            "viewOptionsVersion": 1, "backgroundType": 2, **paper,  # Finder 27 drops the whole record, picture included, when the colour keys are missing
+            "gridOffsetX": 0.0, "gridOffsetY": 0.0, "gridSpacing": 100.0, "arrangeBy": "none",
+            "showIconPreview": False, "showItemInfo": False, "labelOnBottom": True, "textSize": 13.0, "iconSize": float(DMG_ICON),
+            "scrollPositionX": 0.0, "scrollPositionY": 0.0, "backgroundImageAlias": alias(volume, picture),
+        }, fmt=plistlib.FMT_BINARY)),
+        (".", b"icvl", b"type", b"icnv"),
+    ]
+    records += [(name, b"Iloc", b"blob", struct.pack(">IIII", *point, 0xFFFFFFFF, 0xFFFF0000)) for name, point in icons.items()]
+
+    def entry(name: str, code: bytes, kind: bytes, value: bytes) -> bytes:
+        text = name.encode("utf-16be")
+        return struct.pack(">I", len(text) // 2) + text + code + kind + (struct.pack(">I", len(value)) if kind == b"blob" else b"") + value
+
+    node = struct.pack(">II", 0, len(records)) + b"".join(entry(*record) for record in sorted(records, key=lambda record: (record[0].lower(), record[1])))
+    if len(node) > 4096:
+        raise RuntimeError("安装盘的窗口布局过大")
+    data = bytearray(8192 + 8192 + 4)
+    data[:36] = struct.pack(">I4sIII16s", 1, b"Bud1", 2048, 2048, 2048, bytes.fromhex("0000100c000000870000200b00000000"))
+    data[36:56] = struct.pack(">IIIII", 2, 0, len(records), 1, 4096)  # root node (block number), levels, records, nodes, page size
+    free = {width: [1 << width] for width in (*range(6, 11), 12, *range(14, 31))}  # widths 5 and 13 are the two blocks in use
+    root = struct.pack(">II", 3, 0) + struct.pack(">256I", 2048 | 11, 32 | 5, 8192 | 13, *([0] * 253))  # block addresses: offset OR width
+    root += struct.pack(">IB4sI", 1, 4, b"DSDB", 1)  # the table of contents: one name, which is block 1
+    for width in range(32):
+        blocks = free.get(width, [])
+        root += struct.pack(">I", len(blocks)) + struct.pack(f">{len(blocks)}I", *blocks)
+    data[2052:2052 + len(root)] = root  # a block's content starts four bytes into it
+    data[8196:8196 + len(node)] = node
+    return bytes(data)
+
+
+def shortcut() -> bytes:
+    """The file that opens System Settings at 「安全性」. Gatekeeper lets it through, where it stops any script in the image."""
+    return plistlib.dumps({"URL": SECURITY_PANE})
+
+
+@contextlib.contextmanager
+def mounted(image: Path):
+    """A disk image attached read-only where nothing browses it, for the length of the block."""
+    with tempfile.TemporaryDirectory(prefix="meddra-mount-") as name:
+        run("hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", name, image)
+        try:
+            yield Path(name)
+        finally:
+            run("hdiutil", "detach", "-quiet", name)
+
+
+def mac_dmg(app: Path, target: Path, version: str) -> None:
+    """A disk image whose window is the short installation guide, holding the app, the full guide and the way to 「仍要打开」.
+    It stays unsigned: without notarization a signature only makes macOS stop the image itself before anyone can read it.
+    The app inside is locally signed, so a browser download is stopped the first time whatever the package looks like."""
+    volume = f"{DMG_VOLUME} {version}"
+    root = target.parent / "dmg"
+    (root / ".background").mkdir(parents=True)
+    shutil.copytree(app, root / app.name, symlinks=True)
+    os.symlink("/Applications", root / "Applications")
+    (root / UNBLOCK).write_bytes(shortcut())
+    background(version, root / DMG_PICTURE)
+    (root / GUIDE).write_bytes(guide(root / DMG_PICTURE))
+    (root / ".DS_Store").write_bytes(layout(volume, DMG_PICTURE, DMG_ICONS, (240, 160, DMG_WINDOW[0], DMG_WINDOW[1] + 28)))
+    unpacked = target.with_name(f"{target.stem}.folder.dmg")
+    run("hdiutil", "create", "-quiet", "-volname", volume, "-srcfolder", root, "-format", "UDZO", unpacked)
+    run("hdiutil", "convert", "-quiet", unpacked, "-format", "ULFO", "-o", target)  # converted, not created: LZFSE is a quarter smaller than zlib
+    unpacked.unlink()
+    run("hdiutil", "verify", "-quiet", target)
+    with mounted(target) as disc:
+        run("codesign", "--verify", "--deep", "--strict", disc / app.name)
+        if sorted(item.name for item in disc.iterdir()) != sorted([*DMG_ICONS, ".DS_Store", ".background"]):
+            raise SystemExit("安装盘里的内容与预期不符")
+
+
 def hygiene(*targets: Path) -> None:
     """No dictionary file, cache, development folder or build-machine path may leave in a published package."""
     forbidden = {"node_modules", ".git", ".env", "dist-info", "direct_url.json"}
@@ -282,6 +470,9 @@ def hygiene(*targets: Path) -> None:
         if target.suffix == ".zip":
             with zipfile.ZipFile(target) as bundle:
                 entries = [(info.filename, bundle.read(info)) for info in bundle.infolist()]
+        elif target.suffix == ".dmg":
+            with mounted(target) as disc:  # rglob does not descend into the "Applications" link to the real folder
+                entries = [(path.relative_to(disc).as_posix(), path.read_bytes()) for path in disc.rglob("*") if path.is_file()]
         else:
             entries = [(path.relative_to(target).as_posix(), path.read_bytes()) for path in target.rglob("*") if path.is_file()]
         for name, data in entries:
@@ -332,8 +523,8 @@ def main() -> int:
         hygiene(*[source for source, _final in made])
         for source, final in made:
             publish(source, final)
-    zips = sorted(BUILD.glob("meddra-browser-*.zip"))
-    (BUILD / "SHA256SUMS.txt").write_text("".join(f"{digest(path)}  {path.name}\n" for path in zips), encoding="utf-8")
+    artifacts = sorted([*BUILD.glob("meddra-browser-*.zip"), *BUILD.glob("meddra-browser-*.dmg")])
+    (BUILD / "SHA256SUMS.txt").write_text("".join(f"{digest(path)}  {path.name}\n" for path in artifacts), encoding="utf-8")
     for _source, final in made:
         print(final)
     print("Mac App 为本地签名，未经过 Developer ID 签名和公证。")
@@ -348,7 +539,9 @@ def assemble_and_build_app(stage, host, args, version, build) -> list[tuple[Path
     mac_app(payload, app, args.sign, version, build)
     zipped = stage / "meddra-browser-mac-app.zip"
     zip_folder(app, zipped, keep_parent=True)
-    return [(app, BUILD / app.name), (zipped, BUILD / zipped.name)]
+    image = stage / "meddra-browser-mac.dmg"
+    mac_dmg(app, image, version)
+    return [(app, BUILD / app.name), (zipped, BUILD / zipped.name), (image, BUILD / image.name)]
 
 
 def portable_edition(stage, host) -> tuple[Path, Path]:

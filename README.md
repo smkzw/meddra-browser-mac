@@ -47,18 +47,19 @@
 
 ## 下载与打开
 
-在 [Releases](https://github.com/smkzw/meddra-browser-mac/releases) 下载完整压缩包，**先解压，再打开**。
+在 [Releases](https://github.com/smkzw/meddra-browser-mac/releases) 下载。
 
 | 下载 | 适用系统 | 打开方式 |
 | --- | --- | --- |
-| `meddra-browser-mac-app.zip` | macOS 12 及以上，Apple 芯片或 Intel | 把应用拖到「应用程序」，双击打开 |
+| `meddra-browser-mac.dmg` | macOS 12 及以上，Apple 芯片或 Intel | 双击打开安装盘，按窗口里的步骤把应用拖进「应用程序」 |
+| `meddra-browser-mac-app.zip` | 同上 | **先解压**，再把应用拖进「应用程序」 |
 | `meddra-browser-portable.zip` | macOS 12 及以上；64 位 Windows 10/11 | 解压到可写目录，双击该系统的第一步文件 |
 
-两个包都自带 Python，不安装任何第三方依赖，首次启动可以离线。
+三个包都自带 Python，不安装任何第三方依赖，首次启动可以离线。
 
 ### 校验下载
 
-`SHA256SUMS.txt` 列出两个 ZIP 的 SHA-256。在下载目录运行：
+`SHA256SUMS.txt` 列出 DMG 和两个 ZIP 的 SHA-256。在下载目录运行：
 
 ```bash
 shasum -a 256 -c SHA256SUMS.txt          # macOS
@@ -67,7 +68,14 @@ certutil -hashfile meddra-browser-portable.zip SHA256   # Windows，逐个文件
 
 ### Mac App
 
-双击打开。Mac 包采用本地签名，没有 Developer ID 签名和公证，第一次打开可能提示无法验证开发者：先确认文件来自本页 Releases 并通过上面的校验，再按 [Apple 的说明](https://support.apple.com/zh-cn/102445)在「系统设置 → 隐私与安全性」处理本次打开授权。
+1. 双击 `meddra-browser-mac.dmg`，安装盘的窗口里就是四步指引。把 **MedDRA Browser Mac** 拖进 **Applications**（「应用程序」）。
+2. 到「应用程序」里双击打开。**第一次一定会被系统拦下**：Mac 包是本地签名的，没有 Developer ID 签名和公证，macOS 对所有这样下载的 App 都先提示“Apple 无法验证…”。这时点 **「完成」**，不要点「移到废纸篓」（那会删掉 App）。
+3. 回到安装盘的窗口，双击 **「放行入口」**，它会打开「系统设置 → 隐私与安全」底部的「安全性」。点 **「仍要打开」**，系统会再提示一次，再点 **「仍要打开」**（有的版本写作「打开」）。
+4. 之后就可以像平常一样双击打开。以后每换一份新下载的 App，需要再确认一次。
+
+有的 Mac 会在双击安装盘时就先拦下，提示“未打开…dmg / Apple 无法验证…”。同样点「完成」，再看「系统设置 → 隐私与安全」底部的「安全性」里有没有带 DMG 文件名的「仍要打开」；没有的话，在「终端」运行 `xattr -dr com.apple.quarantine ~/Downloads/meddra-browser-mac.dmg`（路径按实际位置修改），再双击安装盘。
+
+macOS 14 及更早的版本也可以在「应用程序」里右键点按应用，选「打开」。想完全跳过确认，可以在核对 SHA-256 之后运行 `xattr -dr com.apple.quarantine "/Applications/MedDRA Browser Mac.app"`。完整的说明、示意图和常见问题都在安装盘里的《安装与配置指引》里。
 
 关闭工作台窗口或按 `⌘Q` 会退出 App 和它启动的本地服务。
 
@@ -204,8 +212,14 @@ Mac 上是 `⌥ Option`，Windows 上是 `Alt`。
 
 ## 常见问题
 
-**打开 Mac App 时提示无法验证开发者。**
-Mac 包是本地签名的。先确认文件来自本项目的 Releases 并通过 SHA-256 校验，再按 [Apple 的说明](https://support.apple.com/zh-cn/102445)处理。
+**打开 Mac App 时提示“Apple 无法验证…”。**
+第一次打开一定会出现。点「完成」，然后回到安装盘双击「放行入口」，或在「系统设置 → 隐私与安全」底部的「安全性」点「仍要打开」。不要点「移到废纸篓」。这与 [Apple 对身份不明开发者的 App 的说明](https://support.apple.com/zh-cn/102445)一致。
+
+**双击安装盘（.dmg）时就提示“Apple 无法验证…”。**
+有的 Mac 会在打开安装盘之前先检查里面的 App。点「完成」，到「系统设置 → 隐私与安全」底部的「安全性」找带 DMG 文件名的「仍要打开」；没有时运行 `xattr -dr com.apple.quarantine` 加上 DMG 的路径，再双击。
+
+**能不能不出现这个提示？**
+装了本地签名的 App 都会出现，安装包无法避免；只有 Apple Developer ID 签名并公证才能免去。另一种办法是先核对 SHA-256，再运行 `xattr -dr com.apple.quarantine "/Applications/MedDRA Browser Mac.app"`。
 
 **版本列表里显示「缺少 zh」或「缺少 en」。**
 这个版本只找到了一种语言的词典文件。把另一种语言的同版本发行文件放到同一个上级目录下，再点「重建当前版本」或重新选择词典文件夹。
@@ -261,14 +275,14 @@ python3 scripts/benchmark.py --source "/path/to/licensed/MedDRA"
 
 ### 构建发布包
 
-需要 macOS、Xcode 命令行工具、Node.js 和 Python 3.12 及以上版本。首次构建会联网下载固定版本的 CPython，之后使用 `build/runtime` 中的缓存：
+需要 macOS、Xcode 命令行工具、Node.js 和 Python 3.12 及以上版本；安装盘的背景和指引用无头 Chrome 渲染，所以还需要 Google Chrome 或 Microsoft Edge。首次构建会联网下载固定版本的 CPython，之后使用 `build/runtime` 中的缓存：
 
 ```bash
-python3 scripts/build_release.py              # Mac App 与便携版
+python3 scripts/build_release.py              # Mac App（ZIP 与 DMG）与便携版
 python3 scripts/build_release.py --only app   # 只构建 Mac App
 ```
 
-产物在 `build/`：两个 ZIP 和 `SHA256SUMS.txt`。构建器校验 CPython 归档的 SHA-256，裁剪运行时并预编译字节码，给包内的可执行文件和整个 App 逐个签名，最后逐个文件确认包里没有词典、缓存和构建机路径。独立 Python 运行时来自 [Astral Python Build Standalone](https://github.com/astral-sh/python-build-standalone/releases)；Python 与 React 的许可文本随包保留在运行时目录和 `notices/` 中。
+产物在 `build/`：`meddra-browser-mac.dmg`、两个 ZIP 和 `SHA256SUMS.txt`。构建器校验 CPython 归档的 SHA-256，裁剪运行时并预编译字节码，给包内的可执行文件和整个 App 逐个签名，最后逐个文件确认包里没有词典、缓存和构建机路径。DMG 的窗口背景和《安装与配置指引》由 `scripts/dmg/` 里的两个页面渲染而成，Finder 的窗口布局由脚本直接写出，不依赖第三方工具。独立 Python 运行时来自 [Astral Python Build Standalone](https://github.com/astral-sh/python-build-standalone/releases)；Python 与 React 的许可文本随包保留在运行时目录和 `notices/` 中。
 
 ## 反馈
 
@@ -288,7 +302,7 @@ python3 scripts/build_release.py --only app   # 只构建 Mac App
 
 MedDRA Browser is a local, Chinese-language workbench for browsing MedDRA terms, hierarchies and SMQs, and for reviewing MedDRA coding of a data listing. It ships no dictionary: point it at ASCII distribution files you are licensed to use.
 
-1. Download `meddra-browser-mac-app.zip` (macOS 12 or later, Apple silicon or Intel) or `meddra-browser-portable.zip` (macOS 12 or later, 64-bit Windows 10/11) from [Releases](https://github.com/smkzw/meddra-browser-mac/releases), verify it against `SHA256SUMS.txt`, and extract it before opening.
+1. Download `meddra-browser-mac.dmg` (macOS 12 or later, Apple silicon or Intel) from [Releases](https://github.com/smkzw/meddra-browser-mac/releases), verify it against `SHA256SUMS.txt`, open it and drag the app to Applications. The window shows the steps. The app is locally signed, so macOS stops the first launch with “Apple 无法验证…”: click 完成 (Done), then open 「放行入口」 in the disk image and click 仍要打开 (Open Anyway). `meddra-browser-mac-app.zip` (extract first) and `meddra-browser-portable.zip` (macOS 12 or later; 64-bit Windows 10/11) are still published.
 2. Open it, go to Settings (the gear button) and choose the folder that holds your MedDRA ASCII files.
 3. Search, browse and review coding in the three tabs. Everything runs on `127.0.0.1`; the app makes no outbound requests.
 
