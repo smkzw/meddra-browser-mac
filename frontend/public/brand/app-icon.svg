@@ -1,0 +1,19 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <!-- MedDRA's hierarchy with a magnifier, on the family's accent fill. No text, flat geometry.
+       The same tile as the other apps of this author: 824 of the canvas, radius 185, a white line drawing. -->
+  <defs>
+    <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFB01F"/>
+      <stop offset="1" stop-color="#F78C00"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#fill)"/>
+  <g transform="translate(100 100) scale(0.8047)" fill="none" stroke="#FFFFFF" stroke-linecap="round" stroke-linejoin="round" stroke-width="44">
+    <!-- the root term, its two branches, a narrower term and a lens -->
+    <circle cx="490" cy="366" r="62"/>
+    <path d="M490 428v60M319 488h342M319 488v58M661 488v52"/>
+    <circle cx="319" cy="608" r="62"/>
+    <circle cx="661" cy="613" r="78"/>
+    <path d="M716 668l56 56" stroke-width="48"/>
+  </g>
+</svg>

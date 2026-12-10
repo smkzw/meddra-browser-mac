@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import plistlib
 import shutil
 import struct
@@ -95,6 +96,13 @@ class InstallerPageTests(unittest.TestCase):
             self.assertIn("核对", self.guide[start - 500:start + 400])
         start = self.guide.index(commands[0])
         self.assertIn("SHA-256", self.guide[start:start + 400])
+
+
+class ReleaseVersionTests(unittest.TestCase):
+    def test_the_interface_names_the_version_that_is_built(self) -> None:
+        package = json.loads((REPO / "frontend/package.json").read_text(encoding="utf-8"))["version"]
+        service = (REPO / "backend/meddra_browser/service.py").read_text(encoding="utf-8")
+        self.assertEqual(service.split('VERSION = "', 1)[1].split('"', 1)[0], package)
 
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("hdiutil") and shutil.which("codesign"), "the disk image needs macOS")

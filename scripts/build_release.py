@@ -507,6 +507,10 @@ def main() -> int:
     if sys.version_info < (3, 12):
         raise SystemExit("打包需要 Python 3.12+")
     version = json.loads((ROOT / "frontend/package.json").read_text(encoding="utf-8"))["version"]
+    service = (ROOT / "backend/meddra_browser/service.py").read_text(encoding="utf-8")
+    shown = service.split('VERSION = "', 1)[1].split('"', 1)[0] if 'VERSION = "' in service else None  # what the interface says about itself
+    if shown != version:
+        raise SystemExit(f"backend/meddra_browser/service.py 的 VERSION（{shown}）与 frontend/package.json 的版本 {version} 不一致，先改成同一个版本号。")
     build = os.environ.get("MEDDRA_BUILD_NUMBER") or run("git", "rev-list", "--count", "HEAD").strip()
     host = "macos-arm64" if platform.machine() == "arm64" else "macos-x86_64"
     CACHE.mkdir(parents=True, exist_ok=True)

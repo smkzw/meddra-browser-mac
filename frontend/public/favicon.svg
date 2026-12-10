@@ -1,16 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- The app icon at favicon size: the same tile and a bolder drawing of the hierarchy, so it stays legible at 16 px. -->
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#FFB84D"/>
-      <stop offset="0.45" stop-color="#FF9900"/>
-      <stop offset="1" stop-color="#E68A00"/>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFB01F"/>
+      <stop offset="1" stop-color="#F78C00"/>
     </linearGradient>
   </defs>
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#g)"/>
-  <circle cx="32" cy="20" r="5" fill="#fff"/>
-  <circle cx="20" cy="44" r="5" fill="#fff"/>
-  <circle cx="44" cy="44" r="5" fill="#fff"/>
-  <path d="M32 25v8M27 33h10M25 40l-3 2M39 40l3 2" stroke="#fff" stroke-width="3" stroke-linecap="round" fill="none"/>
-  <circle cx="46" cy="46" r="7" fill="none" stroke="#fff" stroke-width="3"/>
-  <path d="M51 51l5 5" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+  <rect x="2" y="2" width="60" height="60" rx="13.5" fill="url(#g)"/>
+  <g fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="32" cy="19" r="6"/>
+    <path d="M32 25v7M18 32h28M18 32v5M46 32v5"/>
+    <circle cx="18" cy="43" r="6"/>
+    <circle cx="45" cy="44" r="7.5"/>
+    <path d="M50.5 49.5l5 5" stroke-width="4"/>
+  </g>
 </svg>
