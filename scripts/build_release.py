@@ -28,6 +28,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD, CACHE = ROOT / "build", ROOT / "build" / "runtime"
@@ -134,6 +135,7 @@ DMG_PAPER = (243, 240, 234)  # the warm paper of the pages: the picture's canvas
 DMG_ICONS = {  # item: Finder position, the icon's left edge and 30 points below its top edge at this icon size
     f"{APP_NAME}.app": (100, 176), "Applications": (600, 176), GUIDE: (500, 395), UNBLOCK: (640, 395),
 }
+DMG_TUCKED = {".background": (1600, 900)}  # the picture's folder, which a Mac that shows hidden files would otherwise park over the title
 
 
 def run(*command: object, cwd: Path | None = None, env: dict | None = None) -> str:
@@ -316,9 +318,10 @@ def picture(path: Path, side: int | None = None) -> str:
 def background_page(version: str) -> str:
     """The window picture as a page: the icon positions go in as style variables; Finder draws the icon names itself."""
     app, applications, guide = (DMG_ICONS[name] for name in (f"{APP_NAME}.app", "Applications", GUIDE))
-    variables = {"width": DMG_WINDOW[0], "height": DMG_WINDOW[1], "app-x": app[0], "app-y": app[1], "apps-x": applications[0], "guide-x": guide[0],
-                 "paper": " ".join(str(value) for value in DMG_PAPER)}
-    css = ":root{" + "".join(f"--{key}:{value}px;" for key, value in variables.items()) + "}"
+    lengths = {"width": DMG_WINDOW[0], "height": DMG_WINDOW[1], "app-x": app[0], "app-y": app[1], "apps-x": applications[0], "guide-x": guide[0]}
+    paper = " ".join(str(value) for value in DMG_PAPER)
+    # lengths take px; the colour takes no unit, and with one the browser drops the rule that uses it
+    css = ":root{" + "".join(f"--{key}:{value}px;" for key, value in lengths.items()) + f"--paper:{paper};}}"
     return (DMG_FILES / "background.html").read_text(encoding="utf-8").replace("/*{{layout}}*/", css).replace("{{meta}}", f"macOS 12 及以上 · {version}")
 
 
@@ -346,7 +349,22 @@ def background(version: str, target: Path) -> None:
                 break
         else:
             raise SystemExit("安装盘的背景图两次渲染不一致，Chrome 没有把页面画完整，请重新构建。")
+    if any(abs(value - wanted) > 1 for value, wanted in zip(corner(target.read_bytes()), DMG_PAPER)):
+        raise SystemExit("安装盘背景图的画角不是纸色：页面里的颜色没有生效。")
     run("sips", "--setProperty", "dpiWidth", "144", "--setProperty", "dpiHeight", "144", target)
+
+
+def corner(png: bytes) -> tuple[int, ...]:
+    """The first pixel of an 8-bit PNG, read without undoing any filter: no row lies above it and nothing to its left."""
+    depth, colours = png[24], png[25]
+    if depth != 8 or colours not in (2, 6):
+        raise RuntimeError(f"不认识的背景图格式：{depth} 位深，颜色类型 {colours}。")
+    size = 4 if colours == 6 else 3
+    offset = 8
+    while png[offset + 4:offset + 8] != b"IDAT":
+        offset += 12 + struct.unpack(">I", png[offset:offset + 4])[0]
+    line = zlib.decompressobj().decompress(png[offset + 8:], size + 1)  # the first row's filter byte, then its first pixel
+    return tuple(line[1:size + 1])
 
 
 def guide(window_picture: Path) -> bytes:
@@ -397,7 +415,7 @@ def layout(volume: str, picture: str, icons: dict[str, tuple[int, int]], window:
         }, fmt=plistlib.FMT_BINARY)),
         (".", b"icvl", b"type", b"icnv"),
     ]
-    records += [(name, b"Iloc", b"blob", struct.pack(">IIII", *point, 0xFFFFFFFF, 0xFFFF0000)) for name, point in icons.items()]
+    records += [(name, b"Iloc", b"blob", struct.pack(">IIII", *point, 0xFFFFFFFF, 0xFFFF0000)) for name, point in {**icons, **DMG_TUCKED}.items()]
 
     def entry(name: str, code: bytes, kind: bytes, value: bytes) -> bytes:
         text = name.encode("utf-16be")

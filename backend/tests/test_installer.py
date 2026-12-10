@@ -9,16 +9,17 @@ import plistlib
 import shutil
 import struct
 import sys
+import zlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 WINDOW = (240, 160, 780, 608)  # where the release script opens the Finder window
 # The digest of layout() for the arguments above. It is what ds_store 1.3.1 (github.com/al45tair/ds_store) writes for the same
 # records, byte for byte; Finder 27 draws that window as intended. A change here means the file format changed.
-LAYOUT_SHA256 = "2ae5efdba4dcce2f6bd5e4b82bf3c413ad40848342e0f0f41ba805320a5a0a4a"
+LAYOUT_SHA256 = "978cf7b05e5e850c097de30137914a280261b320063ff1bef88bdd85407210ac"
 
 
 def release_build():
@@ -51,6 +52,8 @@ class InstallerPageTests(unittest.TestCase):
         self.assertIn(f"--app-y:{positions[self.app][1]}px;", self.window)
         self.assertIn(f"--width:{self.build.DMG_WINDOW[0]}px;--height:{self.build.DMG_WINDOW[1]}px;", self.window)
         self.assertIn(VERSION, self.window)
+        paper = " ".join(str(value) for value in self.build.DMG_PAPER)
+        self.assertIn(f"--paper:{paper};}}", self.window)  # a colour takes no unit: with px the browser drops the rule that uses it
 
     def test_the_window_layout_is_what_the_reference_library_writes(self) -> None:
         data = self.build.layout(f"MedDRA Browser {VERSION}", self.build.DMG_PICTURE, self.build.DMG_ICONS, WINDOW)
@@ -69,6 +72,23 @@ class InstallerPageTests(unittest.TestCase):
         for channel in ("Red", "Green", "Blue"):
             self.assertIn(f"backgroundColor{channel}".encode(), data)
         self.assertIn("rgb(var(--paper))", self.window)  # the page and Finder paint the same paper past the picture
+        for name, point in build.DMG_TUCKED.items():  # out of the window, where a Mac that shows hidden files cannot park it over the title
+            self.assertGreater(point[0], build.DMG_WINDOW[0])
+            self.assertIn(name.encode("utf-16be"), data)
+            self.assertIn(struct.pack(">IIII", *point, 0xFFFFFFFF, 0xFFFF0000), data)
+
+    def test_corner_reads_the_first_pixel_whatever_filters_the_rows_use(self) -> None:
+        def png(colours: int, *rows: tuple[int, bytes]) -> bytes:
+            def chunk(kind: bytes, data: bytes) -> bytes:
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 2, 2, 8, colours, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(b"".join(bytes([kind]) + row for kind, row in rows))) + chunk(b"IEND", b""))
+
+        for colours, tail in ((2, b""), (6, b"\xff")):
+            first = bytes(self.build.DMG_PAPER) + tail
+            # none, Sub and Paeth: each leaves the first pixel of the first row as it was written
+            data = png(colours, (0, first + bytes(4)), (1, bytes(8)), (4, bytes(8)))
+            self.assertEqual(self.build.corner(data), self.build.DMG_PAPER + ((255,) if colours == 6 else ()))
 
     def test_the_shortcut_opens_the_security_section(self) -> None:
         self.assertEqual(plistlib.loads(self.build.shortcut()), {"URL": self.build.SECURITY_PANE})
@@ -82,19 +102,16 @@ class InstallerPageTests(unittest.TestCase):
     def test_the_guide_finishes_the_warning_and_never_sends_the_app_to_the_trash(self) -> None:
         for page in (self.window, self.guide):
             self.assertIn("「完成」", page)
-            self.assertIn("不要点「移到废纸篓」", page)
+            self.assertIn("不要点", page)
+            self.assertIn("「移到废纸篓」", page)
         self.assertIn("Apple 无法验证", self.guide)
-        # the image itself can be stopped before anyone reads the guide in it
-        self.assertIn("双击 DMG 时就被拦下", self.guide)
-        self.assertIn('xattr -dr com.apple.quarantine ~/Downloads/meddra-browser-mac.dmg', self.guide)
+        # macOS 27 makes 「移到废纸篓」 the blue default button, so Enter picks it
+        self.assertIn("不要直接按回车", self.guide)
+        self.assertIn('class="default">移到废纸篓', self.guide)
 
-    def test_each_terminal_way_targets_its_own_file_and_asks_for_the_checksum_first(self) -> None:
-        commands = (f'xattr -dr com.apple.quarantine "/Applications/{self.build.APP_NAME}.app"',  # the installed app
-                    "xattr -dr com.apple.quarantine ~/Downloads/meddra-browser-mac.dmg")  # the image a Mac stopped before its window
-        for command in commands:  # the warning comes before the one for the image and after the one for the app
-            start = self.guide.index(command)
-            self.assertIn("核对", self.guide[start - 500:start + 400])
-        start = self.guide.index(commands[0])
+    def test_the_terminal_way_targets_the_installed_app_and_asks_for_the_checksum_first(self) -> None:
+        command = f'xattr -dr com.apple.quarantine "/Applications/{self.build.APP_NAME}.app"'
+        start = self.guide.index(command)
         self.assertIn("SHA-256", self.guide[start:start + 400])
 
 
@@ -134,6 +151,7 @@ class InstallerImageTests(unittest.TestCase):
                 picture = build.run("sips", "-g", "pixelWidth", "-g", "pixelHeight", "-g", "dpiWidth", disc / build.DMG_PICTURE)
                 for line in (f"pixelWidth: {build.DMG_WINDOW[0] * 2}", f"pixelHeight: {build.DMG_WINDOW[1] * 2}", "dpiWidth: 144"):
                     self.assertIn(line, picture)
+                self.assertEqual(build.corner((disc / build.DMG_PICTURE).read_bytes())[:3], build.DMG_PAPER)  # the page's colour reached the picture
                 build.run("codesign", "--verify", "--deep", "--strict", disc / f"{build.APP_NAME}.app")
 
 

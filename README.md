@@ -69,11 +69,9 @@ certutil -hashfile meddra-browser-portable.zip SHA256   # Windows，逐个文件
 ### Mac App
 
 1. 双击 `meddra-browser-mac.dmg`，安装盘的窗口里就是四步指引。把 **MedDRA Browser Mac** 拖进 **Applications**（「应用程序」）。
-2. 到「应用程序」里双击打开。**第一次一定会被系统拦下**：Mac 包是本地签名的，没有 Developer ID 签名和公证，macOS 对所有这样下载的 App 都先提示“Apple 无法验证…”。这时点 **「完成」**，不要点「移到废纸篓」（那会删掉 App）。
+2. 到「应用程序」里双击打开。**第一次一定会被系统拦下**：Mac 包是本地签名的，没有 Developer ID 签名和公证，macOS 对所有这样下载的 App 都先提示“Apple 无法验证…”。这时点 **「完成」**。不要点「移到废纸篓」，那会删掉 App；它是蓝色的默认按钮，不要直接按回车。
 3. 回到安装盘的窗口，双击 **「放行入口」**，它会打开「系统设置 → 隐私与安全」底部的「安全性」。点 **「仍要打开」**，系统会再提示一次，再点 **「仍要打开」**（有的版本写作「打开」）。
 4. 之后就可以像平常一样双击打开。以后每换一份新下载的 App，需要再确认一次。
-
-有的 Mac 会在双击安装盘时就先拦下，提示“未打开…dmg / Apple 无法验证…”。同样点「完成」，再看「系统设置 → 隐私与安全」底部的「安全性」里有没有带 DMG 文件名的「仍要打开」；没有的话，在「终端」运行 `xattr -dr com.apple.quarantine ~/Downloads/meddra-browser-mac.dmg`（路径按实际位置修改），再双击安装盘。
 
 macOS 14 及更早的版本也可以在「应用程序」里右键点按应用，选「打开」。想完全跳过确认，可以在核对 SHA-256 之后运行 `xattr -dr com.apple.quarantine "/Applications/MedDRA Browser Mac.app"`。完整的说明、示意图和常见问题都在安装盘里的《安装与配置指引》里。
 
@@ -215,8 +213,8 @@ Mac 上是 `⌥ Option`，Windows 上是 `Alt`。
 **打开 Mac App 时提示“Apple 无法验证…”。**
 第一次打开一定会出现。点「完成」，然后回到安装盘双击「放行入口」，或在「系统设置 → 隐私与安全」底部的「安全性」点「仍要打开」。不要点「移到废纸篓」。这与 [Apple 对身份不明开发者的 App 的说明](https://support.apple.com/zh-cn/102445)一致。
 
-**双击安装盘（.dmg）时就提示“Apple 无法验证…”。**
-有的 Mac 会在打开安装盘之前先检查里面的 App。点「完成」，到「系统设置 → 隐私与安全」底部的「安全性」找带 DMG 文件名的「仍要打开」；没有时运行 `xattr -dr com.apple.quarantine` 加上 DMG 的路径，再双击。
+**双击安装盘（.dmg）时就被拦下。**
+点「完成」，先核对下载，再在「终端」运行 `xattr -dr com.apple.quarantine` 加上 DMG 的路径，然后重新双击。
 
 **能不能不出现这个提示？**
 装了本地签名的 App 都会出现，安装包无法避免；只有 Apple Developer ID 签名并公证才能免去。另一种办法是先核对 SHA-256，再运行 `xattr -dr com.apple.quarantine "/Applications/MedDRA Browser Mac.app"`。

@@ -23,7 +23,7 @@ from . import dictionary as dic
 from . import engine as eng
 
 APP_NAME = "MedDRA Browser"
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 HOST = "127.0.0.1"
 DIST = dic.ROOT / "frontend" / "dist"
 CHECK_INTERVAL = 3.0  # seconds between comparisons of the source files with the loaded index
