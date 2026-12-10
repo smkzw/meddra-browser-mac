@@ -1,6 +1,6 @@
 # MDB功能覆盖矩阵
 
-日期：2026-07-02
+日期：2026-12-10（2026-07-02 版本随 0.3.0 重写后更新）
 
 ## 来源
 
@@ -10,36 +10,43 @@
 
 ## 覆盖状态
 
+「测试」一栏是 `backend/tests` 中的单元与接口测试，全部使用仓库内的合成词典；「实测」指在真实 MedDRA 29.1 双语词典上用浏览器逐项操作核对。
+
 | MDB功能/交互 | 当前实现 | 验证方式 |
 |---|---|---|
-| 本地载入MedDRA文件 | 后端扫描本地MedDRA目录，自动发现完整中英文版本，SQLite缓存按版本命名 | `test_release_discovery_keeps_29_0_as_test_fixture_not_hardcoded_default`、`test_status_and_version_discovery` |
-| 版本选择 | 顶部“MedDRA版本”下拉框；默认最新完整中英文版本，29.0仅为测试夹具 | API状态测试、Playwright版本下拉检查 |
-| 中文界面 | 所有应用导航、按钮、提示和功能区为中文 | Playwright中文标签检查 |
-| 英文/中文/双语显示和搜索 | 顶部中文/英文/双语切换，API按mode筛选字段 | 后端搜索测试、Playwright模式切换 |
-| SOC层级浏览 | 左侧SOC树，按`intl_ord.asc`官方顺序展示，可逐级展开 | `test_tree_and_analysis_endpoints_data`、Playwright树展开 |
-| SMQ层级浏览 | 左侧SMQ树，SMQ详情区展示子SMQ和内容术语 | `test_smq_search_details_and_export_support`、Playwright SMQ打开 |
-| 术语搜索结果分组 | 完全匹配、词序变体、同义词扩展、包含、开头/结尾、代码、模糊候选 | `test_search_categories_code_and_soc_filter`、`test_fuzzy_search_is_labeled_and_scores_typo` |
-| 代码查询 | 独立“代码查询”模块和通用搜索代码匹配 | `test_search_categories_code_and_soc_filter`、Playwright代码查询 |
-| SOC过滤 | 搜索模块SOC下拉过滤 | `test_search_categories_code_and_soc_filter`、Playwright搜索过滤 |
-| Go to Browser/打开详情 | 搜索结果、代码结果、树节点均可打开右侧详情 | `test_browse_details_analysis_and_copy_source_fields`、Playwright结果打开 |
-| 详情/出现位置 | 右侧详情显示主SOC/次SOC、HLGT、HLT、PT出现路径 | `test_golden_terms_have_bilingual_names_and_hierarchy`、Playwright详情检查 |
-| Hierarchy Analysis | API返回术语所有层级出现路径；前端详情区直接展示 | `test_browse_details_analysis_and_copy_source_fields` |
-| SMQ搜索 | 右侧SMQ搜索，支持SMQ名称、SMQ代码和SMQ内容术语代码 | `test_smq_search_details_and_export_support`、Playwright SMQ搜索 |
-| SMQ Analysis | API返回术语的SMQ成员关系；前端详情区展示广义/狭义和状态 | `test_browse_details_analysis_and_copy_source_fields` |
-| SMQ广义/狭义和非活动状态 | `smq_content.asc` scope 1/2映射为广义/狭义，状态显示有效/非活动 | `test_smq_scope_examples`、SMQ详情测试 |
-| SMQ导出 | SMQ详情区导出CSV，包含scope/status字段 | `test_smq_search_details_and_export_support`、Playwright下载检查 |
-| 高级搜索 | 两个查询字段；包含、开头为、完全等于、结尾为；AND/OR/NOT | `test_advanced_search_boolean`、`test_advanced_search_boolean_variants` |
-| 同义词列表和开关 | 搜索选项可启用/关闭同义词；设置页可预览中/英文同义词表 | `test_synonym_list_endpoint`、Playwright设置页检查 |
-| 忽略变音符号 | 搜索选项“忽略变音符号”，后端normalize支持unicode去除变音符号 | 搜索API测试覆盖，Playwright选项检查 |
-| 清除/取消 | 搜索模块提供“清除”和“取消”按钮；取消使用AbortController | Playwright交互检查 |
-| VCR/历史导航 | 历史记录模块保留操作记录，搜索区提供上一条/下一条搜索导航 | Playwright历史检查 |
-| 复制术语/复制代码 | 详情区提供复制代码、复制术语按钮 | Playwright按钮可见性检查 |
-| Research Bin | 搜索结果加入、移除、清空，支持JSON/CSV导出和导入 | Playwright端到端导出检查 |
-| 导出搜索结果 | 搜索结果导出CSV | Playwright下载检查 |
-| 模糊查询说明 | 模糊结果独立分组，显示分数、匹配字段和建议原因 | `test_fuzzy_search_is_labeled_and_scores_typo`、Playwright模糊查询 |
+| 本地载入MedDRA文件 | 扫描本地MedDRA目录，自动发现各语言版本并合并为双语版本；每个版本一个紧凑索引快照，词典文件变化后自动重建 | `test_fixture_dictionary_yields_one_complete_release`、`test_merge_releases_combines_one_language_per_root_into_a_bilingual_release`、`test_scan_sources_visits_every_configured_root_in_order` |
+| 版本选择 | 顶部版本下拉框，默认最新可用版本 | `test_default_selects_the_newest_usable_release`、`test_releases_list_fixture_version`；实测 29.1 与 29.0 来回切换 |
+| 中文界面 | 所有导航、按钮、提示为中文 | 实测 |
+| 英文/中文/双语显示和搜索 | 顶部中文/英文/双语切换，检索按显示语言进行 | `test_mode_en_ignores_chinese_names`、`test_mode_zh_ignores_english_names` |
+| SOC层级浏览 | 左侧SOC树按 `intl_ord.asc` 官方顺序展示，可筛选、逐级展开；卡片逐级下钻 | `test_tree_soc_roots_follow_official_order`、`test_tree_children_of_a_soc_node`；实测 SOC→HLGT→HLT→PT→LLT |
+| SMQ层级浏览 | 左侧SMQ树与子SMQ卡片，SMQ详情区展示子SMQ和内容术语 | `test_tree_smq_roots_and_children`、`test_smq_details_of_sub_smq`；实测 |
+| 术语搜索结果分组 | 完全匹配、词序变体、同义词扩展、包含匹配、代码匹配、模糊候选、SMQ匹配；分组按最高分排序 | `test_exact_headache_hits_pt_only_at_score_100`、`test_word_order_variant_lands_in_lexical_at_94`、`test_contains_buried_match_scores_below_word_start`、`test_a_weak_synonym_expansion_follows_the_literal_hits` |
+| 口语与错拼检索 | 临床口语中文映射、MDB4同义词替换、相邻字母颠倒 | `test_clinical_alias_touteng_finds_every_zh_headache_name`、`test_clinical_alias_xinhuang_finds_palpitations`、`test_chinese_synonym_group_rewrites_shidao_to_shiguan`、`test_transposed_letters_reach_91`；实测「心口疼」「拉肚子」「心梗」 |
+| 代码查询 | 在搜索框输入代码；8位代码自动打开该术语详情 | `test_exact_code_match_scores_100`、`test_code_prefix_lists_every_pt_in_code_order`、`test_code_lookup_prefers_pt_over_shared_llt_code` |
+| SOC过滤 | 搜索区SOC下拉过滤，含LLT继承父级PT的SOC | `test_soc_filter_keeps_primary_and_secondary_soc_terms`、`test_llt_inherits_parent_soc_in_filter` |
+| 非当前LLT处理 | 默认列出并标注，可关闭；编码时不能作为正式编码 | `test_non_current_llt_is_listed_and_marked_by_default`、`test_non_current_llt_is_dropped_when_disabled`、`test_validate_pair_rejects_non_current_llt` |
+| 打开详情 | 搜索结果、代码查询、树节点和卡片均可打开右侧详情；窄窗口为抽屉 | `test_details_pt_with_hierarchies_parents_children_smq`、`test_details_unknown_term_is_404`；实测 |
+| Hierarchy Analysis | 详情区显示术语的全部层级路径，主SOC与次SOC分列，可导出CSV | `test_details_pt_with_hierarchies_parents_children_smq`；实测导出 |
+| SMQ搜索 | 支持SMQ名称、SMQ代码、内容术语代码和SMQ说明 | `test_smq_search_by_name`、`test_smq_group_requires_the_smq_level` |
+| SMQ Analysis | 详情区显示术语的SMQ成员关系、广义/狭义范围和状态 | `test_details_pt_with_hierarchies_parents_children_smq`；实测 |
+| SMQ广义/狭义和非活动状态 | `smq_content.asc` 的 scope 1/2/0 映射为广义/狭义/子级SMQ，状态显示有效/非活动 | `test_smq_details_of_sub_smq`；实测 |
+| SMQ导出 | SMQ详情区导出CSV，包含scope与status字段 | 实测导出 |
+| 高级搜索 | 两个条件；包含、开头为、完全等于、结尾为；AND/OR/NOT；切换版本后自动重查 | `test_advanced_search_begins_operator`、`test_advanced_search_ends_operator`、`test_advanced_search_blank_conditions_match_nothing`；实测 |
+| 同义词列表和开关 | 搜索选项可开关同义词表；设置页按同义词组预览中/英文同义词表 | `test_synonyms_chinese_sorted_by_group_then_phrase`、`test_include_synonyms_false_drops_the_synonym_group`；实测 |
+| 忽略变音符号 | 搜索选项「忽略变音符号」 | `test_normalize_text_strips_diacritics_and_maps_beta`、`test_normalize_text_keeps_accents_when_asked` |
+| 清除/取消 | 搜索中可取消；顶部按钮清空搜索与筛选 | 实测 |
+| VCR/历史导航 | 历史抽屉保留最近100条操作；搜索区提供上一条/下一条 | 实测 |
+| 复制术语/复制代码 | 详情区提供复制代码、复制术语按钮 | 实测 |
+| Research Bin | 搜索结果、卡片和详情加入或移除，支持筛选、JSON/CSV导入导出、清空 | `test_export_csv_prepends_bom_and_disposition`、`test_export_csv_neutralizes_formula_cells`；实测导入导出 |
+| 导出搜索结果 | 搜索结果与高级搜索结果导出CSV | 实测 |
+| 模糊查询说明 | 模糊结果独立分组，显示分数、匹配字段和原因 | `test_fuzzy_score_returns_91_for_a_transposition`、`test_missing_letter_stays_above_the_fuzzy_threshold` |
+| 批量编码审阅 | 导入CSV/XLSX/XLSM或粘贴列表；分批建议可取消重试；接受、改码、拒绝、重置；批量接受精确匹配；正式清单与异常清单两种导出 | `test_import_suggest_validate_export_workflow`、`test_suggest_marks_non_current_llt_for_review`、`test_validate_pair_rejects_parent_mismatch`、`test_export_bundle_splits_confirmed_from_exceptions`、`test_to_csv_neutralizes_formula_prefixes`；实测完整流程与两份导出文件内容 |
+| 启动与分发 | Mac App、便携版复用同一启动器；同一目录只允许一个实例；原生模式随父进程退出；两个「第一步」启动文件都先回到自己的包目录再启动 | `test_portable_launch_announces_itself_and_shuts_down_cleanly`、`test_second_portable_launch_reuses_the_running_service`、`test_native_mode_reports_ready_and_exits_when_stdin_closes`、`test_mac_command_started_from_another_folder_runs_its_own_package`、`test_windows_batch_file_returns_to_its_own_folder_in_ascii_with_dos_line_endings`；实测 Mac App 构建、启动、搜索与退出（Apple 芯片原生运行；Intel 切片经 Rosetta 2 运行），便携版从主目录启动、入口页跳转、复用与退出 |
+| 请求校验 | 仅本机回环地址与同源请求可用；未知路径、方法、无法解析的请求行都返回JSON | `test_unknown_api_path_is_404`、`test_wrong_method_is_405_with_allow_header`、`test_garbage_request_line_gets_json_400`、`test_http2_request_line_gets_json_505` |
 
 ## 当前验收边界
 
-- Mac App打包尚未开始；按计划在Web版验收后再做。
-- v1不含RAG/LLM建议功能；所有搜索结果来自本地词典、同义词表和确定性算法。
-- 当前自动计数断言只针对MedDRA 29.0本地测试夹具；新版本导入后应新增对应版本的计数夹具或验收记录。
+- 自动测试使用合成词典（版本号 9.9），不依赖任何真实 MedDRA 文件；真实词典上的数字来自 `scripts/benchmark.py` 与人工实测。
+- 不含RAG/LLM建议功能；所有搜索与编码建议来自本地词典、同义词表和确定性算法。
+- 临床口语中文映射表用于检索和编码提示，未经医学团队逐条审阅；正式编码始终需要人工确认。
+- Intel Mac 切片在构建机上经 Rosetta 2 跑通了启动、建索引和接口检查，未在真实 Intel 处理器的 Mac 上运行过。Windows 便携版只校验了启动文件、包内容与字节码，未在 Windows 上运行过。
