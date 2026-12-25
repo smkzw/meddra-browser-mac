@@ -89,7 +89,7 @@ public enum ClinicalLinguistics {
     public static func compoundSegments(_ text: String) -> [String] {
         if let parts = known[text] { return parts }
         if let trend = ["升高","降低","下降","增高","减低","上升"].first(where:text.hasSuffix) {
-            let bases = text.dropLast(trend.count).split(whereSeparator: { "/、及和".contains($0) }).map { $0.trimmingCharacters(in:.whitespaces) }
+            let bases = text.dropLast(trend.count).split(whereSeparator: { "/／、及和".contains($0) }).map { $0.trimmingCharacters(in:.whitespaces) }
             if (2...6).contains(bases.count), bases.allSatisfy({ indicators.contains($0.uppercased()) }),
                !indicators.contains(bases.joined(separator:"/").uppercased()) {
                 return bases.map { $0 + trend }

@@ -824,6 +824,9 @@ final class CodingState {
     var mapperMode: ColumnMapperMode = .newImport
     var session: CodingSession?
     var summary: CodingSummary?
+    var diffSummary: CodingDiffSummary?
+    var diffs: [String:CodingDiff] = [:]
+    var diffFilter: DiffFilter = .all
     var sourceFilename: String = ""
     var boundDictionary: DictionaryIdentity?
     var sessionStatus: CodingSessionStatus = .ready
@@ -890,6 +893,7 @@ final class CodingState {
 
     var activeExtraFilterCount: Int {
         var count = 0
+        if diffFilter != .all { count += 1 }
         if statusFilter != .all { count += 1 }
         if codingTypeFilter != nil { count += 1 }
         if riskFilter != .all { count += 1 }
@@ -938,6 +942,7 @@ final class CodingState {
     }
 
     func clearExtraFilters() {
+        diffFilter = .all
         statusFilter = .all
         codingTypeFilter = nil
         riskFilter = .all
@@ -963,6 +968,9 @@ final class CodingState {
         refreshGeneration &+= 1
         session = nil
         summary = nil
+        diffFilter = .all
+        diffs = [:]
+        diffSummary = nil
         sourceFilename = ""
         boundDictionary = nil
         sessionStatus = .ready
@@ -1005,6 +1013,8 @@ final class CodingState {
         if let active = currentIdentity(), active != expectedIdentity { return }
 
         summary = snap.summary
+        diffSummary = snap.diffSummary
+        diffs = Dictionary(uniqueKeysWithValues: snap.items.compactMap { item in item.diff.map { (item.term.id, $0) } })
         sourceFilename = snap.sourceFilename
         boundDictionary = snap.dictionary
         sessionStatus = snap.status
@@ -1083,6 +1093,7 @@ final class CodingState {
 
     /// Single shared filter predicate used by custom paging, footer counts, and "Select All Filtered".
     func matchesFilters(_ m: CodingRowDisplayModel) -> Bool {
+        guard diffFilter.matches(diffs[m.id], decision: m.decision) else { return false }
         switch statusFilter {
         case .all: break
         case .pending: if m.decision.state != .pending { return false }
@@ -1191,7 +1202,7 @@ final class CodingState {
         let offset = requestedPage * size
 
         if usesCorePaging {
-            let coreFilter = MedDRACore.CodingFilter(state: statusFilter.coreState, text: queryText)
+            let coreFilter = MedDRACore.CodingFilter(state: statusFilter.coreState, text: queryText, diff: diffFilter)
             let coreSort: CodingSort = sortColumn == .rawTerm ? .rawTerm : .source
             isLoadingPage = true
             var page = await session.itemsPage(filter: coreFilter, sort: coreSort, offset: offset, limit: size)
@@ -1363,7 +1374,7 @@ final class CodingState {
 final class AppState {
     let library: MedDRALibrary
     let cacheDirectory: URL
-    private let prefsStore = PreferencesStore()
+    private let prefsStore: PreferencesStore
 
     // Dictionary state
     var roots: [URL] = []
@@ -1413,7 +1424,7 @@ final class AppState {
     var coding = CodingState()
     var pendingOpenURLs: [URL] = []
 
-    @ObservationIgnored private var buildTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var buildTask: Task<Void, Never>?
     @ObservationIgnored private var buildGeneration: UInt64 = 0
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var rootSheetTransitionTask: Task<Void, Never>?
@@ -1434,9 +1445,11 @@ final class AppState {
         coding.showExportSummarySheet || coding.draftMismatch != nil
     }
 
-    init() {
+    init(prefsStore: PreferencesStore = PreferencesStore(), cache: URL? = nil) {
+        self.prefsStore = prefsStore
         let envCache = ProcessInfo.processInfo.environment["MEDDRA_CACHE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let envCache, !envCache.isEmpty {
+        if let cache { self.cacheDirectory = cache }
+        else if let envCache, !envCache.isEmpty {
             self.cacheDirectory = URL(fileURLWithPath: envCache, isDirectory: true)
         } else {
             let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
@@ -3076,9 +3089,41 @@ final class AppState {
         await task.value
     }
 
+    @discardableResult
+    func compareBaseline(url: URL) async throws -> CodingDiffSummary {
+        guard let session = coding.session, let reader = activeReader, !isCodingLocked else {
+            throw CodingError.invalidDecision("请先载入本轮数据并切回绑定词典。")
+        }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let baseline = try await Task.detached { try CodingBaseline.load(from: url) }.value
+        try Task.checkCancellation()
+        guard coding.session === session, activeReader === reader else { throw CodingError.superseded }
+        let summary = try await session.compareBaseline(baseline)
+        guard coding.session === session, activeReader === reader else { throw CodingError.superseded }
+        coding.currentPage = 0
+        await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false, currentIdentity: { self.activeIdentity })
+        return summary
+    }
+
+    @discardableResult
+    func applyInheritedDecisions(termIDs: [String]? = nil) async throws -> Int {
+        guard let session = coding.session, let reader = activeReader, !isCodingLocked else {
+            throw CodingError.invalidDecision("请先载入本轮数据并切回绑定词典。")
+        }
+        let count = try await session.applyInheritedDecisions(termIDs: termIDs)
+        guard coding.session === session else { throw CodingError.superseded }
+        if count > 0 { coding.humanEditRevision += 1 }
+        await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false, currentIdentity: { self.activeIdentity })
+        return count
+    }
+
     func applyCodingDecision(termID: String, input: DecisionInput, toastMessage: String? = nil) async -> Bool {
         guard let session = coding.session, let reader = activeReader else { return false }
         do {
+            if input.state == .modified && input.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw CodingError.invalidDecision("人工改码请填写审阅依据。")
+            }
             try await session.applyDecision(termID: termID, input: input)
             coding.humanEditRevision += 1
             await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false, currentIdentity: { [weak self] in self?.activeIdentity })

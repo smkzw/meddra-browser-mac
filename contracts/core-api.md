@@ -270,3 +270,58 @@ ZIP declared total size is capped separately at 16 GiB. Actual decompression acr
 `exportBundle(to:)` requires a new destination directory. It freezes one snapshot/revision before asynchronous I/O, writes 64 KiB-buffered CSVs and a manifest with `revision`, `terms`, `occurrences`, `dictionaryVersion`, `sourceSignature`, `codedRowCount`, `exceptionRowCount`, `codedCSVSHA256` and `exceptionsCSVSHA256` in a private sibling directory, then moves the complete directory to the destination. Row counts exclude headers. Lowercase SHA-256 digests cover the exact file bytes including the BOM. Existing bundles are never overwritten. `CodingExportBundle` exposes `directory`, `revision`, `codedCSV`, `exceptionsCSV`, and `manifest` URLs. Cancellation/failure removes the private staging directory. Export does not mark a draft saved.
 
 The draft URL decoder checks size before mapping the file, frames top-level JSON and decodes terms/decisions one record at a time, retaining the resulting review model. Maximum encoded size remains 64 MiB. A single very large term record can still require memory proportional to its occurrences; this is record streaming, not an assertion of constant memory. Unknown schema fields and duplicate root fields are rejected. The older Data APIs remain source-compatible.
+
+## v2.1.0 冻结增补 · 切库复审与 AE/MH 互通
+
+### 调用边界
+
+```swift
+// 同步文件读取与受控字段提取，请在后台执行。
+let baseline = try CodingBaseline.load(from: url)
+let result = try await session.compareBaseline(baseline)
+let applied = try await session.applyInheritedDecisions() // 全部符合条件的待审项
+let remaining = await session.itemsPage(filter: CodingFilter(diff: .changesOnly))
+```
+
+|类型|公开成员或签名|
+|---|---|
+|CodingBaseline: Sendable|static func load(from url: URL) throws -> Self，sourceName: String，dictionaryVersion: String?。仅提供受控读取入口。|
+|CodingSession|@discardableResult func compareBaseline(_ baseline: CodingBaseline) throws -> CodingDiffSummary，var diffSummary: CodingDiffSummary?，@discardableResult func applyInheritedDecisions(termIDs: [String]? = nil) throws -> Int。跨 actor 调用均加 await。|
+|CodingDiffCategory: String, CaseIterable, Sendable|unchangedInherited、added、modifiedVerbatim、dictionaryConflict|
+|DiffMatchMode: String, Sendable|recordMatched、termMatched。表示对齐所用规则，新增行不代表已有匹配。|
+|DictionaryConflictReason: String, Sendable|missingLLT、nonCurrentLLT、parentPTChanged|
+|CodingDiff: Sendable|category: CodingDiffCategory，matchMode: DiffMatchMode，previousVerbatim: String?，previousLLTCode / priorLLTCode（同义）/ previousPTCode / currentPTCode: UInt32?，changedFields: [String]，conflictReason: DictionaryConflictReason?，inheritedOccurrenceCount / addedOccurrenceCount: Int，previousState: ReviewState?，previousNote: String?|
+|CodingDiffSummary: Sendable|baselineSourceName: String，baselineDictionaryVersion: String?，total / unchangedInherited / eligible / inherited / added / modifiedVerbatim / dictionaryConflict: Int，skippedFraction: Double|
+|CodingItem、CodingItemRow、CodingSnapshot|前两者各增 diff: CodingDiff?，快照增 diffSummary: CodingDiffSummary?。未比对为 nil。|
+|DiffFilter: String, CaseIterable, Sendable|all、changesOnly、added、modifiedVerbatim、dictionaryConflict、unchangedInherited。func matches(_ diff: CodingDiff?, decision: CodingDecision) -> Bool|
+|CodingFilter|var diff: DiffFilter，init(state: ReviewState? = nil, text: String = "", diff: DiffFilter = .all)|
+|CodingDecision|inheritedFromBaseline: Bool（由来源推导），baselineSourceName: String?，baselineDictionaryVersion: String?|
+|ListingOccurrence|sourceDomain: String?，保留同属 procedure 的 SH / PR 原始域。|
+
+### 基线及判定规则
+
+- 上轮正式 CSV 按表头识别 VERBATIM / raw_term / 原词和 LLT_CODE / LLT代码。支持 PT_CODE、SOC_CODE、DECISION、NOTE、SOURCE_SHEET、TERM_TYPE、DICTIONARY_VERSION / MEDDRA_VERSION、下表各临床列及 v2.0 中文导出和旧版带工作表前缀的元数据。无 DECISION 列视为用户指定的正式编码文件，无法据此验证签核人身份。有该列时仅接受 accepted / modified 或对应中文审阅状态。跳过 pending、rejected、queried、querySplit 及对应中文状态。重复列、冲突值、非法代码、未知状态、空基线等拒绝导入。CSV 沿用 Listing 的编码、分隔符、行列和字节限制，已签核记录最多 100,000 条；敏感列及其余无关列不进入比对对象。
+- 受控草稿使用原有 64 MiB 受限解析和完整结构校验。仅提取 accepted / modified。允许将异版草稿用于比对，直接恢复草稿仍须版本和签名一致。导入基线不会恢复上轮会话、改写本轮决定或增加编辑修订号。成功重比对替换上次比对，失败不覆盖当前结果。
+- 有受试者键时按受试者、可用的域、工作表和事件编号匹配，不按物理行号。缺失或占位受试者键的个别记录不能跨受试者回退。无事件编号的同组记录优先按日期与原话消歧，无法唯一对齐时列入复核。整份基线无受试者键时按域和规范化原话比对，保留原话中的限定信息。缺域且本轮有多个编码类型时不自动沿用。
+- 逐位置核对原话、起止日期、严重性、严重程度和因果关系。遇到已知异版且缺上轮 PT 时，列为 PT_CODE 待复核。复合原话必须有上轮 modified 和有效依据。多个上轮 LLT、相互矛盾的依据或不明确的记录定位均须复核。changedFields 按名称排序，含 VERBATIM、标准临床列或 RECORD_ANCHOR、TERM_TYPE、LLT_CODE、PT_CODE、DECISION、NOTE。词典冲突保留优先冲突位置的旧码、新旧父 PT 和原因。
+- 按本轮唯一术语汇总，优先级为词典冲突、原话或字段变化、新增、全部未变。上轮消失的行不进入本轮工作表。inheritedOccurrenceCount 统计比对中符合条件的位置，addedOccurrenceCount 统计本轮新增位置。同一原话有新增位置时禁止部分沿用。比对只提供参考，唯一术语的决定仍覆盖其全部出现位置。
+- 沿用时仅处理 pending 且全部未变的项目。显式传入 ID 时排重并逐条复核，任一不符整批抛错。省略 ID 时仅选符合条件的项目，返回实际沿用的唯一术语数。写入前再次校验活动词典身份、现行 LLT、父 PT、主 SOC 与复合事件依据，保留原审阅状态及备注并加“沿用上轮签核”。人工重新决定时清除结构化沿用来源。Schema 1 增加上述可选来源字段，旧草稿可读，旧客户端可能拒绝含新增字段的草稿。基线记录和比对结果均不写入草稿，重新打开后可按需再比对。
+- 统计按唯一术语计。unchangedInherited 是未变更总数，eligible 是当前未锁版且仍待审的可沿用数，inherited 是能在当前比对下跳过的已沿用数。skippedFraction 为 inherited / total，空集取 0。changesOnly 隐藏已沿用行，保留尚未沿用的待审行；重新比对有变化或旧 LLT 不再对应时仍显示。只恢复草稿时可按来源标记跳过已沿用行。分类筛选结合状态和文本筛选，分页、计数、全选共用规则。
+
+### 正式 CSV 的固定列
+
+原有中文列、所选元数据和备注位置不变。按以下顺序追加标准列，每个出现位置一行。无对应值留空，英文名称仍在原双语列。所有字段均经 CSVExporter.neutralized 和双引号转义。异常 CSV 沿用原契约，两文件仍从同一快照原子导出。
+
+```text
+SUBJID,VERBATIM,LLT_CODE,LLT_NAME,PT_CODE,PT_NAME,SOC_CODE,SOC_NAME,AUDIT_PROVENANCE,TERM_TYPE,AESPID,START_DATE,END_DATE,SERIOUS,SEVERITY,RELATIONSHIP
+```
+
+|字段|来源与边界|
+|---|---|
+|SUBJID|仅取已选非敏感溯源列，非空 SUBJID 优先，其次 USUBJID，再取首个受试者别名，如 Subject、Subject ID、参与者编号、受试者编号、筛选号。旧编号和重筛关联字段不推作当前编号。|
+|VERBATIM、TERM_TYPE|原词及来源域 AE、MH、CM、AH、ALR、DS、SH、PR 等。手选手术列无可核验来源域时为 PROCEDURE，其他为 OTHER。|
+|LLT / PT / SOC 的 CODE 与 NAME|活动词典代码和中文名，中文空缺用英文；SOC 取主 SOC。|
+|AUDIT_PROVENANCE|人工接受、人工改码、沿用上轮签核。原审阅状态及改码依据分别见审阅状态和备注。|
+|AESPID|事件编号、序号、MHSPID、AESEQ、MHSEQ 等。|
+|START_DATE、END_DATE|AE/MH 的 STDAT、STDTC、ENDAT、ENDTC 含编号域，开始日期、发生日期、结束日期、转归日期等。保留输入值，不推算时间窗。|
+|SERIOUS、SEVERITY、RELATIONSHIP|分别取 AESER / AESERYN / 是否为 SAE 等，AESEV / AETOXGR / CTCAE 分级等，AEREL / 与试验药物相关性 / 因果关系等。标志、分级和因果关系不相互代填。同一标准列有多个候选时优先非空标准名，其余按已选列顺序，原始列另存于既有元数据区。|

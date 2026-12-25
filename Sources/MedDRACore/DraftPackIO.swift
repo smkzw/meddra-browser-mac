@@ -102,10 +102,10 @@ extension DraftPack {
             guard let d=value as? [String:Any],Set(d.keys).isSubset(of:allowed) else { throw CodingError.invalidDraft("草稿记录含未知字段") };return d
         }
         let value=try JSONSerialization.jsonObject(with:bytes)
-        if kind=="decision" { _ = try object(value,["termID","state","lltCode","ptCode","primarySOCCode","note","updatedAt"]);return }
+        if kind=="decision" { _ = try object(value,["termID","state","lltCode","ptCode","primarySOCCode","note","updatedAt","baselineSourceName","baselineDictionaryVersion"]);return }
         let term=try object(value,["id","rawTerm","codingType","occurrences"])
         for value in term["occurrences"] as? [Any] ?? [] {
-            let occurrence=try object(value,["sheet","column","row","metadata"])
+            let occurrence=try object(value,["sheet","column","row","metadata","sourceDomain"])
             for value in occurrence["metadata"] as? [Any] ?? [] {
                 let metadata=try object(value,["column","name","value"])
                 _ = try object(metadata["column"] as Any,["sheetName","columnIndex"])

@@ -42,13 +42,22 @@ public enum CSVExporter {
     static func codedRows(snapshot: CodingSnapshot, reader: Mdx2Reader, emit: ([String]) throws -> Void) throws {
         try validate(snapshot, reader: reader)
         let codeHeaders = ["LLT代码", "LLT中文", "LLT英文", "PT代码", "PT中文", "PT英文", "主SOC代码", "主SOC中文", "主SOC英文"]
-        try emit(baseHeaders + codeHeaders + metaHeaders(snapshot) + ["备注"])
+        let standard = ["SUBJID", "VERBATIM", "LLT_CODE", "LLT_NAME", "PT_CODE", "PT_NAME", "SOC_CODE", "SOC_NAME", "AUDIT_PROVENANCE", "TERM_TYPE"]
+        let context = Array(ListingParser.clinicalColumns.dropFirst())
+        try emit(baseHeaders + codeHeaders + metaHeaders(snapshot) + ["备注"] + standard + context)
         for item in snapshot.items where item.decision.state == .accepted || item.decision.state == .modified {
             try Task.checkCancellation()
             try CodingSession.validateDecision(item.decision, term: item.term, reader: reader)
             let (llt, pt, soc) = try CodingSession.validatedCodes(llt: item.decision.lltCode, pt: item.decision.ptCode, reader: reader)
             let codes = [String(llt.code), llt.zh, llt.en, String(pt.code), pt.zh, pt.en, String(soc.code), soc.zh, soc.en]
-            for occurrence in item.term.occurrences { try emit(base(snapshot, item, occurrence) + codes + metadata(snapshot, occurrence) + [item.decision.note]) }
+            let audit = item.decision.inheritedFromBaseline ? "沿用上轮签核" : item.decision.state.labelZh
+            let summary = [item.term.rawTerm, String(llt.code), llt.zh.isEmpty ? llt.en : llt.zh,
+                           String(pt.code), pt.zh.isEmpty ? pt.en : pt.zh, String(soc.code), soc.zh.isEmpty ? soc.en : soc.zh, audit]
+            for occurrence in item.term.occurrences {
+                let fields = occurrence.clinicalFields
+                let original = base(snapshot, item, occurrence) + codes + metadata(snapshot, occurrence) + [item.decision.note]
+                try emit(original + [fields["SUBJID"] ?? ""] + summary + [occurrence.sourceDomain ?? item.term.codingType.rawValue] + context.map { fields[$0] ?? "" })
+            }
         }
     }
     static func exceptions(snapshot: CodingSnapshot, reader: Mdx2Reader) throws -> Data {

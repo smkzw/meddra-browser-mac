@@ -80,6 +80,7 @@ public struct DraftPack: Codable, Sendable {
                 let reference = ColumnReference(sheetName: occurrence.sheet, columnIndex: occurrence.column)
                 sheets.insert(occurrence.sheet)
                 guard validReference(reference), (1...200_000).contains(occurrence.row),
+                      occurrence.sourceDomain == nil || (term.codingType == .procedure && ["SH","PR"].contains(occurrence.sourceDomain ?? "")),
                       targets[reference] == term.codingType, positions.insert(Position(column: reference, row: occurrence.row)).inserted,
                       occurrence.metadata.count == (selected[occurrence.sheet]?.count ?? 0),
                       Set(occurrence.metadata.map(\.column)).count == occurrence.metadata.count else { throw CodingError.invalidDraft("草稿行号、编码列或出现位置重复/不一致。") }
@@ -107,6 +108,17 @@ public struct DraftPack: Codable, Sendable {
         let ids = Set(terms.map(\.id))
         guard decisions.count == terms.count, Set(decisions.map(\.termID)) == ids else { throw CodingError.invalidDraft("草稿审阅决定缺失、重复或引用了未知术语。") }
         for decision in decisions {
+            if let source = decision.baselineSourceName {
+                guard !source.isEmpty, source.utf8.count <= 1024, !source.contains("/"), !source.contains("\\"),
+                      decision.state == .accepted || decision.state == .modified, decision.note.hasPrefix("沿用上轮签核") else {
+                    throw CodingError.invalidDraft("沿用上轮签核的来源或审阅决定无效。")
+                }
+            }
+            if let version = decision.baselineDictionaryVersion {
+                guard decision.inheritedFromBaseline, version.range(of: #"^[0-9]{1,3}\.[0-9]{1,2}$"#, options: .regularExpression) != nil else {
+                    throw CodingError.invalidDraft("上轮词典版本无效。")
+                }
+            }
             guard decision.note.utf8.count <= 1_048_576, decision.updatedAt.timeIntervalSince1970.isFinite else { throw CodingError.invalidDraft("草稿备注或审阅时间无效。") }
             if decision.state == .accepted || decision.state == .modified {
                 guard decision.lltCode != nil, decision.ptCode != nil, decision.primarySOCCode != nil else { throw CodingError.invalidDraft("已编码决定缺少 LLT/PT/主 SOC。") }
@@ -124,7 +136,7 @@ public struct DraftPack: Codable, Sendable {
         for value in try array(top["terms"]) {
             let term = try object(value, allowed: ["id", "rawTerm", "codingType", "occurrences"])
             for value in try array(term["occurrences"]) {
-                let occurrence = try object(value, allowed: ["sheet", "column", "row", "metadata"])
+                let occurrence = try object(value, allowed: ["sheet", "column", "row", "metadata", "sourceDomain"], required: ["sheet", "column", "row", "metadata"])
                 for value in try array(occurrence["metadata"]) {
                     let meta = try object(value, allowed: ["column", "name", "value"])
                     _ = try object(meta["column"] as Any, allowed: ["sheetName", "columnIndex"])
@@ -132,7 +144,7 @@ public struct DraftPack: Codable, Sendable {
             }
         }
         for value in try array(top["decisions"]) {
-            _ = try object(value, allowed: ["termID", "state", "lltCode", "ptCode", "primarySOCCode", "note", "updatedAt"], required: ["termID", "state", "note", "updatedAt"])
+            _ = try object(value, allowed: ["termID", "state", "lltCode", "ptCode", "primarySOCCode", "note", "updatedAt", "baselineSourceName", "baselineDictionaryVersion"], required: ["termID", "state", "note", "updatedAt"])
         }
     }
 }

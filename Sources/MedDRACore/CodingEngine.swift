@@ -50,11 +50,15 @@ public struct CodingDecision: Codable, Equatable, Sendable {
     public let primarySOCCode: UInt32?
     public let note: String
     public let updatedAt: Date
+    public internal(set) var baselineSourceName: String?
+    public internal(set) var baselineDictionaryVersion: String?
+    public var inheritedFromBaseline: Bool { baselineSourceName != nil }
 }
 public struct CodingItem: Sendable {
     public let term: ListingTerm
     public let suggestion: SearchResponse?
     public let decision: CodingDecision
+    public let diff: CodingDiff?
 }
 public struct CodingSummary: Sendable {
     public let totalTerms: Int, occurrenceCount: Int, pending: Int, accepted: Int, modified: Int, rejected: Int, querySplit: Int, eligibleExact: Int, withWarnings: Int
@@ -67,6 +71,7 @@ public struct CodingSnapshot: Sendable {
     public let selectedMetaColumns: [ColumnReference]
     public let items: [CodingItem]
     public let summary: CodingSummary
+    public let diffSummary: CodingDiffSummary?
 }
 public struct SuggestionProgress: Sendable { public let completed: Int; public let total: Int }
 public struct AcceptanceSkip: Sendable { public let termID: String; public let reasonZh: String }
@@ -85,6 +90,9 @@ public actor CodingSession {
     private var warningCount = 0, exactCount = 0
     private var pageCache = [CodingPageKey:[Int]]()
     private var generation = 0
+    private var diffs = [String:CodingDiff]()
+    private var baselineName: String?
+    private var baselineVersion: String?
     private let termsByID: [String: ListingTerm]
     static func now() -> Date { Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 * 1000) / 1000) }
     public init(listing: ListingExtraction, reader: Mdx2Reader) throws {
@@ -144,9 +152,9 @@ public actor CodingSession {
         editRevision += 1; pageCache.removeAll()
     }
     public func snapshot() -> CodingSnapshot {
-        let items = listing.terms.map { CodingItem(term: $0, suggestion: suggestions[$0.id], decision: decisions[$0.id]!) }
+        let items = listing.terms.map { CodingItem(term: $0, suggestion: suggestions[$0.id], decision: decisions[$0.id]!, diff: diffs[$0.id]) }
         return CodingSnapshot(sourceFilename: listing.sourceFilename, dictionary: dictionary, status: status,
-                              columnOverrides: listing.columnOverrides, selectedMetaColumns: listing.selectedMetaColumns, items: items, summary: summary)
+                              columnOverrides: listing.columnOverrides, selectedMetaColumns: listing.selectedMetaColumns, items: items, summary: summary, diffSummary: diffSummary)
     }
     public func suggestBatch(chunkSize: Int = 20, candidateLimit: Int = 5,
                              progress: @escaping @Sendable (SuggestionProgress) -> Void = { _ in }) async throws {
@@ -188,7 +196,7 @@ public actor CodingSession {
             progress(SuggestionProgress(completed: min(total, offset + size), total: total))
         }
     }
-    private static func nonCurrentSource(_ query:String, reader:Mdx2Reader) -> MedDRATerm? {
+    static func nonCurrentSource(_ query:String, reader:Mdx2Reader) -> MedDRATerm? {
         if query.count == 8, let code = UInt32(query), let term = reader.term(code:code,level:.llt) {
             return term.current ? nil : term
         }
@@ -279,7 +287,8 @@ public actor CodingSession {
 public struct CodingFilter: Hashable, Sendable {
     public var state: ReviewState?
     public var text: String
-    public init(state:ReviewState? = nil,text:String = "") { self.state=state;self.text=text }
+    public var diff: DiffFilter
+    public init(state:ReviewState? = nil,text:String = "",diff:DiffFilter = .all) { self.state=state;self.text=text;self.diff=diff }
 }
 public enum CodingSort: Hashable, Sendable { case source, rawTerm }
 private struct CodingPageKey:Hashable { let filter:CodingFilter; let sort:CodingSort }
@@ -288,6 +297,7 @@ public struct CodingItemRow: Sendable {
     public let codingType:CodingType
     public let occurrenceCount:Int
     public let decision:CodingDecision
+    public let diff: CodingDiff?
     public let llt:MedDRATerm?, pt:MedDRATerm?, primarySOC:PrimarySOC?
 }
 public struct CodingItemsPage: Sendable { public let items:[CodingItemRow]; public let total:Int; public let revision:UInt64 }
@@ -311,7 +321,7 @@ extension CodingSession {
         let cached=pageCache[key]
         var indices = cached ?? listing.terms.indices.filter { index in
             let term=listing.terms[index]
-            guard let decision=decisions[term.id], filter.state == nil || decision.state == filter.state else { return false }
+            guard let decision=decisions[term.id], filter.diff.matches(diffs[term.id], decision: decision), filter.state == nil || decision.state == filter.state else { return false }
             if filter.text.isEmpty || term.rawTerm.localizedCaseInsensitiveContains(filter.text)
                 || term.codingType.rawValue.localizedCaseInsensitiveContains(filter.text) { return true }
             let suggested=visibleSuggestion(for:decision)
@@ -328,7 +338,7 @@ extension CodingSession {
             let t=listing.terms[index],d=decisions[t.id]!
             let llt=d.lltCode.flatMap { reader.term(code:$0,level:.llt) } ?? visibleSuggestion(for:d)
             let pt=llt.flatMap { reader.term(code:$0.parentPT,level:.pt) }
-            return CodingItemRow(id:t.id,rawTerm:t.rawTerm,codingType:t.codingType,occurrenceCount:t.occurrences.count,decision:d,llt:llt,pt:pt,primarySOC:llt.flatMap { reader.primarySOC(for:$0) })
+            return CodingItemRow(id:t.id,rawTerm:t.rawTerm,codingType:t.codingType,occurrenceCount:t.occurrences.count,decision:d,diff:diffs[t.id],llt:llt,pt:pt,primarySOC:llt.flatMap { reader.primarySOC(for:$0) })
         }
         return CodingItemsPage(items:rows,total:indices.count,revision:editRevision)
     }
@@ -371,5 +381,65 @@ extension CodingSession {
             return CodingExportBundle(directory:destination,revision:revision)
         }
         return try await withTaskCancellationHandler(operation:{try await task.value},onCancel:{task.cancel()})
+    }
+}
+
+extension CodingSession {
+    public var diffSummary: CodingDiffSummary? {
+        guard let name = baselineName else { return nil }
+        var counts = [CodingDiffCategory:Int](), eligible = 0, inherited = 0
+        for (id, diff) in diffs {
+            counts[diff.category, default: 0] += 1
+            guard diff.category == .unchangedInherited, let d = decisions[id] else { continue }
+            if d.state == .pending && status == .ready { eligible += 1 }
+            if !DiffFilter.changesOnly.matches(diff, decision: d) { inherited += 1 }
+        }
+        return CodingDiffSummary(baselineSourceName: name, baselineDictionaryVersion: baselineVersion,
+            total: diffs.count, unchangedInherited: counts[.unchangedInherited, default: 0], eligible: eligible,
+            inherited: inherited, added: counts[.added, default: 0], modifiedVerbatim: counts[.modifiedVerbatim, default: 0],
+            dictionaryConflict: counts[.dictionaryConflict, default: 0])
+    }
+
+    @discardableResult
+    public func compareBaseline(_ baseline: CodingBaseline) throws -> CodingDiffSummary {
+        try requireCurrentDictionary()
+        let result = try baseline.compare(listing, reader: reader)
+        try Task.checkCancellation()
+        diffs = result
+        baselineName = baseline.sourceName
+        baselineVersion = baseline.dictionaryVersion
+        pageCache.removeAll()
+        return diffSummary!
+    }
+
+    /// nil selects all eligible pending rows. An explicit selection is atomic:
+    /// even one ineligible ID invalidates the entire operation.
+    @discardableResult
+    public func applyInheritedDecisions(termIDs: [String]? = nil) throws -> Int {
+        try requireCurrentDictionary()
+        guard let name = baselineName else { throw CodingError.invalidDecision("请先比对上轮签核基线。") }
+        let ids = termIDs ?? listing.terms.compactMap {
+            diffs[$0.id]?.category == .unchangedInherited && decisions[$0.id]?.state == .pending ? $0.id : nil
+        }
+        guard Set(ids).count == ids.count else { throw CodingError.invalidTerm }
+        var staged = [CodingDecision]()
+        for id in ids {
+            try Task.checkCancellation()
+            guard let diff = diffs[id], let term = termsByID[id], diff.category == .unchangedInherited,
+                  decisions[id]?.state == .pending, let state = diff.previousState, state == .accepted || state == .modified,
+                  diff.inheritedOccurrenceCount == term.occurrences.count else {
+                throw CodingError.invalidDecision("只能沿用未变更且待审的上轮签核记录。")
+            }
+            let (llt, pt, soc) = try Self.validatedCodes(llt: diff.previousLLTCode, pt: diff.previousPTCode, reader: reader)
+            let original = diff.previousNote ?? ""
+            let note = original.hasPrefix("沿用上轮签核") ? original : "沿用上轮签核" + (original.isEmpty ? "" : "｜" + original)
+            let d = CodingDecision(termID: id, state: state, lltCode: llt.code, ptCode: pt.code, primarySOCCode: soc.code,
+                                   note: note, updatedAt: Self.now(), baselineSourceName: name, baselineDictionaryVersion: baselineVersion)
+            try Self.validateDecision(d, term: term, reader: reader)
+            staged.append(d)
+        }
+        try Task.checkCancellation()
+        for decision in staged { setDecision(decision) }
+        return staged.count
     }
 }
