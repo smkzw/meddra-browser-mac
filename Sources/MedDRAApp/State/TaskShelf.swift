@@ -15,10 +15,12 @@ struct RecentSessionFile: Identifiable {
     var soc: UInt32?, sort: CodingSortColumn = .source, ascending = true, page = 0
     var auditSelection: ReviewRowID?, auditRisk: AuditRiskFilter = .all,
       mode: AuditViewMode = .rowCheck
+    var auditSourceFilename: String? = nil
+    var auditUndoBatches: [[ReviewRowID]] = []
   }
   let id = UUID(), openedAt = Date()
-  let kind: SessionKind, filename: String, itemCount: Int, dictionary: DictionaryIdentity,
-    session: Session
+  let kind: SessionKind, filename: String, sourceFilename: String?, itemCount: Int,
+    dictionary: DictionaryIdentity, session: Session
   var dictionaryVersion: String { dictionary.version }
   var view = ViewState()
   var isDirty: Bool {
@@ -35,7 +37,8 @@ struct TaskShelf {
   private var sequence = 0
 
   mutating func open(
-    _ session: RecentSessionFile.Session, count: Int, dictionary: DictionaryIdentity
+    _ session: RecentSessionFile.Session, count: Int, dictionary: DictionaryIdentity,
+    sourceFilename: String? = nil
   ) throws {
     let kind: SessionKind
     switch session {
@@ -50,9 +53,11 @@ struct TaskShelf {
       files.remove(at: index)
     }
     sequence += 1
+    let cleanedSource = sourceFilename?.trimmingCharacters(in: .whitespacesAndNewlines)
     let file = RecentSessionFile(
       kind: kind,
       filename: (kind == .coding ? "编码清单 " : "审核清单 ") + String(format: "%02d", sequence),
+      sourceFilename: cleanedSource?.isEmpty == false ? cleanedSource : nil,
       itemCount: count, dictionary: dictionary, session: session)
     files.insert(file, at: 0)
     active[kind] = file.id
@@ -102,6 +107,8 @@ extension AppState {
       v.auditSelection = auditSelectedRowID
       v.auditRisk = auditRiskFilter
       v.mode = auditViewMode
+      v.auditSourceFilename = auditSourceFilename.isEmpty ? nil : auditSourceFilename
+      v.auditUndoBatches = auditUndoBatches
     }
     taskShelf.capture(kind, v)
   }
@@ -131,6 +138,7 @@ extension AppState {
     auditConsistencyFilter = nil
     auditResolvedOnlyFilter = false
     auditPendingDocument = nil
+    auditUndoBatches = []
     auditSuggestions.removeAll()
   }
 
@@ -191,7 +199,8 @@ extension AppState {
       closeCurrentAuditSession()
       taskShelf.activate(id)
       audit = engine
-      auditSourceFilename = file.filename
+      auditSourceFilename = file.sourceFilename ?? v.auditSourceFilename ?? file.filename
+      auditUndoBatches = v.auditUndoBatches
       auditLastListingURL = sessionSourceURLs[id]
       auditDomainFilter = v.domain
       auditRiskFilter = v.auditRisk

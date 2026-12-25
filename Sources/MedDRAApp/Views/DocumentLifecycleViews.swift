@@ -50,13 +50,12 @@ struct DocumentSwitcherCapsule: View {
                 Section("近期任务（本次会话 · 最多 5 份）") {
                     ForEach(appState.recentSessionFiles) { file in
                         let isCurrent = file.id == activeID
-                        let kindText = file.kind == .coding ? "编码" : "审核"
                         let dirtyTag = file.isDirty ? " · 未保存" : ""
                         Button {
                             appState.switchToRecentSession(id: file.id)
                         } label: {
                             HStack {
-                                Text("\(file.filename)（\(kindText)）· \(file.itemCount) 条 · v\(file.dictionaryVersion)\(dirtyTag)")
+                                Text("\(file.filename) · \(file.itemCount) 条 · v\(file.dictionaryVersion)\(dirtyTag)")
                                 if isCurrent {
                                     Image(systemName: "checkmark")
                                 }

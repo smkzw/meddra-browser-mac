@@ -580,4 +580,226 @@ final class ContrastAuditTests: XCTestCase {
             "Dark RecodeSheet selected candidate code/PT ratio=\(String(format: "%.2f", recodeSelectedRatio))"
         )
     }
+
+    @MainActor
+    func testAuditConsistencyDifferentTermsHasNoUnifyAndDifferentCodesIncludesResolution() async throws {
+        let reader = try V22Tests().licensed()
+        let csvData = Data(
+            "SUBJID,AETERM,LLTCODE,PTCODE\nS01,头痛,10019211,10019211\nS02,血小板升高,10019211,10019211\nS03,恶心,10028813,10028813\nS04,恶心,10019211,10019211\n"
+                .utf8
+        )
+        let doc = try ListingParser.parse(data: csvData, filename: "consistency-regression.csv")
+        let audit = try AuditEngine(document: doc, reader: reader)
+
+        let initialGroups = await audit.consistency()
+        let diffTermsGroup = try XCTUnwrap(initialGroups.first(where: { $0.kind == .differentTerms }))
+        let diffTermsPres = AuditConsistencyGroupPresentation.make(
+            group: diffTermsGroup,
+            rows: audit.rows,
+            resolutions: [:],
+            reader: reader,
+            language: .bilingual
+        )
+        XCTAssertFalse(diffTermsPres.allowsUnify)
+        XCTAssertTrue(diffTermsPres.unifyCandidateCodes.isEmpty)
+        XCTAssertEqual(diffTermsPres.primaryActionTitle, "前往逐行核查逐条改码")
+        XCTAssertTrue(diffTermsPres.title.contains("10019211"))
+        XCTAssertTrue(diffTermsPres.title.contains("头痛"))
+        XCTAssertTrue(diffTermsPres.title.contains("血小板升高"))
+
+        let s04Row = try XCTUnwrap(audit.rows.first(where: { $0.rawTerm == "恶心" && $0.submittedLLT == 10_019_211 }))
+        try await audit.apply(ids: [s04Row.id], lltCode: 10_033_511, note: "测试改码")
+        let updatedRes = await audit.resolutions
+        let updatedGroups = await audit.consistency()
+        let diffCodesGroup = try XCTUnwrap(updatedGroups.first(where: { $0.kind == .differentCodes }))
+        let diffCodesPres = AuditConsistencyGroupPresentation.make(
+            group: diffCodesGroup,
+            rows: audit.rows,
+            resolutions: updatedRes,
+            reader: reader,
+            language: .bilingual
+        )
+        XCTAssertTrue(diffCodesPres.allowsUnify)
+        XCTAssertTrue(diffCodesPres.unifyCandidateCodes.contains(10_033_511))
+        XCTAssertTrue(diffCodesPres.unifyCandidateCodes.contains(10_028_813))
+        XCTAssertFalse(diffCodesPres.unifyCandidateCodes.contains(10_019_211))
+    }
+
+    @MainActor
+    func testCodingSaveDecisionOneClickOnMatchedAndDisabledOnConflict() async throws {
+        _ = NSApplication.shared
+        let reader = try V22Tests().licensed()
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir)
+        app.activeReader = reader
+        let doc = try ListingParser.parse(
+            data: Data("AETERM\n头痛\n恶心呕吐\n不存在的随机测试词xyz\n".utf8),
+            filename: "save-decision-regression.csv"
+        )
+        app.coding.document = doc
+        await app.applyColumnMapping(overrides: doc.suggestedColumns, metaColumns: [])
+        let session = try XCTUnwrap(app.coding.session)
+
+        let headacheRow = try XCTUnwrap(app.coding.rowSummaries.first(where: { $0.rawTerm == "头痛" }))
+        let compoundRow = try XCTUnwrap(app.coding.rowSummaries.first(where: { $0.rawTerm == "恶心呕吐" }))
+        let unmatchedRow = try XCTUnwrap(app.coding.rowSummaries.first(where: { $0.rawTerm == "不存在的随机测试词xyz" }))
+
+        XCTAssertEqual(headacheRow.status, .matched)
+        let beforeDetail = try await session.detail(id: headacheRow.id)
+        XCTAssertEqual(beforeDetail.item.decision.state, .pending)
+        XCTAssertTrue(CodingTableRepresentable.canSaveDecisionRow(headacheRow, isLocked: false))
+        XCTAssertFalse(CodingTableRepresentable.canSaveDecisionRow(headacheRow, isLocked: true))
+
+        try await app.saveCodingDecisionToStore(rowID: headacheRow.id)
+        let saved = try await app.decisionStore.list(text: "头痛", domain: .ae, version: reader.dictionaryVersion)
+        XCTAssertEqual(saved.first?.lltCode, 10_019_211)
+        let afterHeadache = try XCTUnwrap(app.coding.rowSummaries.first(where: { $0.id == headacheRow.id }))
+        XCTAssertEqual(afterHeadache.status, .adjusted)
+        XCTAssertTrue(CodingTableRepresentable.canSaveDecisionRow(afterHeadache, isLocked: false))
+        try await app.saveCodingDecisionToStore(rowID: headacheRow.id)
+
+        XCTAssertEqual(compoundRow.risk, .p1)
+        XCTAssertFalse(CodingTableRepresentable.canSaveDecisionRow(compoundRow, isLocked: false))
+        XCTAssertFalse(CodingTableRepresentable.canSaveDecisionRow(unmatchedRow, isLocked: false))
+
+        let rep = CodingTableRepresentable(
+            rows: app.coding.rowSummaries,
+            structureToken: 0,
+            delta: nil,
+            selectedTermID: compoundRow.id,
+            selectedRowIDs: [],
+            pendingScrollRowID: nil,
+            scrollRequestNonce: nil,
+            sortColumn: .source,
+            sortAscending: true,
+            language: .bilingual,
+            palette: AppPalette(scheme: .light),
+            isLocked: false,
+            canInheritRow: { _ in false },
+            onSelectRow: { _ in },
+            onMultiSelectChange: { _ in },
+            onClickLLT: { _ in },
+            onDoubleClickLLT: { _ in },
+            onCopyCode: { _ in },
+            onCopyRaw: { _ in },
+            onCopyVerbatimAndCoding: { _ in },
+            onAcceptDisplayed: { _, _ in },
+            onRequestAI: { _ in },
+            onApplyInherited: { _ in },
+            onBatchQuery: { _ in },
+            onBatchIgnore: { _ in },
+            onExportSelected: { _ in },
+            onCopyBatchFormatted: { _ in },
+            onRecode: { _ in },
+            onQuery: { _ in },
+            onIgnore: { _ in },
+            onClearDecision: { _ in },
+            onSaveDecision: { _ in },
+            onLocateInTree: { _ in },
+            onSortChange: { _ in },
+            onClearPendingScroll: {}
+        )
+        let codingCoord = rep.makeCoordinator()
+        codingCoord.rows = app.coding.rowSummaries
+        for blocked in [compoundRow, unmatchedRow] {
+            let menu = codingCoord.buildContextMenu(for: blocked)
+            menu.update()
+            XCTAssertFalse(menu.autoenablesItems)
+            let saveItem = try XCTUnwrap(menu.items.first(where: { $0.title == "存入决策库" }))
+            XCTAssertFalse(saveItem.isEnabled)
+        }
+
+        // Verify Audit P0 non-current LLT disables "存入决策库" and removes ellipsis from "标记待质疑"
+        var nonCurrentLLT: MedDRATerm?
+        for i in 0..<reader.count {
+            if let t = reader.term(at: i), t.level == .llt, !t.current {
+                nonCurrentLLT = t
+                break
+            }
+        }
+        let nc = try XCTUnwrap(nonCurrentLLT)
+        let ncDoc = try ListingParser.parse(
+            data: Data("SUBJID,AETERM,LLTCODE\nS01,头痛,\(nc.code)\n".utf8),
+            filename: "non-current-audit.csv"
+        )
+        let ncAudit = try AuditEngine(document: ncDoc, reader: reader)
+        let ncRow = try XCTUnwrap(ncAudit.rows.first)
+        XCTAssertEqual(ncRow.risk, .p0)
+        XCTAssertFalse(AuditRowActionPolicy.canSaveDecision(for: ncRow, resolution: nil, reader: reader))
+
+        let auditRep = AuditTableRepresentable(
+            rows: [ncRow],
+            resolutions: [:],
+            suggestions: [:],
+            reader: reader,
+            revision: 0,
+            selectedID: ncRow.id,
+            language: .bilingual,
+            palette: AppPalette(scheme: .light),
+            onSelect: { _ in },
+            onAcceptSuggested: { _, _ in },
+            onConfirmOriginal: { _ in },
+            onRecode: { _ in },
+            onRequestAI: { _ in },
+            onQuery: { _ in },
+            onSaveDecision: { _ in },
+            onUndoResolution: { _ in },
+            onLocateInTree: { _ in },
+            onCopyVerbatimAndFindings: { _ in },
+            onCopyOriginalCode: { _ in }
+        )
+        let auditCoord = auditRep.makeCoordinator()
+        auditCoord.rows = [ncRow]
+        let ncMenu = auditCoord.buildContextMenu(for: ncRow, resolution: nil, aiSuggestion: nil)
+        ncMenu.update()
+        XCTAssertFalse(ncMenu.autoenablesItems)
+        XCTAssertNotNil(ncMenu.items.first(where: { $0.title == "标记待质疑" }))
+        XCTAssertNil(ncMenu.items.first(where: { $0.title == "标记待质疑…" }))
+        XCTAssertFalse(try XCTUnwrap(ncMenu.items.first(where: { $0.title == "存入决策库" })).isEnabled)
+
+        let recodedRes = AuditResolution(lltCode: 10_019_211, kind: .changed, note: "改码现行 LLT")
+        XCTAssertTrue(AuditRowActionPolicy.canSaveDecision(for: ncRow, resolution: recodedRes, reader: reader))
+        let recodedMenu = auditCoord.buildContextMenu(for: ncRow, resolution: recodedRes, aiSuggestion: nil)
+        recodedMenu.update()
+        XCTAssertTrue(try XCTUnwrap(recodedMenu.items.first(where: { $0.title == "存入决策库" })).isEnabled)
+        XCTAssertTrue(try XCTUnwrap(recodedMenu.items.first(where: { $0.title == "在 5 级树中定位" })).isEnabled)
+    }
+
+    @MainActor
+    func testBookmarkHistoryAndCommandPaletteJumpSyncsLookupSubTabToSearch() async throws {
+        let reader = try V22Tests().licensed()
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir)
+        app.activeReader = reader
+        let headacheTerm = try XCTUnwrap(reader.term(code: 10_019_211, level: .llt))
+
+        app.switchWorkspace(to: .search)
+        app.setLookupSubTab(.smq)
+        app.openPinnedInSearch(PinnedItem(term: headacheTerm))
+        XCTAssertEqual(app.activeTab, .search)
+        XCTAssertEqual(app.lookupSubTab, .search)
+        XCTAssertEqual(app.search.mode, .clinical)
+        XCTAssertEqual(app.search.query, "10019211")
+
+        app.setLookupSubTab(.tree)
+        app.reopenSearchHistoryEntry(HistoryItem(kind: .search, title: "头痛", subtitle: "检索"))
+        XCTAssertEqual(app.activeTab, .search)
+        XCTAssertEqual(app.lookupSubTab, .search)
+        XCTAssertEqual(app.search.mode, .clinical)
+        XCTAssertEqual(app.search.query, "头痛")
+
+        app.switchWorkspace(to: .coding)
+        app.setLookupSubTab(.smq)
+        app.submitCommandPaletteSearchQuery("血小板升高")
+        XCTAssertEqual(app.activeTab, .search)
+        XCTAssertEqual(app.lookupSubTab, .search)
+        XCTAssertEqual(app.search.mode, .clinical)
+        XCTAssertEqual(app.search.query, "血小板升高")
+    }
 }

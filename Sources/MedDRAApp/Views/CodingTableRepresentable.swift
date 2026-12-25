@@ -29,6 +29,15 @@ struct CodingTableRepresentable: NSViewRepresentable {
         return true
     }
 
+    static func canSaveDecisionRow(_ item: CodingRowSummary, isLocked: Bool) -> Bool {
+        guard !isLocked else { return false }
+        guard item.llt != nil else { return false }
+        guard item.status == .matched || item.status == .adjusted else { return false }
+        guard item.risk != .p0 && item.risk != .p1 else { return false }
+        guard item.sourceKind != .compound && item.sourceKind != .nonCurrent && item.sourceKind != .conflict else { return false }
+        return true
+    }
+
     let rows: [CodingRowSummary]
     let structureToken: UInt64
     let delta: CodingRowDelta?
@@ -863,13 +872,15 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 guard !locked else { return }
                 self?.parent.onIgnore(item.id)
             }
-            add("清除人工决定   U", enabled: !locked && (item.status == .adjusted || item.status == .query || item.status == .ignored)) { [weak self] in
-                guard !locked else { return }
+            let canClearDecision = !locked && (item.status == .adjusted || item.status == .query || item.status == .ignored || item.sourceKind == .inherited)
+            add("清除人工决定   U", enabled: canClearDecision) { [weak self] in
+                guard canClearDecision else { return }
                 self?.parent.onClearDecision(item.id)
             }
             menu.addItem(.separator())
-            add("存入决策库", enabled: !locked && item.llt != nil) { [weak self] in
-                guard !locked else { return }
+            let canSaveDecision = CodingTableRepresentable.canSaveDecisionRow(item, isLocked: locked)
+            add("存入决策库", enabled: canSaveDecision) { [weak self] in
+                guard canSaveDecision else { return }
                 self?.parent.onSaveDecision(item.id)
             }
             add("查看详情   D", enabled: true) { [weak self] in self?.parent.onClickLLT(item.id) }

@@ -81,6 +81,27 @@ struct AuditRowActionPolicy {
         guard let origCode = originalCode(for: row), llt.code == origCode else { return false }
         return row.risk != .p0 && row.risk != .p1
     }
+
+    static func canSaveDecision(
+        for row: AuditRow,
+        resolution: AuditResolution?,
+        reader: Mdx2Reader? = nil
+    ) -> Bool {
+        guard resolution?.query != true else { return false }
+        guard !ClinicalLinguistics.normalize(row.rawTerm).isEmpty else { return false }
+        if let resCode = resolution?.lltCode {
+            if let reader {
+                guard let term = reader.term(code: resCode, level: .llt), term.current else { return false }
+            }
+            return true
+        }
+        guard let llt = row.llt, llt.current else { return false }
+        return row.risk != .p0
+    }
+
+    static func locateLLTCode(for row: AuditRow, resolution: AuditResolution?) -> UInt32? {
+        resolution?.lltCode ?? row.llt?.code
+    }
 }
 
 /// 120fps AppKit NSTableView for Coding Audit row-level inspection (fixed 54pt rows, OK silent, UX-02 native menus).
@@ -465,10 +486,16 @@ struct AuditTableRepresentable: NSViewRepresentable {
             add("发起 AI 复核", enabled: !item.rawTerm.isEmpty) { [weak self] in
                 self?.parent.onRequestAI(item)
             }
-            add("标记待质疑…") { [weak self] in
+            add("标记待质疑") { [weak self] in
                 self?.parent.onQuery(item)
             }
-            add("存入决策库", enabled: (resolution?.lltCode ?? item.llt?.code) != nil && resolution?.query != true) { [weak self] in
+            let canSaveDecision = AuditRowActionPolicy.canSaveDecision(
+                for: item,
+                resolution: resolution,
+                reader: parent.reader
+            )
+            add("存入决策库", enabled: canSaveDecision) { [weak self] in
+                guard canSaveDecision else { return }
                 self?.parent.onSaveDecision(item)
             }
             add("撤销本行处置", enabled: resolution != nil) { [weak self] in
@@ -476,7 +503,16 @@ struct AuditTableRepresentable: NSViewRepresentable {
                 self?.parent.onUndoResolution(item)
             }
             menu.addItem(.separator())
-            add("在 5 级树中定位", enabled: item.llt != nil) { [weak self] in
+            let locateCode = AuditRowActionPolicy.locateLLTCode(for: item, resolution: resolution)
+            let canLocate: Bool = {
+                guard let code = locateCode else { return false }
+                if let reader = parent.reader {
+                    return reader.term(code: code, level: .llt) != nil
+                }
+                return true
+            }()
+            add("在 5 级树中定位", enabled: canLocate) { [weak self] in
+                guard canLocate else { return }
                 self?.parent.onLocateInTree(item)
             }
             menu.addItem(.separator())

@@ -3,6 +3,75 @@ import MedDRACore
 import SwiftUI
 import UniformTypeIdentifiers
 
+struct AuditConsistencyGroupPresentation {
+    let kind: ConsistencyGroup.Kind
+    let title: String
+    let unifyCandidateCodes: [UInt32]
+    let conflictingRawTerms: [String]
+    let sharedLLTCode: UInt32?
+    let primaryActionTitle: String
+    var allowsUnify: Bool { kind == .differentCodes }
+
+    static func make(
+        group: ConsistencyGroup,
+        rows: [AuditRow],
+        resolutions: [ReviewRowID: AuditResolution],
+        reader: Mdx2Reader?,
+        language: TermLanguage
+    ) -> AuditConsistencyGroupPresentation {
+        let memberIDSet = Set(group.ids)
+        let members = rows.filter { memberIDSet.contains($0.id) }
+        // Mirror AuditEngine.swift:249 effective LLT resolution order
+        let effectiveCodes = Array(Set(members.compactMap {
+            resolutions[$0.id]?.lltCode ?? $0.submittedLLT ?? $0.llt?.code
+        })).sorted()
+
+        var seenNormalized = Set<String>()
+        var dedupedTerms: [String] = []
+        for member in members {
+            let trimmed = member.rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let norm = ClinicalLinguistics.normalize(trimmed)
+            if seenNormalized.insert(norm).inserted {
+                dedupedTerms.append(trimmed)
+            }
+        }
+
+        switch group.kind {
+        case .differentTerms:
+            let sharedCode = effectiveCodes.first
+            let sharedName = sharedCode.flatMap {
+                reader?.term(code: $0, level: .llt)?.displayPrimary(language: language)
+            }
+            let codeTitle: String = {
+                guard let code = sharedCode else { return "未知 LLT" }
+                if let sharedName, !sharedName.isEmpty {
+                    return "LLT \(code) \(sharedName)"
+                }
+                return "LLT \(code)"
+            }()
+            let termsTitle = dedupedTerms.isEmpty ? "—" : dedupedTerms.joined(separator: " / ")
+            return AuditConsistencyGroupPresentation(
+                kind: group.kind,
+                title: "\(codeTitle) · 冲突原话：\(termsTitle)",
+                unifyCandidateCodes: [],
+                conflictingRawTerms: dedupedTerms,
+                sharedLLTCode: sharedCode,
+                primaryActionTitle: "前往逐行核查逐条改码"
+            )
+        case .differentCodes:
+            return AuditConsistencyGroupPresentation(
+                kind: group.kind,
+                title: members.first?.rawTerm ?? "—",
+                unifyCandidateCodes: effectiveCodes,
+                conflictingRawTerms: dedupedTerms,
+                sharedLLTCode: nil,
+                primaryActionTitle: "在逐行核查中定位这 \(group.ids.count) 行"
+            )
+        }
+    }
+}
+
 /// ⌘4 编码审核: Dual-mode (8-digit code + term name) audit workbench + consistency unification + cutoff diff.
 struct AuditWorkbenchView: View {
     @Environment(\.palette) private var palette
@@ -21,6 +90,11 @@ struct AuditWorkbenchView: View {
             if appState.auditViewMode == .cutoffDiff {
                 cutoffDiffPane
             } else if let audit = appState.audit {
+                if appState.isAuditVersionMismatch {
+                    auditVersionMismatchBanner(audit: audit)
+                        .padding(.horizontal, AppPalette.outerPadding)
+                        .padding(.bottom, 8)
+                }
                 if appState.auditViewMode == .consistency {
                     consistencyPane(audit: audit)
                 } else {
@@ -80,7 +154,7 @@ struct AuditWorkbenchView: View {
                         filename: appState.auditSourceFilename,
                         itemCount: audit.rows.count,
                         isDirty: appState.auditHasUnsavedEdits,
-                        isLocked: false,
+                        isLocked: appState.isAuditVersionMismatch,
                         sourceURL: appState.auditLastListingURL,
                         onOpenNew: { appState.importAuditFile() },
                         onReconfigureMapping: appState.auditLastListingURL != nil ? {
@@ -88,6 +162,19 @@ struct AuditWorkbenchView: View {
                         } : nil,
                         onCloseCurrent: { appState.closeCurrentAuditWithConfirm() }
                     )
+
+                    let boundVer = audit.dictionary.version
+                    if appState.isAuditVersionMismatch {
+                        Button {
+                            appState.switchBackToVersion(boundVer, preferredSignature: audit.dictionary.sourceSignature)
+                        } label: {
+                            SeverityBadge(severity: .p0, text: "v\(boundVer) · 切回")
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击切回审核绑定词典版本 \(boundVer)")
+                    } else {
+                        SeverityBadge(severity: .p3, text: "v\(boundVer)")
+                    }
 
                     if appState.auditHasUnsavedEdits {
                         Button {
@@ -110,7 +197,12 @@ struct AuditWorkbenchView: View {
                 .accessibilityIdentifier("audit.importButton")
 
                 if appState.audit != nil && appState.auditViewMode != .cutoffDiff {
-                    GhostActionButton("撤销", icon: "arrow.uturn.backward", compact: false) {
+                    GhostActionButton(
+                        "撤销",
+                        icon: "arrow.uturn.backward",
+                        compact: false,
+                        isEnabled: appState.auditCanUndo
+                    ) {
                         undoLastAuditAction()
                     }
                     PrimaryActionButton(title: "导出审核报告", icon: "square.and.arrow.up") {
@@ -365,7 +457,10 @@ struct AuditWorkbenchView: View {
                                     undoSingleAuditResolution(rowID: row.id, audit: audit)
                                 },
                                 onLocateInTree: { row in
-                                    if let llt = row.llt {
+                                    let resolvedTerm = appState.auditResolutions[row.id]?.lltCode.flatMap {
+                                        appState.activeReader?.term(code: $0, level: .llt)
+                                    }
+                                    if let llt = resolvedTerm ?? row.llt {
                                         appState.navigate(to: .term(llt), from: .locateInTree)
                                     }
                                 },
@@ -419,7 +514,11 @@ struct AuditWorkbenchView: View {
             reader: appState.activeReader
         )
         let canConfirmOrig = AuditRowActionPolicy.canConfirmOriginal(for: row)
-        let canSaveDecision = (resolution?.lltCode ?? row.llt?.code) != nil && resolution?.query != true
+        let canSaveDecision = AuditRowActionPolicy.canSaveDecision(
+            for: row,
+            resolution: resolution,
+            reader: appState.activeReader
+        )
         return DataReadingSurface(cornerRadius: AppPalette.radiusLG) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -715,20 +814,25 @@ struct AuditWorkbenchView: View {
                     .foregroundStyle(palette.inkMuted)
             } else {
                 ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
-                    let members = audit.rows.filter { group.ids.contains($0.id) }
-                    let uniqueLLTs = Array(Set(members.compactMap { $0.submittedLLT ?? $0.llt?.code })).sorted()
-                    let labelText = members.first?.rawTerm ?? "—"
+                    let presentation = AuditConsistencyGroupPresentation.make(
+                        group: group,
+                        rows: audit.rows,
+                        resolutions: appState.auditResolutions,
+                        reader: appState.activeReader,
+                        language: appState.language
+                    )
                     DataReadingSurface(cornerRadius: AppPalette.radiusMD) {
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack {
+                            HStack(alignment: .top, spacing: 8) {
                                 Text(group.domain.shortBadge)
                                     .font(AppPalette.codeFont(size: 11, weight: .semibold))
                                     .foregroundStyle(palette.textAccent)
-                                Text(labelText)
+                                Text(presentation.title)
                                     .font(AppPalette.bodyFont(weight: .semibold))
                                     .foregroundStyle(palette.inkPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Button {
-                                    jumpToConsistencyGroup(group, title: labelText)
+                                    jumpToConsistencyGroup(group, title: presentation.title)
                                 } label: {
                                     SeverityBadge(severity: .p2, text: "\(group.ids.count) 行")
                                 }
@@ -738,10 +842,20 @@ struct AuditWorkbenchView: View {
                             }
 
                             HStack(spacing: 6) {
-                                ForEach(uniqueLLTs, id: \.self) { code in
-                                    let name = appState.activeReader?.term(code: code, level: .llt)?.displayPrimary(language: appState.language) ?? String(code)
-                                    SecondaryActionButton(title: "统一为 \(name) (\(String(code)))", compact: true) {
-                                        applyAuditDecision(audit: audit, ids: Set(group.ids), lltCode: code, note: "一致性核查统一编码")
+                                if presentation.allowsUnify {
+                                    ForEach(presentation.unifyCandidateCodes, id: \.self) { code in
+                                        let name = appState.activeReader?.term(code: code, level: .llt)?.displayPrimary(language: appState.language) ?? String(code)
+                                        SecondaryActionButton(title: "统一为 \(name) (\(String(code)))", compact: true) {
+                                            applyAuditDecision(audit: audit, ids: Set(group.ids), lltCode: code, note: "一致性核查统一编码")
+                                        }
+                                    }
+                                } else {
+                                    SecondaryActionButton(
+                                        title: "前往逐行核查逐条改码",
+                                        icon: "arrow.right.circle",
+                                        compact: true
+                                    ) {
+                                        jumpToConsistencyGroup(group, title: presentation.title)
                                     }
                                 }
                             }
@@ -749,24 +863,65 @@ struct AuditWorkbenchView: View {
                         .padding(12)
                     }
                     .contextMenu {
-                        ForEach(uniqueLLTs, id: \.self) { code in
-                            let name = appState.activeReader?.term(code: code, level: .llt)?.displayPrimary(language: appState.language) ?? String(code)
-                            Button("统一为 \(name) (\(String(code)))") {
-                                applyAuditDecision(audit: audit, ids: Set(group.ids), lltCode: code, note: "一致性核查统一编码")
+                        if presentation.allowsUnify {
+                            ForEach(presentation.unifyCandidateCodes, id: \.self) { code in
+                                let name = appState.activeReader?.term(code: code, level: .llt)?.displayPrimary(language: appState.language) ?? String(code)
+                                Button("统一为 \(name) (\(String(code)))") {
+                                    applyAuditDecision(audit: audit, ids: Set(group.ids), lltCode: code, note: "一致性核查统一编码")
+                                }
+                            }
+                            if !presentation.unifyCandidateCodes.isEmpty { Divider() }
+                            Button("在逐行核查中定位这 \(group.ids.count) 行") {
+                                jumpToConsistencyGroup(group, title: presentation.title)
+                            }
+                        } else {
+                            Button("前往逐行核查逐条改码") {
+                                jumpToConsistencyGroup(group, title: presentation.title)
                             }
                         }
-                        if !uniqueLLTs.isEmpty { Divider() }
-                        Button("在逐行核查中定位这 \(group.ids.count) 行") {
-                            jumpToConsistencyGroup(group, title: labelText)
-                        }
                         Button("复制冲突摘要") {
-                            let summary = "\(group.kind.labelZh) · \(group.domain.shortBadge) · \(sanitizedVerbatim(labelText)) · 涉及 \(group.ids.count) 行 · 候选 LLT: \(uniqueLLTs.map(String.init).joined(separator: ", "))"
+                            let detailText: String
+                            if presentation.allowsUnify {
+                                detailText = "候选 LLT: \(presentation.unifyCandidateCodes.map(String.init).joined(separator: ", "))"
+                            } else {
+                                let sanitizedTerms = presentation.conflictingRawTerms.map { sanitizedVerbatim($0) }.joined(separator: " / ")
+                                detailText = "原话: \(sanitizedTerms)"
+                            }
+                            let summary = "\(group.kind.labelZh) · \(group.domain.shortBadge) · \(sanitizedVerbatim(presentation.title)) · 涉及 \(group.ids.count) 行 · \(detailText)"
                             appState.copyToPasteboard(summary, toastMessage: "已复制冲突摘要")
                         }
                     }
                 }
             }
         }
+    }
+
+    private func auditVersionMismatchBanner(audit: AuditEngine) -> some View {
+        let p0 = palette.semantic(.p0)
+        let boundVer = audit.dictionary.version
+        let activeVer = appState.activeIdentity?.version ?? ""
+        let reasonText = activeVer == boundVer
+            ? "当前活动词典与审核导入时词典包签名不一致，请切回原词典包"
+            : "当前活动词典为 MedDRA \(activeVer)，请切回原版本后再导出或修改"
+        return HStack(spacing: 10) {
+            Image(systemName: "lock.fill")
+                .foregroundStyle(p0.fg)
+            Text("此审核清单绑定 MedDRA \(boundVer) · \(reasonText)")
+                .font(AppPalette.compactFont(weight: .medium))
+                .foregroundStyle(p0.fg)
+                .lineLimit(1)
+            Spacer()
+            SecondaryActionButton(title: "切回 \(boundVer)", icon: "arrow.uturn.backward", tint: p0.fg) {
+                appState.switchBackToVersion(boundVer, preferredSignature: audit.dictionary.sourceSignature)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 40)
+        .background(p0.bg, in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+                .strokeBorder(p0.border, lineWidth: 0.85)
+        )
     }
 
     private func jumpToConsistencyGroup(_ group: ConsistencyGroup, title: String) {
@@ -943,6 +1098,7 @@ struct AuditWorkbenchView: View {
                 let groups = await audit.consistency()
                 await MainActor.run {
                     guard appState.audit === audit else { return }
+                    appState.auditUndoBatches.append(Array(ids))
                     appState.auditResolutions = res
                     appState.auditConsistencyGroups = groups
                     appState.auditRevision &+= 1
@@ -966,6 +1122,13 @@ struct AuditWorkbenchView: View {
             let groups = await audit.consistency()
             await MainActor.run {
                 guard appState.audit === audit else { return }
+                if let i = appState.auditUndoBatches.lastIndex(where: { $0.contains(rowID) }),
+                   let j = appState.auditUndoBatches[i].firstIndex(of: rowID) {
+                    appState.auditUndoBatches[i].remove(at: j)
+                    if appState.auditUndoBatches[i].isEmpty {
+                        appState.auditUndoBatches.remove(at: i)
+                    }
+                }
                 appState.auditResolutions = res
                 appState.auditConsistencyGroups = groups
                 appState.auditRevision &+= 1
@@ -985,6 +1148,9 @@ struct AuditWorkbenchView: View {
             let groups = await audit.consistency()
             await MainActor.run {
                 guard appState.audit === audit else { return }
+                if !appState.auditUndoBatches.isEmpty {
+                    appState.auditUndoBatches.removeLast()
+                }
                 appState.auditResolutions = res
                 appState.auditConsistencyGroups = groups
                 appState.auditRevision &+= 1
@@ -1038,6 +1204,7 @@ struct AuditWorkbenchView: View {
                     let groups = await audit.consistency()
                     await MainActor.run {
                         guard appState.audit === audit else { return }
+                        appState.auditUndoBatches.append([row.id])
                         appState.auditResolutions = res
                         appState.auditConsistencyGroups = groups
                         appState.auditRevision &+= 1

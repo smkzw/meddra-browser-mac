@@ -924,7 +924,7 @@ struct CodingWorkspaceView: View {
                                 .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
                                 .foregroundStyle(palette.textAccent)
                             Spacer()
-                            Text("首字 \(ai.firstTokenMS) ms · 总计 \(ai.totalMS) ms")
+                            Text("首个响应 \(ai.firstTokenMS) ms · 总计 \(ai.totalMS) ms")
                                 .font(AppPalette.codeFont(size: 10))
                                 .foregroundStyle(palette.inkMuted)
                         }
@@ -979,7 +979,12 @@ struct CodingWorkspaceView: View {
                         openRecode(rowID: row.id)
                     }
 
-                    SecondaryActionButton(title: "存决策库", icon: "bookmark", compact: true, isEnabled: !isLocked && row.llt != nil) {
+                    SecondaryActionButton(
+                        title: "存决策库",
+                        icon: "bookmark",
+                        compact: true,
+                        isEnabled: CodingTableRepresentable.canSaveDecisionRow(row, isLocked: isLocked)
+                    ) {
                         saveDecisionToStore(rowID: row.id)
                     }
                     Spacer()
@@ -1220,13 +1225,13 @@ struct CodingWorkspaceView: View {
     }
 
     private func saveDecisionToStore(rowID: String) {
-        guard !isLocked, appState.coding.isVisible(rowID), let session = appState.coding.session else { return }
+        guard !isLocked, appState.coding.isVisible(rowID) else { return }
+        let session = appState.coding.session
         Task {
             do {
-                try await session.saveDecision(id: rowID, to: appState.decisionStore)
+                try await appState.saveCodingDecisionToStore(rowID: rowID)
                 await MainActor.run {
                     guard appState.coding.session === session else { return }
-                    appState.notifyDecisionStoreChanged()
                     appState.showToast("已存入决策库", severity: .ok)
                 }
             } catch {

@@ -342,7 +342,7 @@ struct QuickCodeView: View {
                 GhostActionButton("改码") {
                     openQuickRecode(for: row)
                 }
-                GhostActionButton("存决策", isEnabled: row.llt != nil) {
+                GhostActionButton("存决策", isEnabled: canSaveQuickDecision(row)) {
                     saveQuickDecision(for: row)
                 }
             }
@@ -372,7 +372,7 @@ struct QuickCodeView: View {
             Button("存入决策库") {
                 saveQuickDecision(for: row)
             }
-            .disabled(row.llt == nil)
+            .disabled(!canSaveQuickDecision(row))
             Divider()
             Button("查看详情") {
                 inspectQuickRow(row)
@@ -530,8 +530,20 @@ struct QuickCodeView: View {
         }
     }
 
+    private func canSaveQuickDecision(_ row: CodingRowSummary) -> Bool {
+        guard let llt = row.llt else { return false }
+        guard row.risk != .p0 && row.sourceKind != .nonCurrent && row.sourceKind != .conflict && row.sourceKind != .compound else {
+            return false
+        }
+        guard !ClinicalLinguistics.normalize(row.rawTerm).isEmpty else { return false }
+        if let reader = appState.activeReader {
+            return reader.term(code: llt.code, level: .llt)?.current == true
+        }
+        return true
+    }
+
     private func saveQuickDecision(for row: CodingRowSummary) {
-        guard let reader = appState.activeReader, let llt = row.llt else { return }
+        guard canSaveQuickDecision(row), let reader = appState.activeReader, let llt = row.llt else { return }
         Task {
             do {
                 _ = try await appState.decisionStore.save(

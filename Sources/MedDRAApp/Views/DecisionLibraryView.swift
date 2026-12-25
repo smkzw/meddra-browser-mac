@@ -113,7 +113,7 @@ struct DecisionLibraryView: View {
                     Button("导入决策库备份…") { importJSON() }
                     Button("导出决策库备份…") { exportJSON() }
                     Divider()
-                    Button("重置自动匹配结果（不伤决策库）") {
+                    Button("重置自动匹配结果（不影响人工决策库）") {
                         Task {
                             await appState.coding.session?.clearAutomaticCache()
                             if let reader = appState.activeReader, !appState.isCodingLocked {

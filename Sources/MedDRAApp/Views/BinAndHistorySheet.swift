@@ -59,7 +59,7 @@ struct BinAndHistorySheet: View {
             Divider().overlay(palette.borderSubtle)
 
             HStack {
-                Text("收藏夹仅保存词典术语/SMQ 代码；操作历史仅保留于当前内存会话，关闭应用即清空，绝不落盘。")
+                Text("收藏夹仅保存词典术语/SMQ 代码；操作历史仅保存在本次会话中，关闭应用即清空。")
                     .font(AppPalette.microFont())
                     .foregroundStyle(palette.inkMuted)
                 Spacer()
@@ -249,10 +249,7 @@ struct BinAndHistorySheet: View {
     }
 
     private func openPinnedInSearch(_ item: PinnedItem) {
-        appState.switchWorkspace(to: .search)
-        appState.search.mode = .clinical
-        appState.search.query = String(item.code)
-        Task { await appState.performSearchImmediate(query: String(item.code), explicitSubmit: true) }
+        appState.openPinnedInSearch(item)
         dismiss()
     }
 
@@ -340,20 +337,7 @@ struct BinAndHistorySheet: View {
     private func reopenHistoryEntry(_ entry: HistoryItem) {
         switch entry.kind {
         case .search:
-            appState.switchWorkspace(to: .search)
-            if let adv = entry.advancedPayload {
-                appState.search.mode = .advanced
-                appState.search.advFirstText = adv.firstText
-                appState.search.advFirstOp = adv.firstOp
-                appState.search.advBoolOp = adv.boolOp
-                appState.search.advSecondText = adv.secondText
-                appState.search.advSecondOp = adv.secondOp
-                appState.runAdvancedSearch()
-            } else {
-                appState.search.mode = .clinical
-                appState.search.query = entry.title
-                Task { await appState.performSearchImmediate(query: entry.title, explicitSubmit: true) }
-            }
+            appState.reopenSearchHistoryEntry(entry)
             dismiss()
         case .term:
             guard let reader = appState.activeReader else {

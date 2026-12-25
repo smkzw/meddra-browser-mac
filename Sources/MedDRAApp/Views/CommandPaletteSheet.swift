@@ -245,9 +245,7 @@ struct CommandPaletteSheet: View {
         if quickHits.indices.contains(highlightedIndex) {
             openTermPreservingWorkspace(quickHits[highlightedIndex].term, forceTree: forceTree)
         } else {
-            appState.switchWorkspace(to: .search)
-            appState.search.query = q
-            Task { await appState.performSearchImmediate(query: q, explicitSubmit: true) }
+            appState.submitCommandPaletteSearchQuery(q)
             dismiss()
         }
     }

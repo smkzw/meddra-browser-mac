@@ -71,7 +71,7 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MedDRAVerifyRunAIProbe"))) { _ in
             runTwoStageProbe()
         }
-        .alert("确认实发探活？", isPresented: $showEvictionAlert) {
+        .alert("确认发送实测请求？", isPresented: $showEvictionAlert) {
             Button("取消", role: .cancel) {
                 pendingEvictionClient = nil
             }
@@ -79,7 +79,7 @@ struct SettingsView: View {
                 runConfirmedFirstTokenProbe()
             }
         } message: {
-            Text("实发测试可能需要 1–3 分钟，可能暂时替换 Spark 主力模型，是否继续？")
+            Text("发送实测请求可能需要 1–3 分钟，可能暂时替换 Spark 主力模型，是否继续？")
         }
     }
 
@@ -216,8 +216,8 @@ struct SettingsView: View {
     private func endpointTitle(_ id: EndpointID) -> String {
         switch id {
         case .dgx: return "DGX 集群（推荐 · 跨机直连）"
-        case .publicCN: return "公网回落 · 国内备用"
-        case .publicGlobal: return "公网回落 · 境外备用"
+        case .publicCN: return "公网备用 · 国内"
+        case .publicGlobal: return "公网备用 · 境外"
         case .custom: return "自定义接口"
         }
     }
@@ -236,16 +236,27 @@ struct SettingsView: View {
         case "qwen": base = "qwen · 推荐默认 · 常驻主力"
         case "deepseek": base = "deepseek · 常驻主力 · 深度推理"
         case "lingsante": base = "lingsante · 医疗多模态"
-        case "deepseek-x": base = "deepseek-x · 切模备选"
-        case "glm": base = "glm · 切模备选"
+        case "deepseek-x": base = "deepseek-x · 按需加载"
+        case "glm": base = "glm · 按需加载"
         case "glm:fast": base = "glm:fast · 非思考快答"
         case "inkling": base = "inkling · 5 档思考"
         default: base = model.id
         }
         if let st = catalogProbe?.status[model.id] {
+            if model.isAlwaysResident && st == .resident {
+                return base
+            }
             return "\(base)（\(st.rawValue)）"
         }
         return base
+    }
+
+    private func modelGroupNotice(_ group: DGXModel.Group) -> String {
+        switch group {
+        case .resident: return "常驻主力"
+        case .medical: return "按需医疗多模态，首次加载约 1–2 分钟"
+        case .alternate: return "按需加载，会暂替 Spark 主力"
+        }
     }
 
     private func effortLabel(_ effort: String) -> String {
@@ -386,7 +397,7 @@ struct SettingsView: View {
 
                                 VStack(alignment: .leading, spacing: 6) {
                                     CleanDropdownButton {
-                                        Section("常驻主力 · 零切模（推荐）") {
+                                        Section("常驻主力 · 常驻直连（推荐）") {
                                             ForEach(residentModels) { m in
                                                 Button {
                                                     appState.modelID = m.id
@@ -410,7 +421,7 @@ struct SettingsView: View {
                                                 }
                                             }
                                         }
-                                        Section("按需切模 · 会暂替 Spark 主力") {
+                                        Section("按需加载 · 会暂替 Spark 主力") {
                                             ForEach(alternateModels) { m in
                                                 Button {
                                                     appState.modelID = m.id
@@ -436,7 +447,7 @@ struct SettingsView: View {
                                             Image(systemName: "exclamationmark.circle")
                                                 .font(.system(size: 11))
                                                 .foregroundStyle(palette.semantic(.p2).fg)
-                                            Text(model.group.rawValue)
+                                            Text(modelGroupNotice(model.group))
                                                 .font(AppPalette.microFont())
                                                 .foregroundStyle(palette.inkBody)
                                         }
@@ -588,7 +599,7 @@ struct SettingsView: View {
 
                         if let probe = catalogProbe, !probe.models.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("实时模型状态（目录响应 \(probe.elapsedMS) ms · 已鉴权）")
+                                Text("实时模型状态（目录响应 \(probe.elapsedMS) ms · 密钥有效）")
                                     .font(AppPalette.microFont(weight: .semibold))
                                     .foregroundStyle(palette.inkMuted)
                                 ScrollView(.horizontal, showsIndicators: false) {
@@ -870,7 +881,7 @@ struct SettingsView: View {
         let rev = appState.aiConfigRevision
         let client = appState.aiClient
         appState.aiTesting = true
-        appState.aiTestStatus = "正在核对模型目录与鉴权状态…"
+        appState.aiTestStatus = "正在核对模型目录与密钥状态…"
         Task {
             do {
                 let cat = try await client.probeCatalog()
@@ -879,16 +890,16 @@ struct SettingsView: View {
                     self.catalogProbe = cat
                     self.appState.aiAvailableModels = cat.models
                     let st = cat.status[client.preset.model]?.rawValue ?? "未知"
-                    self.appState.aiTestStatus = "目录已连通（\(cat.elapsedMS) ms · \(cat.models.count) 个对话模型 · 当前 \(client.preset.model)：\(st)），正在验证首字响应…"
+                    self.appState.aiTestStatus = "目录已连通（\(cat.elapsedMS) ms · \(cat.models.count) 个对话模型 · 当前 \(client.preset.model)：\(st)），正在验证首个响应…"
                 }
                 let tok = try await client.probeFirstToken(confirmedEviction: false)
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
                     switch tok {
                     case .success(let ms):
-                        self.appState.aiTestStatus = "测通成功 · 目录 \(cat.elapsedMS) ms · 首字 \(ms) ms"
+                        self.appState.aiTestStatus = "测通成功 · 目录 \(cat.elapsedMS) ms · 首个响应 \(ms) ms"
                     case .requiresConfirmation:
-                        self.appState.aiTestStatus = "目录测通成功（\(cat.elapsedMS) ms）· 当前模型未加载，确认后可执行实发探活"
+                        self.appState.aiTestStatus = "目录测通成功（\(cat.elapsedMS) ms）· 当前模型未加载，确认后可发送实测请求"
                         self.pendingEvictionClient = client
                         self.pendingEvictionRevision = rev
                         self.showEvictionAlert = true
@@ -912,21 +923,21 @@ struct SettingsView: View {
         let gen = aiDiagnosticGen
         let rev = appState.aiConfigRevision
         appState.aiTesting = true
-        appState.aiTestStatus = "正在唤醒模型并等待首字响应（最长可能需要 1–3 分钟）…"
+        appState.aiTestStatus = "正在唤醒模型并等待首个响应（最长可能需要 1–3 分钟）…"
         Task {
             do {
                 let tok = try await client.probeFirstToken(confirmedEviction: true)
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
                     if case .success(let ms) = tok {
-                        self.appState.aiTestStatus = "测通成功 · 首字 \(ms) ms"
+                        self.appState.aiTestStatus = "测通成功 · 首个响应 \(ms) ms"
                     }
                     self.appState.aiTesting = false
                 }
             } catch {
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
-                    self.appState.aiTestStatus = "实发探活失败：\(error.localizedDescription)"
+                    self.appState.aiTestStatus = "发送实测请求失败：\(error.localizedDescription)"
                     self.appState.aiTesting = false
                 }
             }

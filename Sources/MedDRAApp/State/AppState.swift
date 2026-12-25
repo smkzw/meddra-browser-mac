@@ -1598,7 +1598,7 @@ final class AppState {
     @ObservationIgnored private(set) var scanTask:Task<Void,Never>?
     @ObservationIgnored private var scanGeneration:UInt64 = 0
     private enum ScanIntent { case startup(String?), refresh, adding([URL]) }
-    let decisionStore = DecisionStore()
+    let decisionStore: DecisionStore
     var aiClient = LLMClient() {
         didSet { coding.cancelSuggestion(); Task { await oldValue.cancelAll() } }
     }
@@ -1633,7 +1633,7 @@ final class AppState {
         guard !task.isCancelled, activeReader === reader else { throw CodingError.superseded }
         guard !result.rows.isEmpty else { throw CodingError.invalidDecision("未找到可审核的编码记录。") }
         captureView(.audit)
-        try taskShelf.open(.audit(result),count:result.rows.count,dictionary:result.dictionary)
+        try taskShelf.open(.audit(result),count:result.rows.count,dictionary:result.dictionary,sourceFilename:document.sourceFilename)
         resetAudit()
         audit = result
         auditSourceFilename = document.sourceFilename
@@ -1710,6 +1710,13 @@ final class AppState {
     var auditConsistencyGroups: [ConsistencyGroup] = []
     var auditConsistencyFilter: (title: String, ids: Set<ReviewRowID>)? = nil
     var auditResolvedOnlyFilter: Bool = false
+    var auditUndoBatches: [[ReviewRowID]] = []
+    var auditCanUndo: Bool { !auditUndoBatches.isEmpty }
+    var isAuditVersionMismatch: Bool {
+        guard let audit else { return false }
+        guard !isSwitchingRelease, let active = activeIdentity else { return false }
+        return audit.dictionary != active
+    }
     var auditRevision: UInt64 = 0
     var isStartingAudit: Bool = false
     var auditSourceFilename: String = ""
@@ -1781,7 +1788,7 @@ final class AppState {
     func handleColdLoadConfirmation(retry: @escaping () -> Void) {
         pendingColdLoadPrompt = (
             revision: aiConfigRevision,
-            message: "实发测试或切换模型可能需要 1–3 分钟，可能暂时替换 Spark 主力模型，是否继续？",
+            message: "发送实测请求或切换模型可能需要 1–3 分钟，可能暂时替换 Spark 主力模型，是否继续？",
             retry: retry
         )
     }
@@ -1874,7 +1881,7 @@ final class AppState {
         coding.showExportSummarySheet || coding.showTermMatchInheritSheet || coding.draftMismatch != nil
     }
 
-    init(prefsStore: PreferencesStore = PreferencesStore(), cache: URL? = nil, credentialResolver:CredentialResolver? = nil) {
+    init(prefsStore: PreferencesStore = PreferencesStore(), cache: URL? = nil, credentialResolver:CredentialResolver? = nil, decisionStore: DecisionStore? = nil) {
         self.prefsStore = prefsStore
         let envCache = ProcessInfo.processInfo.environment["MEDDRA_CACHE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let cache { self.cacheDirectory = cache }
@@ -1885,6 +1892,9 @@ final class AppState {
                 ?? FileManager.default.temporaryDirectory
             self.cacheDirectory = base.appendingPathComponent("MedDRABrowser", isDirectory: true)
         }
+        self.decisionStore = decisionStore ?? (prefsStore.ephemeral
+            ? DecisionStore(file: self.cacheDirectory.appendingPathComponent("decisions.json"))
+            : DecisionStore())
         self.library = MedDRALibrary(cacheDirectory: self.cacheDirectory)
 
         let stored = prefsStore.load()
@@ -4083,6 +4093,72 @@ final class AppState {
         coding.apply(delta,reader:reader)
     }
 
+    func saveCodingDecisionToStore(rowID: String) async throws {
+        guard !isCodingLocked, coding.isVisible(rowID), let session = coding.session, let reader = activeReader else {
+            throw CodingError.superseded
+        }
+        guard let row = coding.rowSummaries.first(where: { $0.id == rowID }),
+              CodingTableRepresentable.canSaveDecisionRow(row, isLocked: false),
+              let llt = row.llt else {
+            throw CodingError.invalidDecision("当前行无法存入决策库，请先确认有效现行编码")
+        }
+        guard let verifiedLLT = reader.term(code: llt.code, level: .llt), verifiedLLT.current else {
+            throw CodingError.invalidDecision("非现行 LLT 不能存入决策库")
+        }
+        let detail = try await session.detail(id: rowID)
+        guard coding.session === session, activeReader === reader, !isCodingLocked else {
+            throw CodingError.superseded
+        }
+        if detail.item.decision.state == .pending {
+            try await acceptDisplayed(id: rowID, expectedLLT: verifiedLLT.code)
+            guard coding.session === session, activeReader === reader else {
+                throw CodingError.superseded
+            }
+        }
+        try await session.saveDecision(id: rowID, to: decisionStore)
+        guard coding.session === session, activeReader === reader else {
+            throw CodingError.superseded
+        }
+        notifyDecisionStoreChanged()
+        if coding.showEmbeddedInspector, coding.selectedTermID == rowID {
+            await loadCodingRowDetail(id: rowID, lltCode: verifiedLLT.code)
+        }
+    }
+
+    func openPinnedInSearch(_ item: PinnedItem) {
+        switchWorkspace(to: .search)
+        setLookupSubTab(.search)
+        search.mode = .clinical
+        search.query = String(item.code)
+        Task { await performSearchImmediate(query: String(item.code), explicitSubmit: true) }
+    }
+
+    func reopenSearchHistoryEntry(_ entry: HistoryItem) {
+        switchWorkspace(to: .search)
+        setLookupSubTab(.search)
+        if let adv = entry.advancedPayload {
+            search.mode = .advanced
+            search.advFirstText = adv.firstText
+            search.advFirstOp = adv.firstOp
+            search.advBoolOp = adv.boolOp
+            search.advSecondText = adv.secondText
+            search.advSecondOp = adv.secondOp
+            runAdvancedSearch()
+        } else {
+            search.mode = .clinical
+            search.query = entry.title
+            Task { await performSearchImmediate(query: entry.title, explicitSubmit: true) }
+        }
+    }
+
+    func submitCommandPaletteSearchQuery(_ query: String) {
+        switchWorkspace(to: .search)
+        setLookupSubTab(.search)
+        search.mode = .clinical
+        search.query = query
+        Task { await performSearchImmediate(query: query, explicitSubmit: true) }
+    }
+
     @discardableResult
     func requestAI(termID:String) async throws -> CodingRowDelta? {
         guard coding.isVisible(termID) else { throw CodingError.superseded }
@@ -4449,8 +4525,15 @@ final class AppState {
         }
     }
 
-    func switchBackToVersion(_ version: String) {
-        if let target = releases.first(where: { $0.version == version }) {
+    func switchBackToVersion(_ version: String, preferredSignature: String? = nil) {
+        let target: MedDRARelease?
+        if let preferredSignature {
+            target = releases.first(where: { $0.version == version && $0.sourceSignature == preferredSignature })
+                ?? releases.first(where: { $0.version == version })
+        } else {
+            target = releases.first(where: { $0.version == version })
+        }
+        if let target {
             selectRelease(target)
         } else {
             showToast("当前词典目录中未找到 MedDRA \(version)", severity: .p1)
