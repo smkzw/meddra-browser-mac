@@ -1,0 +1,947 @@
+[
+  {
+    "originalRow": 1,
+    "source": "过敏性",
+    "target": "变应性",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 2,
+    "source": "变态反应性",
+    "target": "变应性",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 3,
+    "source": "过敏性休克",
+    "target": "变应性休克",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 4,
+    "source": "药物过敏",
+    "target": "药物变应性反应",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 5,
+    "source": "青霉素过敏",
+    "target": "青霉素变应性反应",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 6,
+    "source": "高血压病",
+    "target": "高血压",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 7,
+    "source": "上感",
+    "target": "上呼吸道感染",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 8,
+    "source": "上呼吸道卡他",
+    "target": "上呼吸道炎症",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 9,
+    "source": "发热",
+    "target": "体温升高",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 10,
+    "source": "头晕",
+    "target": "眩晕",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 11,
+    "source": "头昏",
+    "target": "头晕",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 13,
+    "source": "转氨酶升高",
+    "target": "肝酶升高",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 14,
+    "source": "白细胞减少",
+    "target": "白细胞计数降低",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 15,
+    "source": "血小板减少",
+    "target": "血小板计数降低",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 16,
+    "source": "心慌",
+    "target": "心悸",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 17,
+    "source": "气短",
+    "target": "呼吸困难",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 18,
+    "source": "瘙痒",
+    "target": "瘙痒症",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 19,
+    "source": "血糖高",
+    "target": "血糖升高",
+    "tier": "trend",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 20,
+    "source": "血糖低",
+    "target": "血糖降低",
+    "tier": "trend",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 21,
+    "source": "血压高",
+    "target": "血压升高",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 22,
+    "source": "血压高",
+    "target": "高血压",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 23,
+    "source": "血压低",
+    "target": "血压降低",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 24,
+    "source": "血压低",
+    "target": "低血压",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 25,
+    "source": "心口疼",
+    "target": "胸痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 26,
+    "source": "胸口疼",
+    "target": "胸痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 27,
+    "source": "胸口痛",
+    "target": "胸痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 28,
+    "source": "心口痛",
+    "target": "胸痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 29,
+    "source": "胸口闷",
+    "target": "胸闷",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 30,
+    "source": "胸口发闷",
+    "target": "胸闷",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 31,
+    "source": "喘不上气",
+    "target": "呼吸困难",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 32,
+    "source": "喘不过气",
+    "target": "呼吸困难",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 33,
+    "source": "起疹子",
+    "target": "皮疹",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 34,
+    "source": "出疹子",
+    "target": "皮疹",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 35,
+    "source": "睡不着",
+    "target": "失眠",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 36,
+    "source": "睡不好",
+    "target": "失眠",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 37,
+    "source": "没劲",
+    "target": "乏力",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 38,
+    "source": "没力气",
+    "target": "乏力",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 39,
+    "source": "没精神",
+    "target": "乏力",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 40,
+    "source": "拉肚子",
+    "target": "腹泻",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 41,
+    "source": "拉稀",
+    "target": "腹泻",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 42,
+    "source": "吐血",
+    "target": "呕血",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 43,
+    "source": "咳血",
+    "target": "咯血",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 44,
+    "source": "拉血",
+    "target": "便血",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 45,
+    "source": "尿血",
+    "target": "血尿",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 46,
+    "source": "尿里有蛋白",
+    "target": "蛋白尿",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 47,
+    "source": "尿蛋白高",
+    "target": "蛋白尿",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 48,
+    "source": "心梗",
+    "target": "心肌梗死",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 49,
+    "source": "脑梗",
+    "target": "脑梗死",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 50,
+    "source": "中风",
+    "target": "卒中",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 51,
+    "source": "甲亢",
+    "target": "甲状腺功能亢进症",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 52,
+    "source": "甲减",
+    "target": "甲状腺功能减退症",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 53,
+    "source": "肝功异常",
+    "target": "肝功能异常",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 54,
+    "source": "肾功异常",
+    "target": "肾功能异常",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 55,
+    "source": "转氨酶高",
+    "target": "转氨酶升高",
+    "tier": "trend",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 56,
+    "source": "转氨酶偏高",
+    "target": "转氨酶升高",
+    "tier": "trend",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 57,
+    "source": "白细胞低",
+    "target": "白细胞计数降低",
+    "tier": "trend",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 58,
+    "source": "血小板低",
+    "target": "血小板计数降低",
+    "tier": "trend",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 59,
+    "source": "血红蛋白低",
+    "target": "血红蛋白降低",
+    "tier": "trend",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 60,
+    "source": "烧心",
+    "target": "胃灼热",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 61,
+    "source": "嗓子疼",
+    "target": "咽痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 62,
+    "source": "喉咙痛",
+    "target": "咽痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 63,
+    "source": "牙疼",
+    "target": "牙痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 64,
+    "source": "肚子疼",
+    "target": "腹痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 65,
+    "source": "肚子痛",
+    "target": "腹痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 66,
+    "source": "胃疼",
+    "target": "胃痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 67,
+    "source": "头疼",
+    "target": "头痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 68,
+    "source": "腰疼",
+    "target": "腰痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 69,
+    "source": "心跳快",
+    "target": "心动过速",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 70,
+    "source": "心跳快",
+    "target": "心悸",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 71,
+    "source": "心跳慢",
+    "target": "心动过缓",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 72,
+    "source": "心跳不齐",
+    "target": "心律失常",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 73,
+    "source": "眼白发黄",
+    "target": "黄疸",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 74,
+    "source": "皮肤发黄",
+    "target": "黄疸",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 75,
+    "source": "吃不下饭",
+    "target": "食欲减退",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 76,
+    "source": "不想吃饭",
+    "target": "食欲减退",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 77,
+    "source": "没胃口",
+    "target": "食欲减退",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 78,
+    "source": "想吐",
+    "target": "恶心",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 79,
+    "source": "打嗝",
+    "target": "嗳气",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 80,
+    "source": "打嗝",
+    "target": "呃逆",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 81,
+    "source": "肚子胀",
+    "target": "腹胀",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 82,
+    "source": "胃胀",
+    "target": "腹胀",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 83,
+    "source": "发麻",
+    "target": "麻木",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 84,
+    "source": "抽筋",
+    "target": "肌肉痉挛",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 85,
+    "source": "怕冷",
+    "target": "畏寒",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 86,
+    "source": "出虚汗",
+    "target": "多汗",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 87,
+    "source": "掉头发",
+    "target": "脱发",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 88,
+    "source": "长胖",
+    "target": "体重增加",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 89,
+    "source": "瘦了",
+    "target": "体重降低",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 90,
+    "source": "眼皮肿",
+    "target": "眼睑水肿",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 91,
+    "source": "腿肿",
+    "target": "腿肿胀",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 92,
+    "source": "脸肿",
+    "target": "面部水肿",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 93,
+    "source": "看东西模糊",
+    "target": "视物模糊",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 94,
+    "source": "耳朵响",
+    "target": "耳鸣",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 95,
+    "source": "嗓子哑",
+    "target": "声音嘶哑",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 96,
+    "source": "乙肝",
+    "target": "乙型肝炎",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 97,
+    "source": "丙肝",
+    "target": "丙型肝炎",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 98,
+    "source": "甲肝",
+    "target": "甲型肝炎",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 99,
+    "source": "高钾",
+    "target": "高钾血症",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 100,
+    "source": "低钾",
+    "target": "低钾血症",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 101,
+    "source": "低钠",
+    "target": "低钠血症",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 102,
+    "source": "高钠",
+    "target": "高钠血症",
+    "tier": "L3",
+    "lang": "zh",
+    "warningType": "clinical_review",
+    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+  },
+  {
+    "originalRow": 103,
+    "source": "心衰",
+    "target": "心力衰竭",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 104,
+    "source": "心衰",
+    "target": "心脏衰竭",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 105,
+    "source": "脖子肿",
+    "target": "颈部肿胀",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "originalRow": 106,
+    "source": "肺炎",
+    "target": "感染性肺炎",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  }
+]

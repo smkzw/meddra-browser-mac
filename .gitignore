@@ -27,3 +27,6 @@ metrics/
 qa-evidence/
 .DS_Store
 .meddra-portable.lock
+
+.build/
+.swiftpm/

@@ -1,0 +1,66 @@
+{
+  "light": {
+    "SOC": {
+      "background": "#3B312B",
+      "foreground": "#FFFFFF",
+      "border": ""
+    },
+    "HLGT": {
+      "background": "#5C4B3E",
+      "foreground": "#FFFFFF",
+      "border": ""
+    },
+    "HLT": {
+      "background": "#806751",
+      "foreground": "#FFFFFF",
+      "border": ""
+    },
+    "PT": {
+      "background": "#EFE5D5",
+      "foreground": "#423324",
+      "border": "#D8C7AE"
+    },
+    "LLT": {
+      "background": "#F5F2EC",
+      "foreground": "#594A3A",
+      "border": "#DED6C8"
+    },
+    "SMQ": {
+      "background": "#2D4B5E",
+      "foreground": "#FFFFFF",
+      "border": ""
+    }
+  },
+  "dark": {
+    "SOC": {
+      "background": "#D6C5B2",
+      "foreground": "#15181F",
+      "border": ""
+    },
+    "HLGT": {
+      "background": "#B59E86",
+      "foreground": "#15181F",
+      "border": ""
+    },
+    "HLT": {
+      "background": "#7C6753",
+      "foreground": "#F8F6F2",
+      "border": ""
+    },
+    "PT": {
+      "background": "#4A3F34",
+      "foreground": "#EFE6D8",
+      "border": "#6B5B4A"
+    },
+    "LLT": {
+      "background": "#2D2824",
+      "foreground": "#D4C8B8",
+      "border": "#4A4138"
+    },
+    "SMQ": {
+      "background": "#243E4F",
+      "foreground": "#C5E1F2",
+      "border": "#3B5F75"
+    }
+  }
+}
