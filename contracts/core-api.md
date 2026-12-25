@@ -52,7 +52,7 @@ Reader：
 - `searchSMQ(_:includeNonCurrent:) -> [SMQ]`：名称、代码、成员代码及描述。
 - `smqMembers(code:offset:limit:scope:category:includeNonCurrent:) -> SMQMemberPage`：items/total，默认只含活动 SMQ 的活动、当前术语成员；子 SMQ 也检查活动状态。
 - `smqs(containing:includeNonCurrent:) -> [SMQ]`：LLT 自身及父 PT，PT 及其 LLT 的反查，并向上包含活动父 SMQ。
-- `exportSMQCSV(code:includeNonCurrent:) -> String`：BOM、双引号转义、公式中和、版本与签名独立列。
+- `exportSMQCSV(code:includeNonCurrent:) -> String`：BOM、双引号转义、公式中和、版本与签名独立列。子 SMQ 按 termCode 取中英文名称。所有单元格复用 CSVExporter.neutralized，处理前导制表符、换行及空白后的公式字符。
 
 `SMQ`: code、zh/en、descriptionZh/En、sourceZh/En、noteZh/En、level、status、algorithm、version。
 
@@ -64,15 +64,15 @@ Reader：
 
 `SearchOptions` 为可修改值类型：`levels:Set<TermLevel>`（默认全部）、`socCodes:Set<UInt32>`（默认无限制，包含主/次 SOC）、`includeNonCurrent=false`、`ignoreDiacritics=true`、`limit=50`。`ignoreDiacritics` 同时控制普通检索的名称匹配与高级检索的逐条件判定。普通检索保留原词，并用规范化索引召回候选。
 
-`SearchResponse`: rawQuery、plan、hits、compoundAlert、smqs。C0–C6 在 hits 中分组排序；C7 通过独立 SMQ 集合与复合提示卡返回，不能当作单一 LLT 接受。
+`SearchResponse`: rawQuery、plan、hits、compoundAlert、smqs。C0–C6 在 hits 中按最终展示分降序排列，同分优先通道编号较小者；C7 通过独立 SMQ 集合与复合提示卡返回，不能当作单一 LLT 接受。
 
 `SearchHit`: term、score、matchChannel、matchLabelZh、explanationZh、primarySOC、clinicalWarning、isEligibleForExactBatchAccept。
 
 - C0 原始字面 LLT=100；PT 或忽略大小写=99；8 位码直达=100。
-- C1 英美拼写/词序/复数；C2 L1/L2/趋势/MDB4；C3 可逆去修饰；C4 拼音/简拼/音近；C5 包含、原话覆盖、代码片段；C6 编辑距离及 L3 核对。
+- C1 包括英美拼写、词序、复数和中英文间空格、中文比值分隔符归一。C2 包括 L1/L2/L3、趋势同义词及 MDB4。C3 去修饰，C4 拼音、简拼和音近，C5 包含、原话覆盖和代码片段，C6 编辑距离。名称包含匹配双向校验 ASCII 字母数字边界，避免从 AST 截取 ST。
 - 只有区分大小写原始字面、唯一当前 LLT、有效唯一父 PT、非复合事件满足 `isEligibleForExactBatchAccept`。代码查询、大小写归一、规则、拼音和非当前术语都不允许。
-- `ClinicalWarningType`: crossSOC、compoundAE、upcodingRisk、ambiguous、distinctPT、nonCurrentLLT；带 `messageZh`。同一候选经多个通道召回时按检索相关性排序，独立保留 L3 警示，返回分数上限 78，禁止精确批量接受。检查趋势按主 SOC 代码 10022891 筛选。
-- `CompoundAlert`: reasonZh、segments；每项 text/candidates（最多 3）。整词字面命中当前 LLT 或 PT 时不拆分。中英文分号均可分隔事件，斜杠两侧须各有至少两个连续汉字。单字“伴、及、和、与”仅在两侧各至少两个字符且分别命中当前 LLT 或 PT 时拆分。拆分仅作提示。
+- `ClinicalWarningType`: crossSOC、compoundAE、upcodingRisk、ambiguous、distinctPT、nonCurrentLLT；带 `messageZh`。同一候选经多个通道召回时按检索相关性排序，独立保留 L3 警示，返回分数上限 78，禁止精确批量接受。存在 L3 映射时，C3–C6 最高 77 分。L2 检查缩写与词表检查趋势按主 SOC 代码 10022891 筛选。中文升降方向变体只按完整名称查词，不赋予字面精确接受资格。
+- `CompoundAlert`: reasonZh、segments；每项 text/candidates（最多 3）。整词字面或规范化命中当前 LLT、PT 时不拆分。最多拆为 6 项。支持分号、顿号、加号、汉字之间的斜杠和已知组合。逗号、单字连接词及英文 and、& 需各段有独立词典依据。多项检查可共用升降方向，单一比值保留为一个术语。
 - `QueryPlan`: rawQuery、normalized、core、removedModifiers；合法“注射部位”等定位前缀保留。
 
 `advanced(_:_:operation:options:) -> [MedDRATerm]`：跳过空白条件，两项均空时返回空数组。两条件 `.and/.or/.not`（NOT 为 A AND NOT B）；每个 `SearchCondition(text,operation:)` 支持 `.contains/.exact/.begins/.ends`；在中英文名称及代码上匹配，再应用层级、SOC、当前状态和变音符选项。没有全量结果总数接口，返回受 limit 限制。
@@ -121,7 +121,9 @@ let session = try CodingSession(listing: extraction, reader: activeReader)
 
 CSV/TSV/TXT 解析结束时 `headersVerified` 和 `rowCountIsComplete` 均为 true，可直接提取，`prepareSelection` 原样返回。识别 OID 行后合并上方相邻标签行，任一行命中隐私特征即整列禁用。`headerRows` 给出实际行号。普通 Sheet1、导出结果、CSV 不依赖 Sheet 前缀，也能识别中文不良事件、既往病史、过敏史、手术/操作名称等列。无法自动识别的表头仍可手工选择。
 
-默认溯源支持中文项目/中心/受试者/筛选/访视/表单/行号，以及 STUDYID/SITEID/USUBJID/SUBJID/VISIT/VISITNUM/FORM/FOLDER/AESPID/MHSPID/AESTDAT/MHSTDAT。隐私判定同时检查中文表头和英文 OID；姓名/NAME/PATNAME/INITIALS、证件、手机/电话、地址/邮箱等列在形成可复用行结构前丢弃值，不能手动选回。原始输入字节与共享字符串解析缓冲在解析期间仍短暂存在；这不是对原话或备注中的自由文本个人信息做内容脱敏。UI 不应额外记录输入正文或解析缓冲。
+目录或变量说明页按首行表头结构、同列不同表单名的枚举特征识别，不按表名排除。目录列不预选，非敏感列仍可人工选择。支持 TERM/TRT 前后编号和 AHSP 过敏症状。关联编号、是非标记及 INDC 选项不根据“不良事件”“病史”等标签自动推断为待编码列。CMTERM、MHATRT、SHREAS、MHPADESC 仍需人工指定。
+
+默认溯源支持中文项目/中心/受试者/筛选/访视/表单/行号，以及 STUDYID/SITEID/USUBJID/SUBJID/VISIT/VISITNUM/FORM/FOLDER/AESPID/MHSPID/AESTDAT/MHSTDAT。隐私判定同时检查中文表头和英文 OID；姓名/NAME/PATNAME/INITIALS、受试者或患者缩写、SUBJINIT、生日、出生年月、BIRTHDATE、BRTHDTC、证件、手机/电话、地址/邮箱等列在形成可复用行结构前丢弃值，不能手动选回。原始输入字节与共享字符串解析缓冲在解析期间仍短暂存在；这不是对原话或备注中的自由文本个人信息做内容脱敏。UI 不应额外记录输入正文或解析缓冲。
 
 ZIP 不落盘解包，中央目录处理 Store/Deflate、ZIP64 和 data descriptor；XML 通过有上限的解压 InputStream 交给 XMLParser。拒绝 CRC/尺寸不符、截断、加密、符号链接、成员路径穿越、跨根/外部工作表关系、重复路径/工作表部件、DOCTYPE/实体声明。解析共享/内联/富文本字符串、稀疏坐标、数字与布尔值；公式只读缓存值，所选编码列的公式缺少缓存时抛出含表名和坐标的 `ListingError.invalidFile`，需在 Excel 中重新计算并保存后导入。XLSM 的 VBA 内容不执行。
 
@@ -151,6 +153,7 @@ let csvData = try await session.exportCodedCSV()
 - `applyDecision(termID:input:) throws`：`DecisionInput(state:lltCode:ptCode:note:)`；accepted/modified 必须提供当前 LLT，PT 可省略由词典确定，若提供必须一致；主 SOC 总是由词典确定。其他状态不得携带代码。pending 清除编码以重置待审；note 默认为空，最大 1 MiB。
 - `CodingDecision`：termID、state、可选 lltCode/ptCode/primarySOCCode、note、updatedAt；日期为毫秒精度。
 - `acceptExactMatches(termIDs:) throws -> BatchAcceptanceResult`：默认全部；传入重复或未知 ID 抛错；已决定项只跳过不覆盖。必须已有安全精确建议，接受瞬间复核版本/签名、C0、大小写敏感字面、唯一当前 LLT、合法父 PT、非复合。批内先准备再整体提交，取消不会部分接受。返回 acceptedCount 与 skipped（termID/reasonZh）。
+- 批量建议中，原词按 8 位代码或规范化名称只对应非当前 LLT 时，首项保留原非当前 LLT，标记 `term.current == false`、`clinicalWarning.type == .nonCurrentLLT`、`isEligibleForExactBatchAccept == false`。首项占一个候选名额，仅供核对。前端据此提示并禁用直接接受，核心也拒绝 `.accepted`，即使传入另一个当前代码。核实后可用 `.modified` 选择当前 LLT。普通检索的 includeNonCurrent 默认值不变。
 - 复合事件不得直接接受或一键接受；推荐 querySplit，不增行、不改来源行号。如果核查后需要人工改为单一 LLT，必须显式选择 modified 并填写非空依据；后端仍校验 LLT/PT/SOC。
 - 锁版拒绝所有决定修改、建议生成以及两种 CSV 导出。`CodingSessionStatus.versionLocked` 携带 `CodingLockReason.versionMismatch(expected:actual:)` 或 `signatureMismatch(expected:actual:)`，`messageZh` 可展示。
 - `CodingError`: `.versionLocked(reason)`、`.invalidTerm`、`.invalidDecision(String)`、`.invalidDraft(String)`、`.superseded`；另可能抛出 CancellationError。不要把取消显示为完成。

@@ -74,12 +74,12 @@ extension Mdx2Reader {
         }.compactMap{smq(code:$0,includeNonCurrent:includeNonCurrent)}
     }
     public func exportSMQCSV(code:UInt32,includeNonCurrent:Bool=false)->String {
-        func cell(_ s:String)->String { let t=s.trimmingCharacters(in:.whitespacesAndNewlines);let safe=t.first.map{"=+-@".contains($0)} == true ? "'"+s:s;return "\""+safe.replacingOccurrences(of:"\"",with:"\"\"")+"\"" }
-        var lines=[["SMQ代码","术语代码","层级","中文术语","英文术语","范围","Category","Weight","Status","词典版本","索引签名"].map(cell).joined(separator:",")]
+        var rows=[["SMQ代码","术语代码","层级","中文术语","英文术语","范围","Category","Weight","Status","词典版本","索引签名"]]
         for m in smqMembers(code:code,limit:Int.max,includeNonCurrent:includeNonCurrent).items {
-            lines.append([String(code),String(m.termCode),String(m.termLevel),m.term?.zh ?? "",m.term?.en ?? "",m.scopeLabelZh,m.category,String(m.weight),m.status,dictionaryVersion,sourceSignature].map(cell).joined(separator:","))
+            let child = m.term == nil && m.termLevel == 0 ? smq(code:m.termCode,includeNonCurrent:includeNonCurrent) : nil
+            rows.append([String(code),String(m.termCode),String(m.termLevel),m.term?.zh ?? child?.zh ?? "",m.term?.en ?? child?.en ?? "",m.scopeLabelZh,m.category,String(m.weight),m.status,dictionaryVersion,sourceSignature])
         }
-        return "\u{feff}"+lines.joined(separator:"\r\n")+"\r\n"
+        return String(decoding: CSVExporter.encode(rows:rows), as: UTF8.self)
     }
 }
 

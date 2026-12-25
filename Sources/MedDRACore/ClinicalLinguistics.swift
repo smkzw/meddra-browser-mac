@@ -48,7 +48,30 @@ public enum ClinicalLinguistics {
         return Array(Set((0..<(chars.count-1)).map { String(chars[$0...($0+1)]) })).sorted()
     }
     private static let modifierRegex = try! NSRegularExpression(pattern: "给药后|用药后|服药后|注射后|输液后|术后|餐后|活动后|右侧|左侧|双侧|单侧|多发性|局限性|弥漫性|全身性|轻度|中度|重度|轻微|明显|显著|极度|[1-4一二三四]级|grade [1-4]|一过性|偶发|偶尔|反复|间断|持续性|持续|阵发性|亚急性|急性|慢性|复发性|新发|既往|夜间|晨起|[0-9]+(?:天|小时)")
-    private static let compoundRegex = try! NSRegularExpression(pattern: #"伴有|伴随|合并|以及|并且|[、+;；]|(?<=[一-鿿]{2})\s*/\s*(?=[一-鿿]{2})"#)
+    // Keep raw and normalized index keys stable. The extra forms are lookup-only.
+    static func officialVariants(_ normalized: String) -> [String] {
+        guard normalized.contains(where: { !$0.isASCII }), normalized.contains(where: { " -/".contains($0) }) else { return [] }
+        var forms = [String]()
+        let compact = normalized.replacingOccurrences(of: #"(?<=[a-z0-9/\-]) +(?=[一-鿿])|(?<=[一-鿿]) +(?=[a-z0-9/\-])"#, with:"", options:.regularExpression)
+        if compact != normalized { forms.append(compact) }
+        if compact.contains("-") {
+            let spaced = compact.replacingOccurrences(of: #"-(?=[一-鿿])"#, with:"- ", options:.regularExpression)
+            if spaced != compact && spaced != normalized { forms.append(spaced) }
+        }
+        if compact.contains("比值") && compact.contains("/") {
+            forms.append(compact.replacingOccurrences(of: #"(?<=[一-鿿])/(?=[一-鿿])"#, with:"", options:.regularExpression))
+        }
+        return forms.filter { $0 != normalized }
+    }
+    static func trendVariants(_ text: String) -> [String] {
+        let variants = ["下降":["降低"], "减低":["降低"], "降低":["下降","减低"], "偏低":["降低"],
+                        "上升":["升高"], "增高":["升高"], "升高":["上升","增高"], "偏高":["升高"]]
+        guard let range = text.range(of:"下降|减低|降低|偏低|上升|增高|升高|偏高",options:.regularExpression) else { return [] }
+        return (variants[String(text[range])] ?? []).map { text.replacingCharacters(in:range,with:$0) }
+    }
+    private static let compoundRegex = try! NSRegularExpression(pattern: #"伴有|伴随|合并|以及|并且|[、+;；]|(?<=[一-鿿]{2})\s*/\s*(?![一-鿿]+比值)(?=[一-鿿]{2})"#)
+    private static let conjunction = try! NSRegularExpression(pattern: #"(?i)\s+(?:and|&)\s+|[，,伴及和与]|并(?!发症)"#)
+    private static let indicators = Set(rules.filter { $0.investigations == true }.map { $0.source.uppercased() })
     public static func plan(_ raw: String, ignoreDiacritics: Bool = true) -> QueryPlan {
         let n = normalize(raw, ignoreDiacritics:ignoreDiacritics)
         let regex = modifierRegex
@@ -58,27 +81,50 @@ public enum ClinicalLinguistics {
         let core = regex.stringByReplacingMatches(in:n, range:NSRange(location:0,length:ns.length),withTemplate:"").trimmingCharacters(in:.whitespaces)
         return QueryPlan(rawQuery:raw, normalized:n, core:core, removedModifiers:removed)
     }
+    private static let known = ["恶心呕吐":["恶心","呕吐"],"头晕乏力":["头晕","乏力"],"腹痛腹泻":["腹痛","腹泻"],"发热咳嗽":["发热","咳嗽"],"胸闷气短":["胸闷","呼吸困难"],"畏寒发热":["畏寒","发热"],"注射部位红肿硬结":["注射部位红斑","注射部位肿胀","注射部位硬结"]]
+    private static func parts(_ text: String, by regex: NSRegularExpression) -> [String] {
+        regex.stringByReplacingMatches(in:text,range:NSRange(text.startIndex...,in:text),withTemplate:"\n")
+            .components(separatedBy:"\n").map { $0.trimmingCharacters(in:.whitespaces) }.filter { $0.contains(where: \.isLetter) }
+    }
     public static func compoundSegments(_ text: String) -> [String] {
-        let known = ["恶心呕吐":["恶心","呕吐"],"头晕乏力":["头晕","乏力"],"腹痛腹泻":["腹痛","腹泻"],"发热咳嗽":["发热","咳嗽"],"胸闷气短":["胸闷","呼吸困难"],"畏寒发热":["畏寒","发热"],"注射部位红肿硬结":["注射部位红斑","注射部位肿胀","注射部位硬结"]]
         if let parts = known[text] { return parts }
-        let regex = compoundRegex
-        let ns = text as NSString
-        let split = regex.stringByReplacingMatches(in:text,range:NSRange(location:0,length:ns.length),withTemplate:"\n").components(separatedBy:"\n").map { $0.trimmingCharacters(in:.whitespaces) }.filter { $0.contains(where: \.isLetter) }
-        return split.count > 1 ? split : []
+        if let trend = ["升高","降低","下降","增高","减低","上升"].first(where:text.hasSuffix) {
+            let bases = text.dropLast(trend.count).split(whereSeparator: { "/、及和".contains($0) }).map { $0.trimmingCharacters(in:.whitespaces) }
+            if (2...6).contains(bases.count), bases.allSatisfy({ indicators.contains($0.uppercased()) }),
+               !indicators.contains(bases.joined(separator:"/").uppercased()) {
+                return bases.map { $0 + trend }
+            }
+        }
+        let split = parts(text,by:compoundRegex)
+        return (2...6).contains(split.count) ? split : []
     }
     static func compoundSegments(_ text: String, reader: Mdx2Reader) -> [String] {
         func current(_ value: String) -> Bool {
-            reader.table.ids("raw:"+value).contains { id in
-                guard let term=reader.term(at:Int(id)) else { return false }
-                return term.current && (term.level == .llt || term.level == .pt)
+            let n = normalize(value)
+            return ([n] + officialVariants(n)).contains { key in
+                reader.table.ids("n:"+key).contains { id in
+                    guard let term=reader.term(at:Int(id)) else { return false }
+                    return term.current && (term.level == .llt || term.level == .pt)
+                }
             }
         }
-        guard !current(text) else { return [] }
-        let parts = compoundSegments(text)
-        if !parts.isEmpty { return parts }
-        // A single character may be part of a term. Require independent dictionary evidence.
-        let pair = text.split(maxSplits:1, whereSeparator:{ "伴及和与".contains($0) }).map { $0.trimmingCharacters(in:.whitespaces) }
-        return pair.count == 2 && pair.allSatisfy({ $0.count >= 2 && current($0) }) ? pair : []
+        func split(_ value: String, depth: Int) -> [String] {
+            guard depth < 6, !current(value) else { return [] }
+            var segments = compoundSegments(value)
+            let needsEvidence = segments.isEmpty
+            if needsEvidence { segments = parts(value,by:conjunction) }
+            guard (2...6).contains(segments.count) else { return [] }
+            var result = [String]()
+            for segment in segments {
+                let children = split(segment,depth:depth+1)
+                if children.isEmpty {
+                    if needsEvidence && !current(segment) { return [] }
+                    result.append(segment)
+                } else { result += children }
+            }
+            return result.count <= 6 ? result : []
+        }
+        return split(text,depth:0)
     }
     /// Unrestricted Damerau-Levenshtein, including repeated edits after transposition.
     public static func distance(_ lhs: String, _ rhs: String) -> Int {

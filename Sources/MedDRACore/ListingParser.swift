@@ -115,27 +115,30 @@ public enum ListingParser {
     static func key(_ s: String) -> String {
         s.precomposedStringWithCompatibilityMapping.uppercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
     }
-    static let oidTypes: [String: CodingType] = ["AETERM": .ae, "MHTERM": .mh, "AHTERM": .ah, "ALRTERM": .alr, "DSTERM": .ds, "PRTERM": .procedure, "SHTERM": .procedure, "PRTRT": .procedure, "MHARSN": .alr]
+    static let oidTypes: [String: CodingType] = ["AETERM": .ae, "MHTERM": .mh, "AHTERM": .ah, "ALRTERM": .alr, "DSTERM": .ds, "PRTERM": .procedure, "SHTERM": .procedure, "PRTRT": .procedure, "MHARSN": .alr, "AHSP": .alr]
     static func oidType(_ oid:String)->CodingType? {
         let normalized=oid.uppercased()
         if let type=oidTypes[normalized] { return type }
-        // Repeating EDC forms commonly number the clinical domain before TERM/TRT.
+        // EDC forms can number the domain or the field, e.g. MH1TERM or MHTERM2.
         for (domain,type) in [("AE",CodingType.ae),("MH",.mh),("SH",.procedure),("PR",.procedure),("AH",.ah),("ALR",.alr)] {
             guard normalized.hasPrefix(domain) else { continue }
             let suffix=String(normalized.dropFirst(domain.count))
             let digits=suffix.prefix { $0.isASCII && $0.isNumber }
-            let field=suffix.dropFirst(digits.count)
-            if !digits.isEmpty && (field=="TERM" || (domain=="PR" && field=="TRT")) { return type }
+            let field = digits.isEmpty ? suffix.prefix { $0.isLetter } : suffix.dropFirst(digits.count)
+            let number = digits.isEmpty ? suffix.dropFirst(field.count) : digits
+            if !number.isEmpty && number.allSatisfy({ $0.isASCII && $0.isNumber }) &&
+                (field=="TERM" || (domain=="PR" && field=="TRT")) { return type }
         }
         return nil
     }
     static let metaNames: Set<String> = ["项目编号", "中心编号", "表单编号", "受试者编号", "筛选号", "访视", "行号", "STUDYID", "SITEID", "USUBJID", "SUBJID", "VISIT", "VISITNUM", "FORM", "FOLDER", "AESPID", "MHSPID", "AESTDAT", "MHSTDAT"]
     public static func isSensitiveHeader(_ name: String) -> Bool {
         let k = key(name)
+        if ["FORMNAME","SHEETNAME","SHEETNAMEFORMOID","DATASETNAME","SASDATASETNAME","VARIABLENAME"].contains(k) { return false }
         let safeNames: Set<String> = ["AENAME", "ADVERSEEVENTNAME", "DISEASENAME", "PROCEDURENAME", "TERMNAME"]
         let personKey = safeNames.reduce(k) { $0.replacingOccurrences(of: $1, with: "") }
         if personKey.contains("NAME") || k.contains("INITIALS") { return true }
-        return ["姓名", "身份证", "证件", "手机", "电话", "住址", "地址", "邮箱", "电子邮件", "患者名", "病人名", "IDCARD", "NATIONALID", "PASSPORT", "PHONE", "MOBILE", "ADDRESS", "EMAIL", "DOB", "BIRTH", "出生日期"].contains { k.contains($0) }
+        return ["姓名", "身份证", "证件", "手机", "电话", "住址", "地址", "邮箱", "电子邮件", "患者名", "病人名", "IDCARD", "NATIONALID", "PASSPORT", "PHONE", "MOBILE", "ADDRESS", "EMAIL", "DOB", "BIRTH", "BRTHDTC", "生日", "出生日期", "出生年月", "SUBJINIT", "受试者缩写", "患者缩写"].contains { k.contains($0) }
     }
     static func inferType(_ name: String) -> CodingType? {
         let k = key(extractOID(name) ?? name)
@@ -358,6 +361,24 @@ final class SheetCollector {
             if firstRows.count == 8 { initialize() }
         } else { store(row) }
     }
+    // Recognize a catalogue by its schema or by distinct form names down a column.
+    // Clinical tables can also have Form Name alongside subject and visit identifiers.
+    private func isDirectory() -> Bool {
+        let keys = Set(firstRows[0].cells.values.map(ListingParser.key))
+        let descriptors: Set<String> = ["页面名称","表单名称","变量名称","变量名","变量说明","字段名称","FORMNAME","VARIABLENAME","VARIABLELABEL","DATASET","DOMAIN","SASDATASETNAME"]
+        let identifiers: Set<String> = ["序号","代码","表单编号","变量代码","变量名","页码","CODE","FORMOID","SHEETNAME","SHEETNAMEFORMOID","SHEET名称表单编号","VARIABLE","OID","DATASET","DOMAIN"]
+        let schema = !keys.isDisjoint(with:descriptors) && keys.intersection(descriptors.union(identifiers)).count >= 2
+        if keys.isDisjoint(with:["SUBJID","USUBJID","受试者编号","筛选号"]) && schema { return true }
+        let forms: Set<String> = ["不良事件","生命体征","合并用药","既往病史","体格检查","实验室检查","随机化","筛选期","观察期","退出研究","知情同意","人口学","DEMOGRAPHICS","VITALSIGNS","ADVERSEEVENTS","CONCOMITANTMEDICATIONS","MEDICALHISTORY","PHYSICALEXAMINATION"]
+        var matches = [Int:Set<String>]()
+        for row in firstRows.dropFirst() {
+            for (i,value) in row.cells where value.utf8.count <= 80 {
+                let key = ListingParser.key(value)
+                if forms.contains(key) { matches[i,default:[]].insert(key) }
+            }
+        }
+        return matches.values.contains { $0.count >= 3 }
+    }
     private func initialize() {
         guard !firstRows.isEmpty else { initialized = true; return }
         func score(_ row: ListingRow) -> Int {
@@ -369,7 +390,10 @@ final class SheetCollector {
             }
         }
         let best = firstRows.indices.max { score(firstRows[$0]) < score(firstRows[$1]) } ?? 0
-        let bestRow = score(firstRows[best]) > 0 ? best : 0
+        let combinedHeader = firstRows[0].cells.values.compactMap(ListingParser.extractOID).count >= 2
+        let clinicalHeader = firstRows[0].cells.values.contains { ListingParser.oidType(ListingParser.extractOID($0) ?? $0) != nil }
+        let directory = !clinicalHeader && isDirectory()
+        let bestRow = directory || combinedHeader ? 0 : (score(firstRows[best]) > 0 ? best : 0)
         func hasTermOID(_ row: ListingRow) -> Bool {
             row.cells.values.contains { ListingParser.oidType($0) != nil }
         }
@@ -380,7 +404,7 @@ final class SheetCollector {
                 && values.allSatisfy { $0.range(of: "^[A-Z][A-Z0-9_]{1,31}$", options: .regularExpression) != nil }
         }
         var end = bestRow
-        if !isOIDRow(firstRows[end]), end+1 < firstRows.count, isOIDRow(firstRows[end+1]) { end += 1 }
+        if !directory, !combinedHeader, !isOIDRow(firstRows[end]), end+1 < firstRows.count, isOIDRow(firstRows[end+1]) { end += 1 }
         var start = end
         if isOIDRow(firstRows[end]) {
             while start > 0 && end-start < 2 {
@@ -403,9 +427,10 @@ final class SheetCollector {
             let title = headers.dropLast().compactMap { $0.cells[index] }.filter { !$0.isEmpty }.joined(separator:" / ")
             let name = title.isEmpty ? (labels.first ?? "列\(index + 1)") : title
             let sensitive = labels.contains(where:ListingParser.isSensitiveHeader)
-            let referenceOnly = oid.map { ListingParser.isCodingReference($0) || ["CMTERM","MHATRT","SHREAS","MHPADESC"].contains($0) } ?? false
+            let referenceOnly = oid.map { ListingParser.isCodingReference($0)
+                || $0.range(of:"(AENO|MHNO|YN|INDC)[0-9]*$",options:.regularExpression) != nil || ["CMTERM","MHATRT","SHREAS","MHPADESC"].contains($0) } ?? false
             let fallback = inferFromLabels ? labels.dropLast().reversed().compactMap(ListingParser.inferType).first : nil
-            let type = sensitive || referenceOnly ? nil : (ListingParser.inferType(last) ?? fallback)
+            let type = directory || sensitive || referenceOnly ? nil : (ListingParser.inferType(last) ?? fallback)
             let meta = !sensitive && (labels.contains { ListingParser.metaNames.contains(ListingParser.key($0)) } || oid.map { ListingParser.metaNames.contains(ListingParser.key($0)) } == true)
             return ListingColumn(index: index, name: name, oid: oid, isSensitive: sensitive, suggestedCodingType: type, suggestedMetadata: meta)
         }

@@ -159,7 +159,20 @@ public actor CodingSession {
             let task = Task.detached(priority: .userInitiated) {
                 var results = [(String, SearchResponse)]()
                 var options = SearchOptions(); options.levels = [.llt]; options.limit = min(max(1, candidateLimit), 50)
-                for term in chunk { try Task.checkCancellation(); results.append((term.id, engine.search(term.rawTerm, options: options))) }
+                for term in chunk {
+                    try Task.checkCancellation()
+                    let query = term.rawTerm
+                    var response = engine.search(query, options: options)
+                    if let old = Self.nonCurrentSource(query,reader:engine.reader) {
+                        let warning = ClinicalWarning(type:.nonCurrentLLT,messageZh:"原词对应非当前 LLT，不能直接接受，请核实后人工改码。")
+                        let hit = SearchHit(term:old,score:99,matchChannel:.c0,matchLabelZh:"非当前 LLT",
+                            explanationZh:warning.messageZh,primarySOC:engine.reader.primarySOC(for:old),
+                            clinicalWarning:warning,isEligibleForExactBatchAccept:false)
+                        response = SearchResponse(rawQuery:query,plan:response.plan,
+                            hits:[hit] + response.hits.prefix(options.limit-1),compoundAlert:response.compoundAlert,smqs:response.smqs)
+                    }
+                    results.append((term.id,response))
+                }
                 return results
             }
             let results = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
@@ -175,6 +188,15 @@ public actor CodingSession {
             progress(SuggestionProgress(completed: min(total, offset + size), total: total))
         }
     }
+    private static func nonCurrentSource(_ query:String, reader:Mdx2Reader) -> MedDRATerm? {
+        if query.count == 8, let code = UInt32(query), let term = reader.term(code:code,level:.llt) {
+            return term.current ? nil : term
+        }
+        let n = ClinicalLinguistics.normalize(query)
+        let matches = ([n] + ClinicalLinguistics.officialVariants(n)).flatMap { reader.table.ids("n:"+$0) }
+            .compactMap { reader.term(at:Int($0)) }.filter { $0.level == .llt }
+        return matches.contains(where: \.current) ? nil : matches.first
+    }
     static func hasCompound(_ term: ListingTerm, reader: Mdx2Reader) -> Bool {
         !ClinicalLinguistics.compoundSegments(term.rawTerm, reader:reader).isEmpty
     }
@@ -189,6 +211,9 @@ public actor CodingSession {
         if decision.state == .accepted || decision.state == .modified {
             let codes = try validatedCodes(llt: decision.lltCode, pt: decision.ptCode, reader: reader)
             guard decision.ptCode == codes.1.code, decision.primarySOCCode == codes.2.code else { throw CodingError.invalidDecision("草稿中的 PT 或主 SOC 与当前词典不一致。") }
+            if decision.state == .accepted && nonCurrentSource(term.rawTerm,reader:reader) != nil {
+                throw CodingError.invalidDecision("原词为非当前 LLT，不能直接接受，请核实后人工改码。")
+            }
             if hasCompound(term, reader: reader) {
                 guard decision.state == .modified, !decision.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CodingError.invalidDecision("复合事件不能直接接受；请标记待质疑/拆分，或人工改码并填写依据。") }
             }

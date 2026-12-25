@@ -62,6 +62,20 @@ def build_icon_assets(work, resources):
     run('iconutil', '-c', 'icns', iconset, '-o', resources / 'AppIcon.icns')
     return icon
 
+def write_bundle_metadata(app):
+    for language in ('zh-Hans', 'en'):
+        folder = app / 'Contents/Resources' / (language + '.lproj')
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'InfoPlist.strings').write_text('/* System menu localization */\n', encoding='utf-8')
+    info = dict(CFBundleDevelopmentRegion='zh_CN', CFBundleLocalizations=['zh_CN', 'en'],
+                CFBundleExecutable='MedDRAApp', CFBundleIdentifier='com.smkzw.meddra-browser-mac',
+                CFBundleName='MedDRA Browser Mac', CFBundleDisplayName='MedDRA 智能编码',
+                CFBundlePackageType='APPL', CFBundleShortVersionString='2.0.0', CFBundleVersion='2',
+                LSMinimumSystemVersion='14.0', NSHighResolutionCapable=True, CFBundleIconFile='AppIcon', CFBundleIconName='AppIcon',
+                CFBundleDocumentTypes=[dict(CFBundleTypeName='Clinical Listing and MedDRA Draft',
+                    CFBundleTypeRole='Viewer', LSHandlerRank='Alternate', CFBundleTypeExtensions=['xlsx','xlsm','csv','tsv','meddra-draft.json','json'])])
+    (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+
 def build(arch):
     run('python3', ROOT / 'scripts/sync_tokens.py', '--check', cwd=ROOT)
     # Debug paths are excluded at compilation, not patched out of signed binaries.
@@ -85,13 +99,7 @@ def build(arch):
             shutil.copytree(bundle, resources / bundle.name)
         # Xcode SwiftPM accessor uses Bundle.main.resourceURL; verified below in isolation.
         icon = build_icon_assets(work, resources); profile = work / 'chrome'
-        info = dict(CFBundleExecutable='MedDRAApp', CFBundleIdentifier='com.smkzw.meddra-browser-mac',
-                    CFBundleName='MedDRA Browser Mac', CFBundleDisplayName='MedDRA 智能编码',
-                    CFBundlePackageType='APPL', CFBundleShortVersionString='2.0.0', CFBundleVersion='2',
-                    LSMinimumSystemVersion='14.0', NSHighResolutionCapable=True, CFBundleIconFile='AppIcon', CFBundleIconName='AppIcon',
-                    CFBundleDocumentTypes=[dict(CFBundleTypeName='Clinical Listing and MedDRA Draft',
-                        CFBundleTypeRole='Viewer', LSHandlerRank='Alternate', CFBundleTypeExtensions=['xlsx','xlsm','csv','tsv','meddra-draft.json','json'])])
-        (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+        write_bundle_metadata(app)
         run('python3', ROOT / 'scripts/verify_icon.py', app)
         run('xattr', '-cr', app)
         run('codesign', '--force', '--deep', '--sign', '-', app)

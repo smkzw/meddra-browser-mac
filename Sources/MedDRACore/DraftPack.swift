@@ -87,7 +87,9 @@ public struct DraftPack: Codable, Sendable {
                     guard selected[occurrence.sheet]?.contains(metadata.column) == true,
                           names[metadata.column] == nil || names[metadata.column] == metadata.name,
                           !metadata.name.isEmpty, metadata.name.utf8.count <= 1024,
-                          !ListingParser.isSensitiveHeader(metadata.name), metadata.value.utf8.count <= 1_048_576 else {
+                          !ListingParser.isSensitiveHeader(metadata.name),
+                          !metadata.name.components(separatedBy:" / ").contains(where:ListingParser.isSensitiveHeader),
+                          metadata.value.utf8.count <= 1_048_576 else {
                         throw CodingError.invalidDraft("草稿包含未勾选、跨 Sheet 或敏感隐私溯源字段。")
                     }
                     names[metadata.column] = metadata.name

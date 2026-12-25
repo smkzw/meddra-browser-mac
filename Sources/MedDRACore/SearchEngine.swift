@@ -40,6 +40,19 @@ public struct SearchCondition:Sendable {
 public final class SearchEngine:Sendable {
     public let reader:Mdx2Reader
     public init(reader:Mdx2Reader) { self.reader=reader }
+    static func containsTerm(_ host: String, _ needle: String) -> Bool {
+        func word(_ c: Character) -> Bool { c.isASCII && (c.isLetter || c.isNumber) }
+        guard let first = needle.first, let last = needle.last else { return false }
+        if !word(first) && !word(last) { return host.contains(needle) }
+        var start = host.startIndex
+        while let match = host.range(of: needle, options:.literal, range:start..<host.endIndex) {
+            let left = !word(first) || match.lowerBound == host.startIndex || !word(host[host.index(before:match.lowerBound)])
+            let right = !word(last) || match.upperBound == host.endIndex || !word(host[match.upperBound])
+            if left && right { return true }
+            start = host.index(after:match.lowerBound)
+        }
+        return false
+    }
     private func allowed(_ t:MedDRATerm,_ options:SearchOptions)->Bool {
         options.levels.contains(t.level) && (options.includeNonCurrent || t.current) && (options.socCodes.isEmpty || options.socCodes.contains(t.primarySOC) || reader.containsSOC(term:t,codes:options.socCodes))
     }
@@ -61,7 +74,7 @@ public final class SearchEngine:Sendable {
         let exactLLTs=literal.filter{$0.level == .llt && $0.current}
         let segments=split ? ClinicalLinguistics.compoundSegments(query,reader:reader):[]
         var hits=[String:SearchHit](), cautions=[String:ClinicalWarning]()
-        let labels=["完全匹配","英美拼写与词形","临床同义与缩写","去修饰核心命中","拼音与同音纠错","包含与原话覆盖","拼写与易混淆提示","SMQ 与复合事件"]
+        let labels=["完全匹配","规范化匹配","临床同义与缩写","去修饰核心命中","拼音与同音纠错","包含与原话覆盖","拼写与易混淆提示","SMQ 与复合事件"]
         func offer(_ ids:[UInt32],_ score:Int,_ channel:MatchChannel,_ reason:String,_ warning:ClinicalWarning?=nil,investigations:Bool=false) {
             for id in ids {
                 guard let t=term(id),allowed(t,options) else { continue }
@@ -85,6 +98,14 @@ public final class SearchEngine:Sendable {
         offer(reader.table.ids("n:"+n),99,.c0,"规范化或忽略大小写匹配；须人工确认")
         if let code=UInt32(query),query.count==8 { offer(reader.terms(code:code).compactMap{reader.row(of:$0)},100,.c0,"代码精确匹配；须人工确认") }
         if query.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || CharacterSet.whitespaces.contains($0) || "-'".unicodeScalars.contains($0) }) { offer(reader.table.ids("uk:"+ClinicalLinguistics.englishKey(query)),96,.c1,"英美拼写、词序或复数词形归一") }
+        for key in ClinicalLinguistics.officialVariants(n) {
+            offer(reader.table.ids("n:"+key),96,.c1,"中英文间空格或比值分隔符归一；须人工确认")
+        }
+        if segments.isEmpty {
+            for key in ClinicalLinguistics.trendVariants(n) {
+                offer(reader.table.ids("n:"+key),91,.c2,"趋势同义词匹配；须人工确认")
+            }
+        }
         offer(reader.table.ids("alias:"+n),92,.c2,"MDB4 同义词参考；须人工确认")
         let words=n.split(separator:" ").map(String.init)
         if words.count>1 && words.count<=12 {
@@ -115,8 +136,8 @@ public final class SearchEngine:Sendable {
                 let warning=isL3 ? ClinicalWarning(type:ClinicalWarningType(rawValue:rule.warningType ?? "") ?? .ambiguous,messageZh:rule.note):nil
                 let tn=ClinicalLinguistics.normalize(target)
                 var ids=reader.table.ids("n:"+tn)
-                if ids.isEmpty && !isL3 { ids=containCandidates(tn).filter{term($0).map{ClinicalLinguistics.normalize($0.zh).contains(tn)} ?? false} }
-                offer(ids,isL3 ? 78:rule.tier=="L1" ? 92:91,isL3 ? .c6:.c2,"「\(query)」→「\(target)」；\(rule.note)",warning,investigations:rule.investigations==true || isTrend)
+                if ids.isEmpty && !isL3 { ids=containCandidates(tn).filter{term($0).map{Self.containsTerm(ClinicalLinguistics.normalize($0.zh),tn)} ?? false} }
+                offer(ids,isL3 ? 78:rule.tier=="L1" ? 92:91,.c2,"「\(query)」→「\(target)」；\(rule.note)",warning,investigations:rule.investigations==true || isTrend)
             }
         }
         if plan.core != plan.normalized && !plan.core.isEmpty {
@@ -127,7 +148,7 @@ public final class SearchEngine:Sendable {
                     guard let t=term(id) else { return false }
                     return [t.zh,t.en].filter{!$0.isEmpty}.contains { name in
                         let normalized=ClinicalLinguistics.normalize(name)
-                        return normalized.contains(plan.core) || (normalized.count>=3 && plan.core.contains(normalized)) || (abs(normalized.count-plan.core.count)<=1 && ClinicalLinguistics.distance(normalized,plan.core)<=1)
+                        return Self.containsTerm(normalized,plan.core) || (normalized.count>=3 && Self.containsTerm(plan.core,normalized)) || (abs(normalized.count-plan.core.count)<=1 && ClinicalLinguistics.distance(normalized,plan.core)<=1)
                     }
                 }
                 offer(Array(covered),85,.c3,"已去除修饰语「\(plan.removedModifiers.joined(separator:"、"))」；核心近似候选，须核对")
@@ -160,7 +181,7 @@ public final class SearchEngine:Sendable {
         for id in candidates.prefix(hasStrong ? 100:350) {
             guard let t=term(id) else { continue }
             let names=[ClinicalLinguistics.normalize(t.zh),ClinicalLinguistics.normalize(t.en)].filter{!$0.isEmpty}
-            if names.contains(where:{$0.contains(n) || (n.contains($0) && $0.count>=2)}) {
+            if names.contains(where:{Self.containsTerm($0,n) || ($0.count>=2 && Self.containsTerm(n,$0))}) {
                 let overlap=qgrams.reduce(0.0) { sum,g in sum + (t.zh.contains(g) ? (weights[g] ?? 0):0) }
                 offer([id],min(84,78+Int(overlap/5)),.c5,"包含匹配或原话覆盖；二字核心词权重排序")
             } else if !hasStrong && n.count<=64 {
@@ -175,20 +196,28 @@ public final class SearchEngine:Sendable {
             }
             offer(matches,80,.c5,"代码前缀或片段匹配；须核对完整代码")
         }
-        let sorted=hits.values.sorted {
-            if $0.matchChannel != $1.matchChannel { return $0.matchChannel.rawValue<$1.matchChannel.rawValue }
+        // Preserve L3 caution across retrieval channels. A partial match should not
+        // outrank the explicit, review-only target merely because it lacks a warning.
+        let sorted=hits.values.map { hit -> SearchHit in
+            let warning = cautions[hit.term.id]
+            let weaker = !cautions.isEmpty && hit.matchChannel.rawValue > MatchChannel.c2.rawValue
+            guard warning != nil || weaker else { return hit }
+            return SearchHit(term:hit.term,score:min(hit.score,warning != nil ? 78:77),matchChannel:hit.matchChannel,
+                matchLabelZh:hit.matchLabelZh,explanationZh:hit.explanationZh,primarySOC:hit.primarySOC,
+                clinicalWarning:warning ?? hit.clinicalWarning,isEligibleForExactBatchAccept:false)
+        }.sorted {
             if $0.score != $1.score { return $0.score>$1.score }
+            if $0.matchChannel != $1.matchChannel { return $0.matchChannel.rawValue<$1.matchChannel.rawValue }
             if $0.term.level != $1.term.level { return $0.term.level.rawValue>$1.term.level.rawValue }
+            if !cautions.isEmpty && $0.matchChannel == .c2 {
+                let lhs = $0.term.zh.commonPrefix(with:query).count
+                let rhs = $1.term.zh.commonPrefix(with:query).count
+                if lhs != rhs { return lhs > rhs }
+            }
             let l=min(abs($0.term.zh.count-query.count),abs($0.term.en.count-query.count)),r=min(abs($1.term.zh.count-query.count),abs($1.term.en.count-query.count))
             return l==r ? $0.term.code<$1.term.code:l<r
         }
-        // Rank by retrieval relevance, then cap confidence independently for clinical ambiguity.
-        let results = sorted.prefix(max(0,options.limit)).map { hit in
-            guard let warning = cautions[hit.term.id] else { return hit }
-            return SearchHit(term:hit.term,score:min(hit.score,78),matchChannel:hit.matchChannel,
-                matchLabelZh:hit.matchLabelZh,explanationZh:hit.explanationZh,primarySOC:hit.primarySOC,
-                clinicalWarning:warning,isEligibleForExactBatchAccept:false)
-        }
+        let results = Array(sorted.prefix(max(0,options.limit)))
         let compound=segments.isEmpty ? nil:CompoundAlert(segments:segments.map{ s in var o=options;o.limit=3;return CompoundSegment(text:s,candidates:search(s,options:o,split:false).hits)},reasonZh:"疑似复合不良事件，请核查是否分别编码；保留全部子项。")
         return SearchResponse(rawQuery:query,plan:plan,hits:results,compoundAlert:compound,smqs:reader.searchSMQ(query,includeNonCurrent:options.includeNonCurrent))
     }

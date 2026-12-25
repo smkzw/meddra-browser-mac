@@ -22,29 +22,43 @@ def reconcile(source, output):
                     if e.tag.endswith('}si'): strings.append(''.join(t.text or '' for t in e.findall('.//s:t',NS)));e.clear()
         rels={r.attrib['Id']:r.attrib['Target'] for r in ET.fromstring(z.read('xl/_rels/workbook.xml.rels'))}
         names={s.attrib['name']:rels[s.attrib['{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id']] for s in ET.fromstring(z.read('xl/workbook.xml')).findall('s:sheets/s:sheet',NS)}
-        expected_oid=set();oid_codes={}
-        automatic={'AETERM','MHTERM','SHTERM','PRTRT','MHARSN','PRTERM','AHTERM','ALRTERM','DSTERM'}
+        expected_oid=set();oid_codes={};oid_rows={};directories=set()
+        automatic={'AETERM','MHTERM','SHTERM','PRTRT','MHARSN','AHSP','PRTERM','AHTERM','ALRTERM','DSTERM'}
         for sheet,target in names.items():
             part=target.lstrip('/') if target.startswith('/') else os.path.normpath('xl/'+target)
             with z.open(part) as handle:
                 for event,row in ET.iterparse(handle,events=['end']):
                     if not row.tag.endswith('}row'):continue
                     if int(row.attrib['r'])>8:break
+                    header_keys=set()
                     for cell in row.findall('s:c',NS):
                         value=cell.findtext('s:v','',NS)
                         if cell.attrib.get('t')=='s':value=strings[int(value)] if value else ''
                         elif cell.attrib.get('t')=='inlineStr':value=''.join(t.text or '' for t in cell.findall('.//s:t',NS))
                         code=value.strip().upper()
+                        header_keys.add(re.sub(r'[ _()（）]', '', code))
                         match=re.search(r'[（(\[]([A-Z][A-Z0-9_]*)[）)\]]',code)
                         if match:code=match[1]
-                        if code in automatic or re.fullmatch(r"(AE|MH|SH|PR|AH|ALR)[0-9]+TERM|PR[0-9]+TRT",code):
+                        if code in automatic or re.fullmatch(r"(AE|MH|SH|PR|AH|ALR)[0-9]+TERM|PR[0-9]+TRT|(AE|MH|SH|PR|AH|ALR)TERM[0-9]+|PRTRT[0-9]+",code):
                             column=0
                             for c in re.match('[A-Za-z]+',cell.attrib['r'])[0].upper():column=column*26+ord(c)-64
                             expected_oid.add((sheet,column-1));oid_codes[(sheet,column-1)]=code
+                            oid_rows[(sheet,column-1)]=int(row.attrib['r'])
+                    if int(row.attrib['r'])==1 and header_keys & {'FORMNAME','表单名称','页面名称','变量名','变量名称','VARIABLENAME'} and header_keys & {'FORMOID','SHEETNAMEFORMOID','SHEET名称表单编号','代码','序号','SASDATASETNAME','DOMAIN','DATASET','变量说明','VARIABLELABEL'}:
+                        directories.add(sheet)
                     row.clear()
+        # OIDs listed as values in a data dictionary are not clinical columns.
+        expected_oid={key for key in expected_oid if key[0] not in directories}
         selected={(m['sheet'],m['column']) for m in mappings}
         assert expected_oid.issubset(selected),'AUTOMATIC_OID_COLUMN_MISSING:'+','.join(sorted({oid_codes[p] for p in expected_oid-selected}))
+        # Never echo a guessed header from an unverified data row.
+        assert not any(sheet in directories for sheet,_ in selected),'DIRECTORY_SELECTED'
+        assert selected == expected_oid,'UNEXPECTED_AUTOMATIC_COLUMN'
+        recommendations={}
         for mapping in mappings:
+            key=(mapping['sheet'],mapping['column'])
+            assert mapping['headerEnd']==oid_rows[key],'HEADER_ROW_MISMATCH'
+            recommendations.setdefault(mapping['sheet'],[]).append(oid_codes[key])
             target=names[mapping['sheet']]
             part=target.lstrip('/') if target.startswith('/') else os.path.normpath('xl/'+target)
             with z.open(part) as handle:
@@ -74,7 +88,8 @@ def reconcile(source, output):
                 for value in row.values(): assert not value.lstrip().startswith(('=','+','-','@')),'FORMULA_UNSAFE'
         counts.append(count)
     assert expected and observed==expected,'SOURCE_EXPORT_MISMATCH'
-    return dict(independentReconciliation=True,codedRows=counts[0],exceptionRows=counts[1],sourceNonempty=len(expected),expectedOIDColumns=len(expected_oid),missingOIDColumns=len(expected_oid-selected),formulaNeutralization=True,roles={role:sum(m['role']==role for m in mappings) for role in sorted({m['role'] for m in mappings})})
+    return dict(independentReconciliation=True,recommended=recommendations,directorySheets=len(directories),
+                directoryRows=sum(sheet in directories for sheet,_,_ in observed),codedRows=counts[0],exceptionRows=counts[1],sourceNonempty=len(expected),expectedOIDColumns=len(expected_oid),missingOIDColumns=len(expected_oid-selected),formulaNeutralization=True,roles={role:sum(m['role']==role for m in mappings) for role in sorted({m['role'] for m in mappings})})
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--dictionary-root',type=Path,required=True);p.add_argument('--input-manifest',type=Path,required=True);p.add_argument('--report',type=Path,required=True);a=p.parse_args()
     inputs=[Path(s) for s in json.loads(a.input_manifest.read_text())]
@@ -96,7 +111,7 @@ def main():
             result['build']=[line for line in built.stdout.splitlines() if line.startswith('BUILD ')]
             for number,source in enumerate(inputs,1):
                 sample=work/f'sample-{number}';sample.mkdir(mode=0o700)
-                copy=sample/'listing.xlsx';shutil.copy2(source,copy)
+                copy=sample/'listing.xlsx';shutil.copy2(source,copy);copy.chmod(0o400)
                 run=subprocess.run([benchmark,'edc',copy,index,sample],capture_output=True,text=True,timeout=600)
                 stats={'sample':number}
                 if run.returncode:
@@ -108,7 +123,7 @@ def main():
                     try:stats.update(reconcile(copy,sample))
                     except Exception as error:
                         reason=str(error)
-                        safe=reason if reason.startswith('AUTOMATIC_OID_COLUMN_MISSING:') or reason in {'SOURCE_EXPORT_MISMATCH','DUPLICATE_POSITION','FORMULA_UNSAFE'} else 'INDEPENDENT_RECONCILIATION_FAILED'
+                        safe=reason if reason.startswith('AUTOMATIC_OID_COLUMN_MISSING:') or reason in {'DIRECTORY_SELECTED','UNEXPECTED_AUTOMATIC_COLUMN','HEADER_ROW_MISMATCH','SOURCE_EXPORT_MISMATCH','DUPLICATE_POSITION','FORMULA_UNSAFE'} else 'INDEPENDENT_RECONCILIATION_FAILED'
                         stats.update(independentReconciliation=False,error=safe)
                 result['samples'].append(stats)
                 print(json.dumps(stats),flush=True)
@@ -116,8 +131,8 @@ def main():
             # A separate synthetic input tests privacy exclusion without altering any real workbook.
             privacy=work/'privacy';privacy.mkdir(mode=0o700)
             sentinel=privacy/'sentinel.csv'
-            markers=['PRIVATE_DOB_SENTINEL','PRIVATE_NAME_SENTINEL','PRIVATE_PHONE_SENTINEL']
-            sentinel.write_text('AETERM,DOB,姓名,PHONE\nNausea,'+','.join(markers)+'\n')
+            markers=[f'PRIVATE_SENTINEL_{i}' for i in range(8)]
+            sentinel.write_text('AETERM,姓名,生日,出生年月,姓名缩写,电话,身份证号,SUBJINIT,EMAIL\nNausea,'+','.join(markers)+'\n')
             probe=subprocess.run([benchmark,'edc',sentinel,index,privacy],capture_output=True,text=True,timeout=120)
             assert probe.returncode==0,'PRIVACY_PROBE_FAILED'
             delivered=[privacy/'draft.json',*(privacy/'bundle').glob('*')]
@@ -139,7 +154,7 @@ def main():
             observed=[tuple(x) for x in actual['paths']]
             result['paths']={'measurement':paths.stdout.strip(),'independentSetEqual':set(observed)==expected,'noDuplicates':len(observed)==len(set(observed))}
             assert result['paths']['independentSetEqual'] and result['paths']['noDuplicates'],'PATH_ORACLE_MISMATCH'
-            env=dict(os.environ,MEDDRA_BENCHMARK_ROOT=str(dictionary),MEDDRA_BENCHMARK_CACHE=str(work),MEDDRA_EXISTING_INDEX=str(index))
+            env=dict(os.environ,MEDDRA_CACHE_DIR=str(work),MEDDRA_BENCHMARK_ROOT=str(dictionary),MEDDRA_BENCHMARK_CACHE=str(work),MEDDRA_EXISTING_INDEX=str(index))
             tests=subprocess.run(['swift','test','-c','release'],cwd=ROOT,env=env,capture_output=True,text=True,timeout=600)
             result['testsExitCode']=tests.returncode
             result['testsExecuted']=max([int(x) for x in re.findall(r'Executed (\d+) tests',tests.stdout)] or [0])
@@ -156,7 +171,7 @@ def main():
         result['temporaryCopiesRemoved']=not Path(tmp).exists() if 'tmp' in locals() else True
         a.report.write_text(json.dumps(result,indent=2)+'\n')
     assert result['sourceIntegrityUnchanged'],'SOURCE_INTEGRITY_CHANGED'
-    assert all(s.get('independentReconciliation') for s in result['samples']),'EDC_ACCEPTANCE_FAILED'
-    assert result.get('testsExitCode')==0 and result.get('testsSkipped')==0,'TEST_ACCEPTANCE_FAILED'
+    assert all(s.get('independentReconciliation') and s['directoryRows']==0 for s in result['samples']),'EDC_ACCEPTANCE_FAILED'
+    assert result.get('testsExecuted',0)>0 and result.get('testsExitCode')==0 and result.get('testsSkipped')==0,'TEST_ACCEPTANCE_FAILED'
     assert result.get('goldenNoRegression'),'GOLDEN_REGRESSION'
 if __name__=='__main__':main()
