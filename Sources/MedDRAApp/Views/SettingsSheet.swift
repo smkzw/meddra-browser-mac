@@ -194,10 +194,9 @@ struct SettingsView: View {
                             Spacer()
                         }
                         HStack(spacing: 8) {
-                            SecondaryActionButton(title: "重建当前缓存", icon: "arrow.clockwise") {
+                            SecondaryActionButton(title: "重建当前缓存", icon: "arrow.clockwise", isEnabled: appState.selectedRelease != nil) {
                                 appState.rebuildCurrentIndex()
                             }
-                            .disabled(appState.selectedRelease == nil)
                             SecondaryActionButton(title: "释放内存缓存") {
                                 appState.clearMemoryCache()
                             }
@@ -339,9 +338,11 @@ struct SettingsView: View {
                                     .font(AppPalette.bodyFont(weight: .medium))
                                     .foregroundStyle(palette.inkPrimary)
                                     .frame(width: 84, alignment: .leading)
-                                TextField("https://.../v1", text: $appState.aiCustomURL)
+                                TextField("", text: $appState.aiCustomURL, prompt: Text(""))
                                     .textFieldStyle(.plain)
                                     .font(AppPalette.codeFont(size: 12))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .highContrastPlaceholder("https://.../v1", isEmpty: appState.aiCustomURL.isEmpty, font: AppPalette.codeFont(size: 12))
                                     .padding(.horizontal, 10)
                                     .frame(height: AppPalette.formControlHeight)
                                     .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
@@ -352,9 +353,11 @@ struct SettingsView: View {
                                     .font(AppPalette.bodyFont(weight: .medium))
                                     .foregroundStyle(palette.inkPrimary)
                                     .frame(width: 84, alignment: .leading)
-                                TextField("model-id", text: $appState.aiCustomModel)
+                                TextField("", text: $appState.aiCustomModel, prompt: Text(""))
                                     .textFieldStyle(.plain)
                                     .font(AppPalette.codeFont(size: 12))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .highContrastPlaceholder("model-id", isEmpty: appState.aiCustomModel.isEmpty, font: AppPalette.codeFont(size: 12))
                                     .padding(.horizontal, 10)
                                     .frame(height: AppPalette.formControlHeight)
                                     .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
@@ -504,10 +507,12 @@ struct SettingsView: View {
                                 }
 
                                 HStack(spacing: 8) {
-                                    SecureField("输入覆盖密钥（留空则自动读取本机环境）", text: $appState.aiApiKey)
+                                    SecureField("", text: $appState.aiApiKey, prompt: Text(""))
                                         .id(appState.endpointID)
                                         .textFieldStyle(.plain)
                                         .font(AppPalette.codeFont(size: 12))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .highContrastPlaceholder("输入覆盖密钥（留空则自动读取本机环境）", isEmpty: appState.aiApiKey.isEmpty, font: AppPalette.codeFont(size: 12))
                                         .padding(.horizontal, 10)
                                         .frame(height: AppPalette.formControlHeight)
                                         .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
@@ -542,17 +547,21 @@ struct SettingsView: View {
                             PrimaryActionButton(
                                 title: appState.aiTesting ? "测试中…" : "测试连通",
                                 icon: "bolt.horizontal",
-                                form: true
+                                form: true,
+                                isEnabled: appState.aiEnabled && !appState.aiTesting
                             ) {
                                 runTwoStageProbe()
                             }
-                            .disabled(!appState.aiEnabled || appState.aiTesting)
                             .accessibilityIdentifier("settings.ai.testButton")
 
-                            SecondaryActionButton(title: "刷新模型目录", icon: "arrow.clockwise", form: true) {
+                            SecondaryActionButton(
+                                title: "刷新模型目录",
+                                icon: "arrow.clockwise",
+                                form: true,
+                                isEnabled: appState.aiEnabled && !appState.aiTesting
+                            ) {
                                 refreshCatalogOnly()
                             }
-                            .disabled(!appState.aiEnabled || appState.aiTesting)
                             .accessibilityIdentifier("settings.ai.modelsButton")
 
                             if !appState.aiEnabled {
@@ -618,6 +627,9 @@ struct SettingsView: View {
                                             .buttonStyle(.plain)
                                         }
                                     }
+                                    .padding(.leading, 2)
+                                    .padding(.trailing, 2)
+                                    .padding(.vertical, 1)
                                 }
                             }
                         }
@@ -749,9 +761,11 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                 }
                 Spacer()
-                TextField("筛选规则…", text: $ruleSearch)
+                TextField("", text: $ruleSearch, prompt: Text(""))
                     .textFieldStyle(.plain)
                     .font(AppPalette.compactFont())
+                    .foregroundStyle(palette.inkPrimary)
+                    .highContrastPlaceholder("筛选规则…", isEmpty: ruleSearch.isEmpty, font: AppPalette.compactFont())
                     .padding(.horizontal, 9)
                     .frame(width: 170, height: AppPalette.toolbarControlHeight)
                     .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous))

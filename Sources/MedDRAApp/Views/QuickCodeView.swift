@@ -52,7 +52,7 @@ struct QuickCodeView: View {
                     }
                     .accessibilityIdentifier("quick.paste")
 
-                    SecondaryActionButton(title: "复制表格结果", icon: "doc.on.doc") {
+                    SecondaryActionButton(title: "复制表格结果", icon: "doc.on.doc", isEnabled: !appState.quickRows.isEmpty && appState.quick != nil) {
                         Task {
                             guard let quick = appState.quick else { return }
                             let tsv = await quick.tsv()
@@ -60,16 +60,15 @@ struct QuickCodeView: View {
                         }
                     }
                     .help("制表符分隔，可直接粘贴至 Excel")
-                    .disabled(appState.quickRows.isEmpty || appState.quick == nil)
                     .accessibilityIdentifier("quick.copyTSV")
 
                     PrimaryActionButton(
                         title: appState.isRunningQuick ? "编码中…" : "开始编码",
-                        icon: "bolt.fill"
+                        icon: "bolt.fill",
+                        isEnabled: lineCount > 0 && !appState.isRunningQuick && !appState.isSwitchingRelease
                     ) {
                         runQuickCoding()
                     }
-                    .disabled(lineCount == 0 || appState.isRunningQuick || appState.isSwitchingRelease)
                     .accessibilityIdentifier("quick.run")
                 }
             }
@@ -258,7 +257,7 @@ struct QuickCodeView: View {
         return HStack(spacing: 10) {
             Text("\(index + 1)")
                 .font(AppPalette.codeFont(size: 11))
-                .foregroundStyle(palette.inkMuted)
+                .foregroundStyle(isSelected ? palette.inkBody : palette.inkMuted)
                 .frame(width: 28, alignment: .trailing)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -268,7 +267,7 @@ struct QuickCodeView: View {
                     .lineLimit(1)
                 Text(row.domain.shortBadge)
                     .font(AppPalette.codeFont(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.inkMuted)
+                    .foregroundStyle(isSelected ? palette.inkBody : palette.inkMuted)
             }
             .frame(minWidth: 160, maxWidth: 230, alignment: .leading)
 
@@ -300,7 +299,7 @@ struct QuickCodeView: View {
                     let socName = row.soc.map { MedDRASOCShortNames.shortName(code: $0.code, zh: $0.primary, en: $0.secondary, language: appState.language) } ?? ""
                     Text("PT \(ptName)\(socName.isEmpty ? "" : " · \(socName)")")
                         .font(AppPalette.microFont())
-                        .foregroundStyle(isSelected ? (palette.isDark ? palette.inkBody : palette.inkMuted) : palette.inkMuted)
+                        .foregroundStyle(isSelected ? palette.inkBody : palette.inkMuted)
                         .lineLimit(1)
                 }
             }
@@ -343,10 +342,9 @@ struct QuickCodeView: View {
                 GhostActionButton("改码") {
                     openQuickRecode(for: row)
                 }
-                GhostActionButton("存决策") {
+                GhostActionButton("存决策", isEnabled: row.llt != nil) {
                     saveQuickDecision(for: row)
                 }
-                .disabled(row.llt == nil)
             }
             .frame(width: 108, alignment: .trailing)
         }
@@ -355,13 +353,22 @@ struct QuickCodeView: View {
         .background(isSelected ? palette.rowSelected : (index % 2 == 1 ? palette.dataSubtle.opacity(0.35) : palette.dataSurface))
         .contentShape(Rectangle())
         .contextMenu {
+            let canRequestAI = row.risk != .p0
+                && row.risk != .p1
+                && row.sourceKind != .compound
+                && row.sourceKind != .nonCurrent
+                && row.sourceKind != .saved
+                && row.sourceKind != .ambiguous
+                && row.sourceKind != .manual
+                && row.sourceKind != .inherited
+                && (row.status == .matched || row.status == .attention)
             Button("修改编码…") {
                 openQuickRecode(for: row)
             }
             Button("发起 AI 辅助辨析") {
                 requestQuickAI(for: row)
             }
-            .disabled(row.sourceKind == .compound)
+            .disabled(!canRequestAI)
             Button("存入决策库") {
                 saveQuickDecision(for: row)
             }
@@ -409,6 +416,15 @@ struct QuickCodeView: View {
 
     private func requestQuickAI(for row: CodingRowSummary) {
         guard let quick = appState.quick else { return }
+        let isManuallyResolved = row.status == .adjusted
+            || row.status == .query
+            || row.status == .ignored
+            || row.sourceKind == .manual
+            || row.sourceKind == .inherited
+        if isManuallyResolved {
+            appState.showToast("该条已人工处置，未发起 AI 辨析", severity: .p2)
+            return
+        }
         guard appState.aiClient.enabled else {
             appState.showToast("请先在设置中启用 AI 并确认密钥可用", severity: .p2)
             appState.settingsSection = .ai
@@ -419,14 +435,29 @@ struct QuickCodeView: View {
         let client = appState.aiClient
         Task {
             do {
-                _ = try await quick.session.requestAI(id: row.id, client: client)
+                let delta = try await quick.session.requestAI(id: row.id, client: client)
                 let updated = await quick.rows()
                 await MainActor.run {
                     if appState.quick?.session === quick.session {
                         appState.quickRows = updated
                     }
                     aiRequestingID = nil
-                    appState.showToast("已完成 AI 辨析：\(row.rawTerm)", severity: .ok)
+                    if let delta {
+                        let codeSuffix = delta.row.llt.map { "（LLT \($0.code)）" } ?? ""
+                        appState.showToast("已更新 AI 建议：\(row.rawTerm)\(codeSuffix)", severity: .ok)
+                    } else {
+                        let latest = updated.first(where: { $0.id == row.id }) ?? row
+                        let latestResolved = latest.status == .adjusted
+                            || latest.status == .query
+                            || latest.status == .ignored
+                            || latest.sourceKind == .manual
+                            || latest.sourceKind == .inherited
+                        if latestResolved {
+                            appState.showToast("该条已人工处置，未发起 AI 辨析", severity: .p2)
+                        } else {
+                            appState.showToast("未获得可用 AI 建议：\(row.rawTerm)", severity: .p2)
+                        }
+                    }
                 }
             } catch LLMClient.Failure.confirmation {
                 await MainActor.run {

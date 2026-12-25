@@ -148,10 +148,11 @@ struct BrowseWorkspaceView: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 11))
                                 .foregroundStyle(palette.inkMuted)
-                            TextField("检索 SMQ 名称/代码/成员…", text: $appState.browse.smqQuery)
+                            TextField("", text: $appState.browse.smqQuery, prompt: Text(""))
                                 .textFieldStyle(.plain)
                                 .font(AppPalette.compactFont())
                                 .foregroundStyle(palette.inkPrimary)
+                                .highContrastPlaceholder("检索 SMQ 名称/代码/成员…", isEmpty: appState.browse.smqQuery.isEmpty, font: AppPalette.compactFont())
                                 .accessibilityIdentifier("browse.smq.search")
                                 .onChange(of: appState.browse.smqQuery) { _, _ in
                                     if let reader = appState.activeReader {
@@ -678,7 +679,7 @@ struct BrowseWorkspaceView: View {
                                 .font(AppPalette.codeFont(size: 11))
                                 .foregroundStyle(palette.inkMuted)
                                 .fixedSize(horizontal: true, vertical: false)
-                            GhostActionButton(icon: "chevron.left", help: "上一页") {
+                            GhostActionButton(icon: "chevron.left", help: "上一页", isEnabled: offset > 0) {
                                 if let reader = appState.activeReader {
                                     let preserve = appState.browse.showingLLTSiblingsParentPT != nil
                                     appState.browse.loadGridPage(
@@ -689,8 +690,7 @@ struct BrowseWorkspaceView: View {
                                     )
                                 }
                             }
-                            .disabled(offset <= 0)
-                            GhostActionButton(icon: "chevron.right", help: "下一页") {
+                            GhostActionButton(icon: "chevron.right", help: "下一页", isEnabled: offset + size < page.total) {
                                 if let reader = appState.activeReader {
                                     let preserve = appState.browse.showingLLTSiblingsParentPT != nil
                                     appState.browse.loadGridPage(
@@ -701,7 +701,6 @@ struct BrowseWorkspaceView: View {
                                     )
                                 }
                             }
-                            .disabled(offset + size >= page.total)
                         }
                     }
                 }

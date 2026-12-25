@@ -99,10 +99,16 @@ struct CodingWorkspaceView: View {
             exportReceipt = nil
             exportWasPartial = false
         }) {
-            exportSummarySheet
-                .environment(\.palette, palette)
-                .preferredColorScheme(appState.preferredColorScheme)
-                .sheetToastOverlay(appState: appState)
+            if exportReceipt != nil {
+                exportSummarySheet
+                    .environment(\.palette, palette)
+                    .preferredColorScheme(appState.preferredColorScheme)
+            } else {
+                exportSummarySheet
+                    .environment(\.palette, palette)
+                    .preferredColorScheme(appState.preferredColorScheme)
+                    .sheetToastOverlay(appState: appState)
+            }
         }
         .sheet(isPresented: $appState.coding.showTermMatchInheritSheet, onDismiss: {
             appState.coding.inheritConfirmScope = .allEligible
@@ -120,6 +126,8 @@ struct CodingWorkspaceView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MedDRAVerifyShowExportReceipt"))) { note in
             if let receipt = note.object as? ExportReceipt {
+                appState.dismissToast()
+                appState.lastAIBatch = nil
                 exportReceipt = receipt
                 exportWasPartial = false
                 appState.coding.showExportSummarySheet = true
@@ -193,14 +201,14 @@ struct CodingWorkspaceView: View {
 
                     PrimaryActionButton(
                         title: "导出编码结果",
-                        icon: "square.and.arrow.up"
+                        icon: "square.and.arrow.up",
+                        isEnabled: !isLocked
                     ) {
                         exportReceipt = nil
                         exportWasPartial = false
                         exportRange = .filtered
                         appState.coding.showExportSummarySheet = true
                     }
-                    .disabled(isLocked)
                     .accessibilityIdentifier("coding.exportButton")
 
                     moreMenuButton
@@ -394,11 +402,11 @@ struct CodingWorkspaceView: View {
                     SecondaryActionButton(
                         title: appState.coding.isSuggesting ? "辨析中…" : "AI 补编 (\(attentionCount))",
                         icon: "sparkles",
-                        compact: true
+                        compact: true,
+                        isEnabled: !isLocked && !appState.coding.isSuggesting
                     ) {
                         triggerAIBatch()
                     }
-                    .disabled(isLocked || appState.coding.isSuggesting)
                     .help("对当前需关注项逐条发起 AI 辅助辨析")
                     .accessibilityIdentifier("coding.aiBatchAttention")
                 }
@@ -410,9 +418,11 @@ struct CodingWorkspaceView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.inkMuted)
-                    TextField("搜索原话 / 代码 / 术语…", text: $appState.coding.tableSearch)
+                    TextField("", text: $appState.coding.tableSearch, prompt: Text(""))
                         .textFieldStyle(.plain)
                         .font(AppPalette.compactFont())
+                        .foregroundStyle(palette.inkPrimary)
+                        .highContrastPlaceholder("搜索原话 / 代码 / 术语…", isEmpty: appState.coding.tableSearch.isEmpty, font: AppPalette.compactFont())
                     if !appState.coding.tableSearch.isEmpty {
                         Button {
                             appState.coding.tableSearch = ""
@@ -751,22 +761,19 @@ struct CodingWorkspaceView: View {
                 .font(AppPalette.compactFont(weight: .semibold))
                 .foregroundStyle(palette.textAccentHover)
             Spacer()
-            SecondaryActionButton(title: "批量质疑", icon: "exclamationmark.bubble") {
+            SecondaryActionButton(title: "批量质疑", icon: "exclamationmark.bubble", isEnabled: !isLocked) {
                 batchNoteState = .querySplit
                 batchNoteText = ""
                 appState.coding.showBatchNoteSheet = true
             }
-            .disabled(isLocked)
-            SecondaryActionButton(title: "批量忽略", icon: "nosign") {
+            SecondaryActionButton(title: "批量忽略", icon: "nosign", isEnabled: !isLocked) {
                 Task { await appState.applyBatchDecisionToSelected(state: .rejected, note: "") }
             }
-            .disabled(isLocked)
-            SecondaryActionButton(title: "导出选中 (\(count))", icon: "square.and.arrow.up") {
+            SecondaryActionButton(title: "导出选中 (\(count))", icon: "square.and.arrow.up", isEnabled: !isLocked) {
                 exportReceipt = nil
                 exportRange = .selected
                 appState.coding.showExportSummarySheet = true
             }
-            .disabled(isLocked)
             GhostActionButton("取消") {
                 appState.coding.selectedRowIDs.removeAll()
             }
@@ -937,11 +944,10 @@ struct CodingWorkspaceView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         HStack(spacing: 6) {
-                            PrimaryActionButton(title: "一键采纳", icon: "checkmark", compact: true) {
+                            PrimaryActionButton(title: "一键采纳", icon: "checkmark", compact: true, isEnabled: !isLocked) {
                                 adoptAISuggestion(ai, for: row, detail: detail)
                             }
-                            .disabled(isLocked)
-                            SecondaryActionButton(title: "修改编码", icon: "pencil", compact: true) {
+                            SecondaryActionButton(title: "修改编码", icon: "pencil", compact: true, isEnabled: !isLocked) {
                                 appState.coding.recodeTarget = RecodeTarget(
                                     termID: row.id,
                                     rawTerm: row.rawTerm,
@@ -952,7 +958,6 @@ struct CodingWorkspaceView: View {
                                     defaultNotePrefix: ai.rationale.isEmpty ? "参考 AI 建议（\(ai.modelName)）" : "参考 AI 建议（\(ai.modelName)）：\(ai.rationale)"
                                 )
                             }
-                            .disabled(isLocked)
                         }
                     }
                     .padding(9)
@@ -964,21 +969,19 @@ struct CodingWorkspaceView: View {
                     SecondaryActionButton(
                         title: aiRequestingRowID == row.id ? "辨析中…" : "AI 辅助辨析",
                         icon: "sparkles",
-                        compact: true
+                        compact: true,
+                        isEnabled: !isLocked && aiRequestingRowID != row.id && row.sourceKind != .compound
                     ) {
                         triggerSingleAI(rowID: row.id)
                     }
-                    .disabled(isLocked || aiRequestingRowID == row.id || row.sourceKind == .compound)
 
-                    SecondaryActionButton(title: "修改编码", icon: "pencil", compact: true) {
+                    SecondaryActionButton(title: "修改编码", icon: "pencil", compact: true, isEnabled: !isLocked) {
                         openRecode(rowID: row.id)
                     }
-                    .disabled(isLocked)
 
-                    SecondaryActionButton(title: "存决策库", icon: "bookmark", compact: true) {
+                    SecondaryActionButton(title: "存决策库", icon: "bookmark", compact: true, isEnabled: !isLocked && row.llt != nil) {
                         saveDecisionToStore(rowID: row.id)
                     }
-                    .disabled(isLocked || row.llt == nil)
                     Spacer()
                 }
             }
@@ -1291,6 +1294,10 @@ struct CodingWorkspaceView: View {
                         }
                     }
                 )
+                .onAppear {
+                    appState.dismissToast()
+                    appState.lastAIBatch = nil
+                }
             } else {
                 exportConfigBody
             }
@@ -1392,19 +1399,16 @@ struct CodingWorkspaceView: View {
                 .foregroundStyle(palette.inkMuted)
 
             HStack(spacing: 8) {
-                SecondaryActionButton(title: "仅导出正式 CSV", form: true) {
+                SecondaryActionButton(title: "仅导出正式 CSV", form: true, isEnabled: !targetIDs.isEmpty && exportable > 0 && !isLocked) {
                     appState.exportCodedCSV(range: effectiveRange)
                 }
-                .disabled(targetIDs.isEmpty || exportable == 0 || isLocked)
-                SecondaryActionButton(title: "仅导出异常 CSV", form: true) {
+                SecondaryActionButton(title: "仅导出异常 CSV", form: true, isEnabled: !targetIDs.isEmpty && !isLocked) {
                     appState.exportExceptionsCSV(range: effectiveRange)
                 }
-                .disabled(targetIDs.isEmpty || isLocked)
                 Spacer()
-                PrimaryActionButton(title: "导出清单包", icon: "folder.badge.plus", form: true) {
+                PrimaryActionButton(title: "导出清单包", icon: "folder.badge.plus", form: true, isEnabled: !targetIDs.isEmpty && !isLocked) {
                     exportCodingBundleWithCompletion(targetIDs: targetIDs)
                 }
-                .disabled(targetIDs.isEmpty || isLocked)
             }
         }
     }
@@ -1426,12 +1430,16 @@ struct CodingWorkspaceView: View {
                 if fullExport {
                     let receipt = try await appState.exportAndContinue(kind: .coding, to: url)
                     await MainActor.run {
+                        appState.dismissToast()
+                        appState.lastAIBatch = nil
                         exportWasPartial = false
                         exportReceipt = receipt
                     }
                 } else {
                     let bundle = try await session.exportBundle(to: url, scope: .ids(targetIDs))
                     await MainActor.run {
+                        appState.dismissToast()
+                        appState.lastAIBatch = nil
                         exportWasPartial = true
                         exportReceipt = ExportReceipt(
                             kind: .coding,

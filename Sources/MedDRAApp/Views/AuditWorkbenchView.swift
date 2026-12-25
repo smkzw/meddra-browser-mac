@@ -46,10 +46,16 @@ struct AuditWorkbenchView: View {
             auditExportReceipt = nil
             auditExportWasPartial = false
         }) {
-            auditExportSheet
-                .environment(\.palette, palette)
-                .preferredColorScheme(appState.preferredColorScheme)
-                .sheetToastOverlay(appState: appState)
+            if auditExportReceipt != nil {
+                auditExportSheet
+                    .environment(\.palette, palette)
+                    .preferredColorScheme(appState.preferredColorScheme)
+            } else {
+                auditExportSheet
+                    .environment(\.palette, palette)
+                    .preferredColorScheme(appState.preferredColorScheme)
+                    .sheetToastOverlay(appState: appState)
+            }
         }
     }
 
@@ -297,9 +303,11 @@ struct AuditWorkbenchView: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 11))
                                 .foregroundStyle(palette.inkMuted)
-                            TextField("搜索原话 / 码…", text: $appState.auditSearch)
+                            TextField("", text: $appState.auditSearch, prompt: Text(""))
                                 .textFieldStyle(.plain)
                                 .font(AppPalette.compactFont())
+                                .foregroundStyle(palette.inkPrimary)
+                                .highContrastPlaceholder("搜索原话 / 码…", isEmpty: appState.auditSearch.isEmpty, font: AppPalette.compactFont())
                                 .onChange(of: appState.auditSearch) { _, _ in
                                     appState.auditRevision &+= 1
                                 }
@@ -315,6 +323,8 @@ struct AuditWorkbenchView: View {
                             AuditTableRepresentable(
                                 rows: filtered,
                                 resolutions: appState.auditResolutions,
+                                suggestions: appState.auditSuggestions,
+                                reader: appState.activeReader,
                                 revision: appState.auditRevision,
                                 selectedID: appState.auditSelectedRowID,
                                 language: appState.language,
@@ -323,15 +333,19 @@ struct AuditWorkbenchView: View {
                                     appState.auditSelectedRowID = id
                                     queryNoteDraft = appState.auditResolutions[id]?.note ?? ""
                                 },
-                                onAcceptSuggested: { row in
-                                    if let llt = row.llt, llt.current {
-                                        applyAuditDecision(audit: audit, ids: [row.id], lltCode: llt.code, note: "审核采纳建议编码")
-                                    }
+                                onAcceptSuggested: { row, target in
+                                    guard let verified = AuditRowActionPolicy.suggestedTarget(
+                                        for: row,
+                                        aiSuggestion: appState.auditSuggestions[row.id],
+                                        localAlternative: target.source == .local ? target.llt : nil,
+                                        reader: appState.activeReader
+                                    ) else { return }
+                                    applyAuditDecision(audit: audit, ids: [row.id], lltCode: verified.lltCode, note: verified.defaultNote())
                                 },
                                 onConfirmOriginal: { row in
-                                    if let orig = row.submittedLLT ?? row.llt?.code {
-                                        applyAuditDecision(audit: audit, ids: [row.id], lltCode: orig, note: "确认原编码")
-                                    }
+                                    guard AuditRowActionPolicy.canConfirmOriginal(for: row),
+                                          let orig = AuditRowActionPolicy.originalCode(for: row) else { return }
+                                    applyAuditDecision(audit: audit, ids: [row.id], lltCode: orig, note: "确认原编码")
                                 },
                                 onRecode: { row in
                                     openAuditRecode(row: row, audit: audit)
@@ -399,6 +413,13 @@ struct AuditWorkbenchView: View {
     private func auditInspector(row: AuditRow, audit: AuditEngine) -> some View {
         let resolution = appState.auditResolutions[row.id]
         let aiSuggestion = appState.auditSuggestions[row.id]
+        let suggestedTarget = AuditRowActionPolicy.suggestedTarget(
+            for: row,
+            aiSuggestion: aiSuggestion,
+            reader: appState.activeReader
+        )
+        let canConfirmOrig = AuditRowActionPolicy.canConfirmOriginal(for: row)
+        let canSaveDecision = (resolution?.lltCode ?? row.llt?.code) != nil && resolution?.query != true
         return DataReadingSurface(cornerRadius: AppPalette.radiusLG) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -535,9 +556,16 @@ struct AuditWorkbenchView: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 HStack(spacing: 6) {
-                                    PrimaryActionButton(title: "一键采纳", icon: "checkmark", compact: true) {
-                                        let note = ai.rationale.isEmpty ? "采纳 AI 复核建议（\(ai.modelName)）" : "采纳 AI 复核建议（\(ai.modelName)）：\(ai.rationale)"
-                                        applyAuditDecision(audit: audit, ids: [row.id], lltCode: ai.llt.code, note: note)
+                                    if let target = suggestedTarget {
+                                        PrimaryActionButton(title: "采纳 AI 建议 (\(target.codeText))", icon: "checkmark", compact: true) {
+                                            applyAuditDecision(audit: audit, ids: [row.id], lltCode: target.lltCode, note: target.defaultNote())
+                                        }
+                                    } else if canConfirmOrig, ai.llt.code == AuditRowActionPolicy.originalCode(for: row) {
+                                        PrimaryActionButton(title: "确认原编码 (\(ai.llt.codeText))", icon: "checkmark", compact: true) {
+                                            applyAuditDecision(audit: audit, ids: [row.id], lltCode: ai.llt.code, note: "确认原编码（AI 核对一致）")
+                                        }
+                                    } else {
+                                        PrimaryActionButton(title: "一键采纳", icon: "checkmark", compact: true, isEnabled: false) {}
                                     }
                                     SecondaryActionButton(title: "修改编码", icon: "pencil", compact: true) {
                                         openAuditRecode(row: row, audit: audit, preselectedLLT: ai.llt, defaultNote: ai.rationale)
@@ -552,9 +580,11 @@ struct AuditWorkbenchView: View {
                         Text("质疑批注")
                             .font(AppPalette.microFont(weight: .semibold))
                             .foregroundStyle(palette.inkMuted)
-                        TextField("输入给数据管理员的质疑说明…", text: $queryNoteDraft)
+                        TextField("", text: $queryNoteDraft, prompt: Text(""))
                             .textFieldStyle(.plain)
                             .font(AppPalette.compactFont())
+                            .foregroundStyle(palette.inkPrimary)
+                            .highContrastPlaceholder("输入给数据管理员的质疑说明…", isEmpty: queryNoteDraft.isEmpty, font: AppPalette.compactFont())
                             .padding(.horizontal, 9)
                             .frame(height: AppPalette.formControlHeight)
                             .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
@@ -581,11 +611,35 @@ struct AuditWorkbenchView: View {
                     }
 
                     HStack(spacing: 6) {
-                        if let llt = row.llt, llt.current {
-                            SecondaryActionButton(title: "采纳建议", compact: true) {
-                                applyAuditDecision(audit: audit, ids: [row.id], lltCode: llt.code, note: queryNoteDraft)
-                            }
+                        SecondaryActionButton(
+                            title: suggestedTarget?.menuTitle ?? "采纳建议编码",
+                            compact: true,
+                            isEnabled: suggestedTarget != nil
+                        ) {
+                            guard let target = suggestedTarget else { return }
+                            applyAuditDecision(
+                                audit: audit,
+                                ids: [row.id],
+                                lltCode: target.lltCode,
+                                note: target.defaultNote(userDraft: queryNoteDraft)
+                            )
                         }
+                        SecondaryActionButton(
+                            title: "确认原编码",
+                            compact: true,
+                            isEnabled: canConfirmOrig
+                        ) {
+                            guard canConfirmOrig, let orig = AuditRowActionPolicy.originalCode(for: row) else { return }
+                            applyAuditDecision(
+                                audit: audit,
+                                ids: [row.id],
+                                lltCode: orig,
+                                note: queryNoteDraft.isEmpty ? "确认原编码" : queryNoteDraft
+                            )
+                        }
+                    }
+
+                    HStack(spacing: 6) {
                         SecondaryActionButton(title: "修改编码", compact: true) {
                             openAuditRecode(row: row, audit: audit)
                         }
@@ -598,13 +652,18 @@ struct AuditWorkbenchView: View {
                         SecondaryActionButton(
                             title: aiRequestingRowID == row.id ? "复核中…" : "发起 AI 复核",
                             icon: "sparkles",
-                            compact: true
+                            compact: true,
+                            isEnabled: !row.rawTerm.isEmpty && aiRequestingRowID != row.id
                         ) {
                             triggerAuditAI(row: row)
                         }
-                        .disabled(row.rawTerm.isEmpty || aiRequestingRowID == row.id)
 
-                        GhostActionButton("存入决策库", icon: "bookmark", tint: palette.textAccent) {
+                        GhostActionButton(
+                            "存入决策库",
+                            icon: "bookmark",
+                            tint: palette.textAccent,
+                            isEnabled: canSaveDecision
+                        ) {
                             saveAuditDecisionToStore(row: row, audit: audit, note: queryNoteDraft.isEmpty ? "审核确认" : queryNoteDraft)
                         }
                     }
@@ -855,6 +914,9 @@ struct AuditWorkbenchView: View {
                 let suggestion = try await appState.requestAuditAI(rowID: row.id)
                 await MainActor.run {
                     aiRequestingRowID = nil
+                    if suggestion != nil {
+                        appState.auditRevision &+= 1
+                    }
                     appState.showToast(suggestion != nil ? "已完成 AI 复核" : "AI 未返回可用建议", severity: suggestion != nil ? .ok : .p2)
                 }
             } catch LLMClient.Failure.confirmation {
@@ -894,7 +956,12 @@ struct AuditWorkbenchView: View {
 
     private func undoSingleAuditResolution(rowID: ReviewRowID, audit: AuditEngine) {
         Task {
+            let existing = await audit.resolutions[rowID]
+            guard existing != nil else { return }
+            let beforeRev = await audit.editRevision
             await audit.undoResolution(id: rowID)
+            let afterRev = await audit.editRevision
+            guard afterRev != beforeRev else { return }
             let res = await audit.resolutions
             let groups = await audit.consistency()
             await MainActor.run {
@@ -910,7 +977,10 @@ struct AuditWorkbenchView: View {
     private func undoLastAuditAction() {
         guard let audit = appState.audit else { return }
         Task {
+            let beforeRev = await audit.editRevision
             await audit.undo()
+            let afterRev = await audit.editRevision
+            guard afterRev != beforeRev else { return }
             let res = await audit.resolutions
             let groups = await audit.consistency()
             await MainActor.run {
@@ -998,6 +1068,10 @@ struct AuditWorkbenchView: View {
                         }
                     }
                 )
+                .onAppear {
+                    appState.dismissToast()
+                    appState.lastAIBatch = nil
+                }
             } else {
                 auditExportConfigBody
             }
@@ -1091,11 +1165,10 @@ struct AuditWorkbenchView: View {
                 SecondaryActionButton(title: "取消", form: true) {
                     appState.showAuditExportSheet = false
                 }
-                PrimaryActionButton(title: "导出报告目录", icon: "folder.badge.plus", form: true) {
+                PrimaryActionButton(title: "导出报告目录", icon: "folder.badge.plus", form: true, isEnabled: !targetRows.isEmpty) {
                     let exportIDs = Set(targetRows.map(\.id))
                     exportAuditBundle(ids: exportIDs)
                 }
-                .disabled(targetRows.isEmpty)
             }
         }
     }
@@ -1113,6 +1186,8 @@ struct AuditWorkbenchView: View {
                 if fullExport {
                     let receipt = try await appState.exportAndContinue(kind: .audit, to: url)
                     await MainActor.run {
+                        appState.dismissToast()
+                        appState.lastAIBatch = nil
                         auditExportWasPartial = false
                         auditExportReceipt = receipt
                     }
@@ -1123,6 +1198,8 @@ struct AuditWorkbenchView: View {
                     let unresolved = audit.rows.filter { ids.contains($0.id) && $0.risk != .ok && actions[$0.id] == nil }.count
                     let queries = ids.filter { actions[$0]?.query == true }.count
                     await MainActor.run {
+                        appState.dismissToast()
+                        appState.lastAIBatch = nil
                         auditExportWasPartial = true
                         auditExportReceipt = ExportReceipt(
                             kind: .audit,

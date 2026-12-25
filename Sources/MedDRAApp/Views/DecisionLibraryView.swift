@@ -76,9 +76,11 @@ struct DecisionLibraryView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
                         .foregroundStyle(palette.inkMuted)
-                    TextField("搜索原话 / 代码 / 说明…", text: $searchText)
+                    TextField("", text: $searchText, prompt: Text(""))
                         .textFieldStyle(.plain)
                         .font(AppPalette.compactFont())
+                        .foregroundStyle(palette.inkPrimary)
+                        .highContrastPlaceholder("搜索原话 / 代码 / 说明…", isEmpty: searchText.isEmpty, font: AppPalette.compactFont())
                 }
                 .padding(.horizontal, 8)
                 .frame(width: 220, height: AppPalette.toolbarControlHeight)
@@ -282,10 +284,9 @@ struct DecisionLibraryView: View {
 
                     HStack {
                         Spacer()
-                        PrimaryActionButton(title: "保存修改", icon: "checkmark", form: true) {
+                        PrimaryActionButton(title: "保存修改", icon: "checkmark", form: true, isEnabled: appState.activeReader != nil) {
                             saveRationale(for: entry)
                         }
-                        .disabled(appState.activeReader == nil)
                     }
 
                     Spacer()

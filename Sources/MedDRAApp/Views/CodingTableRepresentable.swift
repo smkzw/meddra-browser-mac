@@ -4,6 +4,31 @@ import SwiftUI
 
 // MARK: - 120fps AppKit NSTableView wrapper for Batch Coding (fixed 54pt rows, O(1) delta updates)
 struct CodingTableRepresentable: NSViewRepresentable {
+    static func canAcceptDisplayedRow(_ item: CodingRowSummary, isLocked: Bool) -> Bool {
+        guard !isLocked else { return false }
+        guard item.llt != nil else { return false }
+        guard item.risk != .p0 && item.risk != .p1 else { return false }
+        guard item.sourceKind != .compound && item.sourceKind != .nonCurrent && item.sourceKind != .conflict else { return false }
+        // Matches backend CodingSession.acceptDisplayed: decisions[id]?.state == .pending
+        guard (item.status == .matched || item.status == .attention),
+              item.sourceKind != .inherited,
+              item.sourceKind != .manual else { return false }
+        return true
+    }
+
+    static func canRequestAIRow(_ item: CodingRowSummary, isLocked: Bool) -> Bool {
+        guard !isLocked else { return false }
+        guard item.risk != .p0 && item.risk != .p1 else { return false }
+        guard item.sourceKind != .compound,
+              item.sourceKind != .nonCurrent,
+              item.sourceKind != .saved,
+              item.sourceKind != .ambiguous,
+              item.sourceKind != .manual,
+              item.sourceKind != .inherited else { return false }
+        guard item.status == .matched || item.status == .attention else { return false }
+        return true
+    }
+
     let rows: [CodingRowSummary]
     let structureToken: UInt64
     let delta: CodingRowDelta?
@@ -800,6 +825,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
 
         func buildContextMenu(for item: CodingRowSummary) -> NSMenu {
             let menu = NSMenu()
+            menu.autoenablesItems = false
             let locked = parent.isLocked
             func add(_ title: String, enabled: Bool = true, _ action: @escaping () -> Void) {
                 let mi = ClosureMenuItem(title: title, handler: action)
@@ -807,34 +833,50 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 menu.addItem(mi)
             }
 
-            let canAccept = !locked
-                && item.llt != nil
-                && item.risk != .p0
-                && item.sourceKind != .compound
-                && item.sourceKind != .nonCurrent
+            let canAccept = CodingTableRepresentable.canAcceptDisplayedRow(item, isLocked: locked)
+            let canRequestAI = CodingTableRepresentable.canRequestAIRow(item, isLocked: locked)
             if let llt = item.llt {
                 add("采纳当前编码 (\(llt.code))", enabled: canAccept) { [weak self] in
+                    guard canAccept else { return }
                     self?.parent.onAcceptDisplayed(item.id, llt.code)
                 }
             }
             if parent.canInheritRow(item.id) {
                 add("沿用上轮签核", enabled: !locked) { [weak self] in
+                    guard !locked else { return }
                     self?.parent.onApplyInherited(item.id)
                 }
             }
-            add("修改编码…   E", enabled: !locked) { [weak self] in self?.parent.onRecode(item.id) }
-            add("发起 AI 辅助辨析", enabled: !locked && item.sourceKind != .compound) { [weak self] in
+            add("修改编码…   E", enabled: !locked) { [weak self] in
+                guard !locked else { return }
+                self?.parent.onRecode(item.id)
+            }
+            add("发起 AI 辅助辨析", enabled: canRequestAI) { [weak self] in
+                guard canRequestAI else { return }
                 self?.parent.onRequestAI(item.id)
             }
-            add("标记待质疑", enabled: !locked) { [weak self] in self?.parent.onQuery(item.id) }
-            add("忽略   R", enabled: !locked) { [weak self] in self?.parent.onIgnore(item.id) }
+            add("标记待质疑", enabled: !locked) { [weak self] in
+                guard !locked else { return }
+                self?.parent.onQuery(item.id)
+            }
+            add("忽略   R", enabled: !locked) { [weak self] in
+                guard !locked else { return }
+                self?.parent.onIgnore(item.id)
+            }
             add("清除人工决定   U", enabled: !locked && (item.status == .adjusted || item.status == .query || item.status == .ignored)) { [weak self] in
+                guard !locked else { return }
                 self?.parent.onClearDecision(item.id)
             }
             menu.addItem(.separator())
-            add("存入决策库", enabled: !locked && item.llt != nil) { [weak self] in self?.parent.onSaveDecision(item.id) }
+            add("存入决策库", enabled: !locked && item.llt != nil) { [weak self] in
+                guard !locked else { return }
+                self?.parent.onSaveDecision(item.id)
+            }
             add("查看详情   D", enabled: true) { [weak self] in self?.parent.onClickLLT(item.id) }
-            add("在 5 级树中定位", enabled: !locked && item.llt != nil) { [weak self] in self?.parent.onLocateInTree(item.id) }
+            add("在 5 级树中定位", enabled: !locked && item.llt != nil) { [weak self] in
+                guard !locked else { return }
+                self?.parent.onLocateInTree(item.id)
+            }
             menu.addItem(.separator())
             add("复制原话与编码") { [weak self] in self?.parent.onCopyVerbatimAndCoding(item) }
             add("复制原话") { [weak self] in self?.parent.onCopyRaw(item.rawTerm) }
@@ -846,6 +888,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
 
         func buildMultiContextMenu(for items: [CodingRowSummary]) -> NSMenu {
             let menu = NSMenu()
+            menu.autoenablesItems = false
             let locked = parent.isLocked
             let ids = items.map(\.id)
             func add(_ title: String, enabled: Bool = true, _ action: @escaping () -> Void) {
@@ -854,12 +897,15 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 menu.addItem(mi)
             }
             add("批量待质疑（\(items.count) 条）…", enabled: !locked) { [weak self] in
+                guard !locked else { return }
                 self?.parent.onBatchQuery(ids)
             }
             add("批量忽略（\(items.count) 条）", enabled: !locked) { [weak self] in
+                guard !locked else { return }
                 self?.parent.onBatchIgnore(ids)
             }
             add("导出选中项（\(items.count) 条）…", enabled: !locked) { [weak self] in
+                guard !locked else { return }
                 self?.parent.onExportSelected(ids)
             }
             menu.addItem(.separator())

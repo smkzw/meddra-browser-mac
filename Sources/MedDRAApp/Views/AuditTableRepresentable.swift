@@ -2,16 +2,99 @@ import AppKit
 import MedDRACore
 import SwiftUI
 
+/// Verified replacement target for Audit "采纳建议编码" — never equals the row's original submitted code or `row.llt`.
+struct AuditSuggestedTarget: Equatable {
+    enum Source: Equatable {
+        case ai(modelName: String, rationale: String)
+        case local
+    }
+
+    let llt: MedDRATerm
+    let source: Source
+
+    var lltCode: UInt32 { llt.code }
+    var codeText: String { llt.codeText }
+
+    var menuTitle: String {
+        switch source {
+        case .ai: return "采纳 AI 建议 (\(llt.codeText))"
+        case .local: return "采纳建议编码 (\(llt.codeText))"
+        }
+    }
+
+    func defaultNote(userDraft: String = "") -> String {
+        let trimmed = userDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        switch source {
+        case let .ai(modelName, rationale):
+            return rationale.isEmpty
+                ? "采纳 AI 复核建议（\(modelName)）"
+                : "采纳 AI 复核建议（\(modelName)）：\(rationale)"
+        case .local:
+            return "审核采纳建议编码"
+        }
+    }
+}
+
+/// Separates "采纳建议编码" (verified replacement only) from "确认原编码" (submitted code without P0/P1 conflict).
+struct AuditRowActionPolicy {
+    static func originalCode(for row: AuditRow) -> UInt32? {
+        row.submittedLLT ?? row.llt?.code
+    }
+
+    static func suggestedTarget(
+        for row: AuditRow,
+        aiSuggestion: AIRecommendation?,
+        localAlternative: MedDRATerm? = nil,
+        reader: Mdx2Reader? = nil
+    ) -> AuditSuggestedTarget? {
+        let origCode = originalCode(for: row)
+        let rowLLTCode = row.llt?.code
+
+        func verifiedReplacement(_ term: MedDRATerm) -> MedDRATerm? {
+            guard term.level == .llt, term.current else { return nil }
+            let verified: MedDRATerm
+            if let reader {
+                guard let lookedUp = reader.term(code: term.code, level: .llt), lookedUp.current else {
+                    return nil
+                }
+                verified = lookedUp
+            } else {
+                verified = term
+            }
+            if let origCode, verified.code == origCode { return nil }
+            if let rowLLTCode, verified.code == rowLLTCode { return nil }
+            return verified
+        }
+
+        if let ai = aiSuggestion, let verified = verifiedReplacement(ai.llt) {
+            return AuditSuggestedTarget(llt: verified, source: .ai(modelName: ai.modelName, rationale: ai.rationale))
+        }
+        if let local = localAlternative, let verified = verifiedReplacement(local) {
+            return AuditSuggestedTarget(llt: verified, source: .local)
+        }
+        return nil
+    }
+
+    static func canConfirmOriginal(for row: AuditRow) -> Bool {
+        guard let llt = row.llt, llt.current else { return false }
+        guard let origCode = originalCode(for: row), llt.code == origCode else { return false }
+        return row.risk != .p0 && row.risk != .p1
+    }
+}
+
 /// 120fps AppKit NSTableView for Coding Audit row-level inspection (fixed 54pt rows, OK silent, UX-02 native menus).
 struct AuditTableRepresentable: NSViewRepresentable {
     let rows: [AuditRow]
     let resolutions: [ReviewRowID: AuditResolution]
+    let suggestions: [ReviewRowID: AIRecommendation]
+    let reader: Mdx2Reader?
     let revision: UInt64
     let selectedID: ReviewRowID?
     let language: TermLanguage
     let palette: AppPalette
     let onSelect: (ReviewRowID) -> Void
-    let onAcceptSuggested: (AuditRow) -> Void
+    let onAcceptSuggested: (AuditRow, AuditSuggestedTarget) -> Void
     let onConfirmOriginal: (AuditRow) -> Void
     let onRecode: (AuditRow) -> Void
     let onRequestAI: (AuditRow) -> Void
@@ -74,6 +157,8 @@ struct AuditTableRepresentable: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let coord = context.coordinator
         coord.parent = self
+        coord.resolutions = resolutions
+        coord.suggestions = suggestions
         guard let table = coord.tableView else { return }
 
         let needsReload = coord.lastRevision != revision
@@ -87,7 +172,6 @@ struct AuditTableRepresentable: NSViewRepresentable {
             coord.lastIsDark = palette.isDark
             coord.lastLanguage = language
             coord.rows = rows
-            coord.resolutions = resolutions
             table.backgroundColor = palette.nsDataSurface
             table.enumerateAvailableRowViews { rowView, _ in
                 if let rv = rowView as? AuditRowView { rv.palette = palette }
@@ -145,7 +229,7 @@ struct AuditTableRepresentable: NSViewRepresentable {
             }
             let item = coord.rows[r]
             let res = coord.resolutions[item.id]
-            return coord.buildContextMenu(for: item, resolution: res)
+            return coord.buildContextMenu(for: item, resolution: res, aiSuggestion: coord.suggestions[item.id])
         }
     }
 
@@ -206,6 +290,7 @@ struct AuditTableRepresentable: NSViewRepresentable {
         weak var tableView: AuditNSTableView?
         var rows: [AuditRow] = []
         var resolutions: [ReviewRowID: AuditResolution] = [:]
+        var suggestions: [ReviewRowID: AIRecommendation] = [:]
         var lastRevision: UInt64 = .max
         var lastCount: Int = -1
         var lastIsDark = false
@@ -348,21 +433,30 @@ struct AuditTableRepresentable: NSViewRepresentable {
             }
         }
 
-        func buildContextMenu(for item: AuditRow, resolution: AuditResolution?) -> NSMenu {
+        func buildContextMenu(for item: AuditRow, resolution: AuditResolution?, aiSuggestion: AIRecommendation? = nil) -> NSMenu {
             let menu = NSMenu()
+            menu.autoenablesItems = false
             func add(_ title: String, enabled: Bool = true, _ action: @escaping () -> Void) {
                 let mi = ClosureMenuItem(title: title, handler: action)
                 mi.isEnabled = enabled
                 menu.addItem(mi)
             }
 
-            let origCode = item.submittedLLT ?? item.llt?.code
-            let canConfirmOriginal = origCode != nil && item.llt?.code == origCode && item.risk != .p0 && item.risk != .p1
+            let effectiveAI = aiSuggestion ?? suggestions[item.id]
+            let suggested = AuditRowActionPolicy.suggestedTarget(
+                for: item,
+                aiSuggestion: effectiveAI,
+                reader: parent.reader
+            )
+            let origCode = AuditRowActionPolicy.originalCode(for: item)
+            let canConfirmOriginal = AuditRowActionPolicy.canConfirmOriginal(for: item)
 
-            add("采纳建议编码", enabled: item.llt?.current == true) { [weak self] in
-                self?.parent.onAcceptSuggested(item)
+            add(suggested?.menuTitle ?? "采纳建议编码", enabled: suggested != nil) { [weak self] in
+                guard let suggested else { return }
+                self?.parent.onAcceptSuggested(item, suggested)
             }
             add("确认原编码", enabled: canConfirmOriginal) { [weak self] in
+                guard canConfirmOriginal else { return }
                 self?.parent.onConfirmOriginal(item)
             }
             add("修改编码…") { [weak self] in
@@ -378,6 +472,7 @@ struct AuditTableRepresentable: NSViewRepresentable {
                 self?.parent.onSaveDecision(item)
             }
             add("撤销本行处置", enabled: resolution != nil) { [weak self] in
+                guard resolution != nil else { return }
                 self?.parent.onUndoResolution(item)
             }
             menu.addItem(.separator())

@@ -125,10 +125,11 @@ struct SearchWorkspaceView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(searchFocused ? palette.textAccent : palette.inkMuted)
-            TextField("输入中英文术语、拼音、缩写、8 位代码或复合原话（/ 聚焦）", text: $appState.search.query)
+            TextField("", text: $appState.search.query, prompt: Text(""))
                 .textFieldStyle(.plain)
                 .font(AppPalette.bodyFont())
                 .foregroundStyle(palette.inkPrimary)
+                .highContrastPlaceholder("输入中英文术语、拼音、缩写、8 位代码或复合原话（/ 聚焦）", isEmpty: appState.search.query.isEmpty, font: AppPalette.bodyFont())
                 .focused($searchFocused)
                 .accessibilityIdentifier("search.input")
                 .onChange(of: appState.search.query) { _, _ in
@@ -194,10 +195,11 @@ struct SearchWorkspaceView: View {
                 .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: max(4, AppPalette.formControlRadius - 4), style: .continuous))
             }
 
-            TextField(placeholder, text: text)
+            TextField("", text: text, prompt: Text(""))
                 .textFieldStyle(.plain)
                 .font(AppPalette.compactFont())
                 .foregroundStyle(palette.inkPrimary)
+                .highContrastPlaceholder(placeholder, isEmpty: text.wrappedValue.isEmpty, font: AppPalette.compactFont())
                 .onSubmit { appState.runAdvancedSearch() }
         }
         .padding(.horizontal, 6)
@@ -486,7 +488,7 @@ struct SearchWorkspaceView: View {
                                             HStack(spacing: 4) {
                                                 Text(cand.term.codeText)
                                                     .font(AppPalette.codeFont(size: 11))
-                                                    .foregroundStyle(palette.inkMuted)
+                                                    .foregroundStyle(isCandSelected ? palette.inkBody : palette.inkMuted)
                                                 Text(cand.term.displayPrimary(language: appState.language))
                                                     .font(AppPalette.compactFont(weight: isCandSelected ? .semibold : .medium))
                                                     .foregroundStyle(isCandSelected ? palette.textAccentHover : palette.inkPrimary)
@@ -495,7 +497,7 @@ struct SearchWorkspaceView: View {
                                             if let sec = cand.term.displaySecondary(language: appState.language) {
                                                 Text(sec)
                                                     .font(.system(size: 10))
-                                                    .foregroundStyle(palette.inkMuted)
+                                                    .foregroundStyle(isCandSelected ? palette.inkBody : palette.inkMuted)
                                                     .lineLimit(1)
                                             }
                                         }
@@ -674,7 +676,7 @@ private struct SearchHitRowView: View {
                     }
                     Text("\(hit.score) 分")
                         .font(AppPalette.codeFont(size: 11, weight: .semibold))
-                        .foregroundStyle(hit.score >= 95 ? palette.textAccent : palette.inkMuted)
+                        .foregroundStyle(hit.score >= 95 ? (isSelected ? palette.textAccentHover : palette.textAccent) : (isSelected ? palette.inkBody : palette.inkMuted))
                         .fixedSize(horizontal: true, vertical: false)
                 }
 
@@ -686,7 +688,7 @@ private struct SearchHitRowView: View {
                                 query: query,
                                 secondaryQuery: coreQuery,
                                 font: AppPalette.compactFont(),
-                                color: palette.inkMuted
+                                color: isSelected ? palette.inkBody : palette.inkMuted
                             )
                         }
                         if let warning = hit.clinicalWarning {
@@ -694,7 +696,7 @@ private struct SearchHitRowView: View {
                         } else if hit.matchChannel == .c2 || hit.matchChannel == .c3 || hit.matchChannel == .c4 || hit.matchChannel == .c6 {
                             Text(hit.explanationZh)
                                 .font(AppPalette.microFont())
-                                .foregroundStyle(palette.inkMuted)
+                                .foregroundStyle(isSelected ? palette.inkBody : palette.inkMuted)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 4)
@@ -756,7 +758,7 @@ private struct SearchSMQRowView: View {
             SMQBadge()
             Text(smq.codeText)
                 .font(AppPalette.codeFont(size: 11.5))
-                .foregroundStyle(palette.inkMuted)
+                .foregroundStyle(isSelected ? palette.inkBody : palette.inkMuted)
                 .fixedSize(horizontal: true, vertical: false)
             HighlightedText(
                 text: smq.displayPrimary(language: appState.language),
@@ -767,7 +769,7 @@ private struct SearchSMQRowView: View {
             if let sec = smq.displaySecondary(language: appState.language) {
                 Text(sec)
                     .font(AppPalette.compactFont())
-                    .foregroundStyle(palette.inkMuted)
+                    .foregroundStyle(isSelected ? palette.inkBody : palette.inkMuted)
                     .lineLimit(1)
             }
             Spacer()
@@ -815,7 +817,7 @@ private struct AdvancedHitRowView: View {
             if let sec = term.displaySecondary(language: appState.language) {
                 Text(sec)
                     .font(AppPalette.compactFont())
-                    .foregroundStyle(palette.inkMuted)
+                    .foregroundStyle(isSelected ? palette.inkBody : palette.inkMuted)
                     .lineLimit(1)
             }
             if !term.current {

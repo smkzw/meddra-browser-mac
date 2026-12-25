@@ -103,9 +103,11 @@ struct RecodeSheet: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(queryFocused ? palette.textAccent : palette.inkMuted)
-                    TextField("搜索当前有效 LLT（↑/↓ 选择，↵ 选中，⌘↵ 保存）", text: $query)
+                    TextField("", text: $query, prompt: Text(""))
                         .textFieldStyle(.plain)
                         .font(AppPalette.bodyFont())
+                        .foregroundStyle(palette.inkPrimary)
+                        .highContrastPlaceholder("搜索当前有效 LLT（↑/↓ 选择，↵ 选中，⌘↵ 保存）", isEmpty: query.isEmpty, font: AppPalette.bodyFont())
                         .focused($queryFocused)
                         .onChange(of: query) { _, _ in
                             if suppressNextQueryChange {
@@ -182,7 +184,7 @@ struct RecodeSheet: View {
                                                 LevelBadge(level: cand.term.level)
                                                 Text(cand.term.codeText)
                                                     .font(AppPalette.codeFont(size: 11.5))
-                                                    .foregroundStyle(palette.inkMuted)
+                                                    .foregroundStyle(isSelected ? palette.inkBody : palette.inkMuted)
                                                 VStack(alignment: .leading, spacing: 2) {
                                                     HStack(spacing: 6) {
                                                         Text(cand.term.displayPrimary(language: appState.language))
@@ -192,14 +194,14 @@ struct RecodeSheet: View {
                                                         if let sec = cand.term.displaySecondary(language: appState.language) {
                                                             Text(sec)
                                                                 .font(.system(size: 10.5))
-                                                                .foregroundStyle(palette.inkMuted)
+                                                                .foregroundStyle(isSelected ? palette.inkBody : palette.inkMuted)
                                                                 .lineLimit(1)
                                                         } else if !cand.term.en.isEmpty && appState.language == .zh {
                                                             let dupCount = candidates.filter { $0.term.zh == cand.term.zh }.count
                                                             if dupCount > 1 {
                                                                 Text(cand.term.en)
                                                                     .font(.system(size: 10.5))
-                                                                    .foregroundStyle(palette.inkMuted)
+                                                                    .foregroundStyle(isSelected ? palette.inkBody : palette.inkMuted)
                                                                     .lineLimit(1)
                                                             }
                                                         }
@@ -207,7 +209,7 @@ struct RecodeSheet: View {
                                                     if let pt = appState.activeReader?.term(code: cand.term.parentPT, level: .pt) {
                                                         Text("父 PT：\(pt.codeText) \(pt.displayPrimary(language: appState.language))")
                                                             .font(.system(size: 10.5))
-                                                            .foregroundStyle(palette.inkMuted)
+                                                            .foregroundStyle(isSelected ? palette.inkBody : palette.inkMuted)
                                                             .lineLimit(1)
                                                     }
                                                 }
@@ -289,10 +291,9 @@ struct RecodeSheet: View {
             HStack {
                 Spacer()
                 SecondaryActionButton(title: "取消", form: true) { dismiss() }
-                PrimaryActionButton(title: isSaving ? "保存中…" : "确认修改", icon: "checkmark", form: true) {
+                PrimaryActionButton(title: isSaving ? "保存中…" : "确认修改", icon: "checkmark", form: true, isEnabled: canSave && !isSaving) {
                     saveRecode()
                 }
-                .disabled(!canSave || isSaving)
                 .keyboardShortcut(.return, modifiers: .command)
             }
             .padding(14)
@@ -344,7 +345,8 @@ struct RecodeSheet: View {
     }
 
     private func saveRecode() {
-        guard let cand = selectedCandidate else { return }
+        let canSave = selectedCandidate != nil && (!isCompound || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        guard canSave, !isSaving, let cand = selectedCandidate else { return }
         isSaving = true
         let finalNote = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isCompound ? "修改编码" : note
         Task {

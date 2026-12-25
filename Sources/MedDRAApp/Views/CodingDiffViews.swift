@@ -116,22 +116,22 @@ struct CodingBaselineSummaryBar: View {
                     : "沿用上轮签核 (\(diffSummary.eligible))",
                 icon: "checkmark.shield",
                 compact: true,
-                tint: diffSummary.eligible > 0 && !isLocked ? palette.semantic(.ok).fg : nil
+                tint: diffSummary.eligible > 0 && !isLocked ? palette.semantic(.ok).fg : nil,
+                isEnabled: !isLocked && diffSummary.eligible > 0 && !appState.coding.isBaselineBusy
             ) {
                 appState.presentInheritConfirmation(scope: .allEligible)
             }
-            .disabled(isLocked || diffSummary.eligible == 0 || appState.coding.isBaselineBusy)
             .accessibilityIdentifier("coding.diff.applyInherited")
 
             GhostActionButton(
                 "清除基线",
                 icon: "xmark",
                 tint: palette.inkMuted,
-                help: "退出基线比对视图，恢复常规审阅"
+                help: "退出基线比对视图，恢复常规审阅",
+                isEnabled: !appState.coding.isBaselineBusy
             ) {
                 appState.clearBaselineComparison()
             }
-            .disabled(appState.coding.isBaselineBusy)
             .accessibilityIdentifier("coding.diff.clearBaseline")
         }
     }
@@ -576,7 +576,11 @@ struct BaselineInheritConfirmSheet: View {
                 Spacer()
                 SecondaryActionButton(title: "取消") { dismiss() }
                     .accessibilityIdentifier("coding.inheritConfirm.cancel")
-                PrimaryActionButton(title: confirmTitle, icon: "checkmark.shield") {
+                PrimaryActionButton(
+                    title: confirmTitle,
+                    icon: "checkmark.shield",
+                    isEnabled: canConfirm && !appState.isCodingLocked && !appState.coding.isBaselineBusy
+                ) {
                     dismiss()
                     if isSelectedScope {
                         appState.runApplySelectedInheritedDecisions(termIDs: selectedIDs)
@@ -584,7 +588,6 @@ struct BaselineInheritConfirmSheet: View {
                         appState.runApplyAllInheritedDecisions()
                     }
                 }
-                .disabled(!canConfirm || appState.isCodingLocked || appState.coding.isBaselineBusy)
                 .accessibilityIdentifier("coding.inheritConfirm.confirm")
             }
         }

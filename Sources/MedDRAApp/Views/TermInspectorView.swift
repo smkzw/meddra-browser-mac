@@ -465,10 +465,11 @@ struct TermInspectorView: View {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 10.5))
                             .foregroundStyle(palette.inkMuted)
-                        TextField("在路径中筛选中英文或 8 位码…", text: $pathFilter)
+                        TextField("", text: $pathFilter, prompt: Text(""))
                             .textFieldStyle(.plain)
                             .font(AppPalette.microFont())
                             .foregroundStyle(palette.inkPrimary)
+                            .highContrastPlaceholder("在路径中筛选中英文或 8 位码…", isEmpty: pathFilter.isEmpty, font: AppPalette.microFont())
                             .accessibilityIdentifier("inspector.pathFilter")
                             .onChange(of: pathFilter) { _, newValue in
                                 pathFilterTask?.cancel()
@@ -781,10 +782,8 @@ struct TermInspectorView: View {
                 .font(AppPalette.codeFont(size: 10.5))
                 .foregroundStyle(palette.inkMuted)
                 .fixedSize(horizontal: true, vertical: false)
-            GhostActionButton(icon: "chevron.left", help: "上一页", action: onPrev)
-                .disabled(offset <= 0)
-            GhostActionButton(icon: "chevron.right", help: "下一页", action: onNext)
-                .disabled(offset + pageSize >= total)
+            GhostActionButton(icon: "chevron.left", help: "上一页", isEnabled: offset > 0, action: onPrev)
+            GhostActionButton(icon: "chevron.right", help: "下一页", isEnabled: offset + pageSize < total, action: onNext)
         }
     }
 
@@ -1298,19 +1297,17 @@ struct SMQDetailView: View {
                     .foregroundStyle(palette.inkMuted)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                GhostActionButton(icon: "chevron.left", help: "上一页") {
+                GhostActionButton(icon: "chevron.left", help: "上一页", isEnabled: activeOffset > 0) {
                     loadPage(offset: max(0, activeOffset - pageSize))
                 }
-                .disabled(activeOffset <= 0)
                 Text("\(page.total == 0 ? 0 : activeOffset + 1)–\(min(page.total, activeOffset + pageSize))")
                     .font(AppPalette.codeFont(size: 10.5))
                     .foregroundStyle(palette.inkMuted)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                GhostActionButton(icon: "chevron.right", help: "下一页") {
+                GhostActionButton(icon: "chevron.right", help: "下一页", isEnabled: activeOffset + pageSize < page.total) {
                     loadPage(offset: activeOffset + pageSize)
                 }
-                .disabled(activeOffset + pageSize >= page.total)
             }
             .fixedSize(horizontal: true, vertical: false)
         }

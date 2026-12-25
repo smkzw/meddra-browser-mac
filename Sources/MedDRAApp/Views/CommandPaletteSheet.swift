@@ -18,10 +18,11 @@ struct CommandPaletteSheet: View {
                 Image(systemName: "command")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.textAccent)
-                TextField("输入 8 位 MedDRA 代码直达、检索术语（↑/↓ 选择，↵ 打开，⌘↵ 在树中定位）…", text: $query)
+                TextField("", text: $query, prompt: Text(""))
                     .textFieldStyle(.plain)
                     .font(AppPalette.bodyFont())
                     .foregroundStyle(palette.inkPrimary)
+                    .highContrastPlaceholder("输入 8 位 MedDRA 代码直达、检索术语（↑/↓ 选择，↵ 打开，⌘↵ 在树中定位）…", isEmpty: query.isEmpty, font: AppPalette.bodyFont())
                     .focused($focused)
                     .onChange(of: query) { _, _ in scheduleLookup() }
                     .onSubmit { handleSubmit(locateInTree: false) }

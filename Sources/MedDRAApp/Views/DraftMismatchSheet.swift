@@ -115,7 +115,8 @@ struct DraftMismatchSheet: View {
                     PrimaryActionButton(
                         title: isSwitching ? "切换中…" : "切回 MedDRA \(mismatch.pack.dictionaryVersion)",
                         icon: "arrow.uturn.backward",
-                        form: true
+                        form: true,
+                        isEnabled: !isSwitching
                     ) {
                         isSwitching = true
                         Task {
@@ -126,7 +127,6 @@ struct DraftMismatchSheet: View {
                             }
                         }
                     }
-                    .disabled(isSwitching)
                 } else {
                     PrimaryActionButton(
                         title: "保留原话重新编码",

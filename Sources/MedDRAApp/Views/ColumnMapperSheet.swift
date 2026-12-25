@@ -110,9 +110,11 @@ struct ColumnMapperSheet: View {
                                             Image(systemName: "magnifyingglass")
                                                 .font(.system(size: 11))
                                                 .foregroundStyle(palette.inkMuted)
-                                            TextField("筛选工作表名…", text: $collapsedSearch)
+                                            TextField("", text: $collapsedSearch, prompt: Text(""))
                                                 .textFieldStyle(.plain)
                                                 .font(AppPalette.compactFont())
+                                                .foregroundStyle(palette.inkPrimary)
+                                                .highContrastPlaceholder("筛选工作表名…", isEmpty: collapsedSearch.isEmpty, font: AppPalette.compactFont())
                                         }
                                         .padding(.horizontal, 9)
                                         .frame(height: AppPalette.toolbarControlHeight)
@@ -181,13 +183,13 @@ struct ColumnMapperSheet: View {
                 PrimaryActionButton(
                     title: primaryCTATitle(activeSheetCount: activeSheetCount, columnCount: overrides.count),
                     icon: isAuditMode ? "checkmark.shield" : "bolt.fill",
-                    form: true
+                    form: true,
+                    isEnabled: !(isAuditMode
+                                 ? (enabledSheets.isEmpty || appState.isStartingAudit)
+                                 : (overrides.isEmpty || appState.coding.isImporting))
                 ) {
                     submitMapping()
                 }
-                .disabled(isAuditMode
-                          ? (enabledSheets.isEmpty || appState.isStartingAudit)
-                          : (overrides.isEmpty || appState.coding.isImporting))
                 .accessibilityIdentifier("mapper.startButton")
             }
             .padding(14)

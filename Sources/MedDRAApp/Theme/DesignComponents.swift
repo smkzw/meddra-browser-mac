@@ -579,23 +579,68 @@ struct SeverityBadge: View {
     }
 }
 
+/// Renders an AppKit-immune WCAG >= 5.3:1 placeholder overlay for TextField / SecureField
+/// so macOS cannot override placeholder foreground color back to system placeholderTextColor.
+struct HighContrastPlaceholderModifier: ViewModifier {
+    @Environment(\.palette) private var palette
+    let placeholder: String
+    let isEmpty: Bool
+    let font: Font
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .leading) {
+                if isEmpty {
+                    Text(placeholder)
+                        .font(font)
+                        .foregroundStyle(palette.inkMuted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityLabel(placeholder)
+    }
+}
+
+extension View {
+    func highContrastPlaceholder(_ placeholder: String, isEmpty: Bool, font: Font) -> some View {
+        modifier(HighContrastPlaceholderModifier(placeholder: placeholder, isEmpty: isEmpty, font: font))
+    }
+}
+
+/// Plain button style immune to macOS SwiftUI `.plain` disabled alpha dimming,
+/// preserving exact WCAG >= 4.5:1 disabled foreground/background tokens and native AXEnabled semantics.
+struct NonDimmingPlainButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+    }
+}
+
 // MARK: - Single-CTA Button Hierarchy (Primary / Secondary / Ghost — KV v1.1 + GEOM-01/02)
 struct PrimaryActionButton: View {
     @Environment(\.palette) private var palette
-    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isEnabled) private var envIsEnabled
     @State private var hovering = false
 
     let title: String
     var icon: String? = nil
     var compact: Bool = false
     var form: Bool = false
+    var isEnabled: Bool = true
     let action: () -> Void
 
     var body: some View {
+        let effectiveEnabled = isEnabled && envIsEnabled
         let height = form ? AppPalette.formControlHeight : AppPalette.toolbarControlHeight
         let radius = form ? AppPalette.formControlRadius : AppPalette.toolbarControlRadius
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        Button(action: action) {
+        Button {
+            guard effectiveEnabled else { return }
+            action()
+        } label: {
             HStack(spacing: 5) {
                 if let icon {
                     Image(systemName: icon)
@@ -605,11 +650,11 @@ struct PrimaryActionButton: View {
                     .font(compact ? AppPalette.compactFont(weight: .semibold) : AppPalette.bodyFont(weight: .semibold))
                     .lineLimit(1)
             }
-            .foregroundStyle(isEnabled ? palette.onPrimary : palette.primaryDisabledFg)
+            .foregroundStyle(effectiveEnabled ? palette.onPrimary : palette.primaryDisabledFg)
             .padding(.horizontal, compact ? 10 : 13)
             .frame(height: height)
             .background {
-                if isEnabled {
+                if effectiveEnabled {
                     if hovering {
                         shape.fill(palette.primaryHover)
                     } else {
@@ -627,26 +672,27 @@ struct PrimaryActionButton: View {
             }
             .overlay(
                 shape.strokeBorder(
-                    isEnabled ? Color.white.opacity(palette.isDark ? 0.20 : 0.24) : palette.primaryDisabledBorder,
+                    effectiveEnabled ? Color.white.opacity(palette.isDark ? 0.20 : 0.24) : palette.primaryDisabledBorder,
                     lineWidth: 0.75
                 )
             )
             .shadow(
-                color: isEnabled ? palette.primary.opacity(hovering ? 0.28 : 0.16) : .clear,
+                color: effectiveEnabled ? palette.primary.opacity(hovering ? 0.28 : 0.16) : .clear,
                 radius: hovering ? 6 : 3,
                 x: 0,
                 y: 1.5
             )
             .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NonDimmingPlainButtonStyle())
+        .disabled(!effectiveEnabled)
         .onHover { hovering = $0 }
     }
 }
 
 struct SecondaryActionButton: View {
     @Environment(\.palette) private var palette
-    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isEnabled) private var envIsEnabled
     @State private var hovering = false
 
     let title: String
@@ -654,14 +700,19 @@ struct SecondaryActionButton: View {
     var compact: Bool = false
     var form: Bool = false
     var tint: Color? = nil
+    var isEnabled: Bool = true
     let action: () -> Void
 
     var body: some View {
+        let effectiveEnabled = isEnabled && envIsEnabled
         let height = form ? AppPalette.formControlHeight : AppPalette.toolbarControlHeight
         let radius = form ? AppPalette.formControlRadius : AppPalette.toolbarControlRadius
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let fg = tint ?? palette.inkPrimary
-        Button(action: action) {
+        Button {
+            guard effectiveEnabled else { return }
+            action()
+        } label: {
             HStack(spacing: 4.5) {
                 if let icon {
                     Image(systemName: icon)
@@ -671,21 +722,22 @@ struct SecondaryActionButton: View {
                     .font(compact ? AppPalette.compactFont(weight: .medium) : AppPalette.bodyFont(weight: .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(isEnabled ? fg : palette.secondaryDisabledFg)
+            .foregroundStyle(effectiveEnabled ? fg : palette.secondaryDisabledFg)
             .padding(.horizontal, compact ? 9 : 11)
             .frame(height: height)
-            .background(isEnabled ? (hovering ? palette.rowHover : palette.dataSurface) : palette.secondaryDisabledBg, in: shape)
-            .overlay(shape.strokeBorder(isEnabled ? palette.borderStrong : palette.secondaryDisabledBorder, lineWidth: 0.85))
+            .background(effectiveEnabled ? (hovering ? palette.rowHover : palette.dataSurface) : palette.secondaryDisabledBg, in: shape)
+            .overlay(shape.strokeBorder(effectiveEnabled ? palette.borderStrong : palette.secondaryDisabledBorder, lineWidth: 0.85))
             .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NonDimmingPlainButtonStyle())
+        .disabled(!effectiveEnabled)
         .onHover { hovering = $0 }
     }
 }
 
 struct GhostActionButton: View {
     @Environment(\.palette) private var palette
-    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.isEnabled) private var envIsEnabled
     @State private var hovering = false
 
     let title: String?
@@ -693,6 +745,7 @@ struct GhostActionButton: View {
     var tint: Color? = nil
     var compact: Bool = true
     var helpText: String? = nil
+    var isEnabled: Bool = true
     let action: () -> Void
 
     init(
@@ -701,6 +754,7 @@ struct GhostActionButton: View {
         tint: Color? = nil,
         compact: Bool = true,
         help: String? = nil,
+        isEnabled: Bool = true,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -708,13 +762,18 @@ struct GhostActionButton: View {
         self.tint = tint
         self.compact = compact
         self.helpText = help
+        self.isEnabled = isEnabled
         self.action = action
     }
 
     var body: some View {
+        let effectiveEnabled = isEnabled && envIsEnabled
         let shape = RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
         let baseColor = tint ?? palette.inkBody
-        Button(action: action) {
+        Button {
+            guard effectiveEnabled else { return }
+            action()
+        } label: {
             HStack(spacing: 3.5) {
                 if let icon {
                     Image(systemName: icon)
@@ -726,13 +785,14 @@ struct GhostActionButton: View {
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(isEnabled ? baseColor : palette.ghostDisabledFg)
+            .foregroundStyle(effectiveEnabled ? baseColor : palette.ghostDisabledFg)
             .padding(.horizontal, title == nil ? (compact ? 6 : 8) : (compact ? 7 : 10))
             .frame(height: compact ? 24 : AppPalette.toolbarControlHeight)
-            .background(hovering && isEnabled ? palette.rowHover : Color.clear, in: shape)
+            .background(hovering && effectiveEnabled ? palette.rowHover : Color.clear, in: shape)
             .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(NonDimmingPlainButtonStyle())
+        .disabled(!effectiveEnabled)
         .help(helpText ?? title ?? "")
         .onHover { hovering = $0 }
     }
