@@ -78,10 +78,10 @@ struct MergedToolbarView: View {
                                     compact: false,
                                     help: isInspectorShown ? "折叠右侧检查器 (⌥⌘I)" : "展开右侧检查器 (⌥⌘I)"
                                 ) {
-                                    withAnimation(.easeOut(duration: 0.16)) {
-                                        if appState.activeTab == .coding {
-                                            appState.coding.showEmbeddedInspector.toggle()
-                                        } else {
+                                    if appState.activeTab == .coding {
+                                        appState.toggleCodingEmbeddedInspector()
+                                    } else {
+                                        withAnimation(.easeOut(duration: 0.16)) {
                                             appState.showInspector.toggle()
                                             appState.savePreferences()
                                         }

@@ -89,7 +89,15 @@ struct TermInspectorView: View {
                             emptyPlaceholder("未找到该 SMQ 元数据")
                         }
                     case nil:
-                        if appState.activeTab == .browse &&
+                        if appState.activeTab == .coding {
+                            if let model = appState.coding.selectedModel, model.isCompound, model.displayLLT == nil {
+                                emptyPlaceholder("复合事件无默认单码\n请单击下方拆分子项查看详情")
+                            } else if appState.coding.selectedModel == nil {
+                                emptyPlaceholder("当前筛选无匹配待编码记录\n请调整筛选条件或清空搜索")
+                            } else {
+                                emptyPlaceholder("当前行暂无可检视的 LLT 术语\n请先生成建议或人工改码")
+                            }
+                        } else if appState.activeTab == .browse &&
                             appState.browse.subMode == .smq &&
                             appState.browse.smqHits.isEmpty &&
                             !appState.browse.smqQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -759,6 +767,12 @@ struct TermInspectorView: View {
     // MARK: - Async Loaders (generation + DictionaryIdentity guarded)
     private func loadSelectedTermDetails() async {
         guard case .term(let term) = appState.inspectorSelection, let reader = appState.activeReader else {
+            loadGeneration &+= 1
+            isLoadingStats = false
+            pathPage = nil
+            childrenPage = nil
+            smqMemberships = []
+            primarySOC = nil
             return
         }
         loadGeneration &+= 1

@@ -864,6 +864,8 @@ final class CodingState {
 
     // Embedded inspector & sheets
     var showEmbeddedInspector: Bool = false
+    var inspectorOwnerTermID: String? = nil
+    var inspectorIsExplicitCandidate: Bool = false
     var showColumnMapper: Bool = false
     var recodeTarget: RecodeTarget?
     var showBatchAcceptSheet: Bool = false
@@ -874,6 +876,7 @@ final class CodingState {
     var diagnosticBanner: (title: String, detail: String, severity: SeverityLevel)?
     var columnWidths: CodingColumnWidths = CodingColumnWidths()
 
+    @ObservationIgnored var onContextChanged: (@MainActor () -> Void)?
     @ObservationIgnored var suggestTask: Task<Void, Never>?
     @ObservationIgnored var pageTask: Task<Void, Never>?
     @ObservationIgnored var activeImportTask: Task<Void, Never>?
@@ -979,6 +982,9 @@ final class CodingState {
         loadingOccurrenceIDs.removeAll()
         hasUnsavedHumanEdits = false
         lastBatchResult = nil
+        inspectorOwnerTermID = nil
+        inspectorIsExplicitCandidate = false
+        onContextChanged?()
     }
 
     /// Synchronizes summary, metadata, and precomputed display models from the session actor.
@@ -1162,6 +1168,9 @@ final class CodingState {
             totalFilteredRows = 0
             selectedTermID = nil
             selectedRowIDs.removeAll()
+            inspectorOwnerTermID = nil
+            inspectorIsExplicitCandidate = false
+            onContextChanged?()
             return
         }
         pruneSelectionToFilteredRows()
@@ -1269,6 +1278,7 @@ final class CodingState {
         if selectedTermID == nil || !pagedRows.contains(where: { $0.id == selectedTermID }) {
             selectedTermID = pagedRows.first?.id
         }
+        onContextChanged?()
     }
 
     func toggleOccurrenceExpansion(termID: String) {
@@ -1311,6 +1321,7 @@ final class CodingState {
         }
         lastClickedRowID = rowID
         selectedTermID = rowID
+        onContextChanged?()
     }
 
     func pruneSelectionToFilteredRows() {
@@ -1327,6 +1338,7 @@ final class CodingState {
         }
         lastClickedRowID = rowID
         selectedTermID = rowID
+        onContextChanged?()
     }
 
     func toggleSelectAllOnPage() {
@@ -1405,7 +1417,8 @@ final class AppState {
     @ObservationIgnored private var buildGeneration: UInt64 = 0
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var rootSheetTransitionTask: Task<Void, Never>?
-    @ObservationIgnored private var recentExternalOpen: (url: URL, at: Date)?
+    @ObservationIgnored private var recentExternalOpens: [URL: Date] = [:]
+    @ObservationIgnored private var pendingMultiFileNotice: (loadedFilename: String, skippedCount: Int)?
     @ObservationIgnored private var didBootstrap = false
 
     var activeIdentity: DictionaryIdentity? { activeReader.map(DictionaryIdentity.init(reader:)) }
@@ -1452,6 +1465,9 @@ final class AppState {
         }
         cleanupOwnTempDirectory()
         refreshCacheMetrics()
+        self.coding.onContextChanged = { [weak self] in
+            self?.syncCodingInspector()
+        }
     }
 
     private func cleanupOwnTempDirectory() {
@@ -1547,11 +1563,58 @@ final class AppState {
                 inspectorSelection = nil
             }
         case .coding:
-            if let llt = coding.selectedModel?.displayLLT {
+            syncCodingInspector()
+        }
+    }
+
+    func syncCodingInspector() {
+        guard activeTab == .coding else {
+            coding.inspectorOwnerTermID = nil
+            coding.inspectorIsExplicitCandidate = false
+            return
+        }
+        if let model = coding.selectedModel, let llt = model.displayLLT {
+            coding.inspectorOwnerTermID = model.id
+            coding.inspectorIsExplicitCandidate = false
+            if inspectorSelection != .term(llt) {
                 inspect(term: llt, recordHistoryEntry: false)
-            } else {
-                inspectorSelection = nil
             }
+        } else {
+            inspectorSelection = nil
+            coding.inspectorOwnerTermID = nil
+            coding.inspectorIsExplicitCandidate = false
+        }
+    }
+
+    func openCodingRowInspector(_ model: CodingRowDisplayModel) {
+        coding.selectedTermID = model.id
+        if let llt = model.displayLLT {
+            coding.inspectorOwnerTermID = model.id
+            coding.inspectorIsExplicitCandidate = false
+            inspect(term: llt)
+            withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = true }
+        } else {
+            syncCodingInspector()
+        }
+    }
+
+    func inspectCodingCompoundCandidate(_ term: MedDRATerm, forRowID rowID: String) {
+        coding.selectedTermID = rowID
+        coding.inspectorOwnerTermID = rowID
+        coding.inspectorIsExplicitCandidate = true
+        inspect(term: term)
+        withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = true }
+    }
+
+    func toggleCodingEmbeddedInspector() {
+        withAnimation(.easeOut(duration: 0.16)) {
+            coding.showEmbeddedInspector.toggle()
+        }
+        if coding.showEmbeddedInspector {
+            syncCodingInspector()
+        } else if coding.inspectorIsExplicitCandidate {
+            coding.inspectorIsExplicitCandidate = false
+            coding.inspectorOwnerTermID = nil
         }
     }
 
@@ -1594,6 +1657,10 @@ final class AppState {
 
     func inspectTermSMQs(_ term: MedDRATerm) {
         guard term.level == .pt || term.level == .llt else { return }
+        if activeTab == .coding {
+            coding.inspectorOwnerTermID = (coding.selectedModel?.displayLLT?.id == term.id) ? coding.selectedModel?.id : nil
+            coding.inspectorIsExplicitCandidate = false
+        }
         inspect(term: term)
         if activeTab == .coding {
             withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = true }
@@ -1656,13 +1723,13 @@ final class AppState {
     }
 
     // MARK: Toast Feedback
-    func showToast(_ message: String, severity: SeverityLevel = .ok) {
+    func showToast(_ message: String, severity: SeverityLevel = .ok, duration: Double = 2.4) {
         toastTask?.cancel()
         withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
             toast = ToastMessage(message: message, severity: severity)
         }
         toastTask = Task {
-            try? await Task.sleep(for: .seconds(2.4))
+            try? await Task.sleep(for: .seconds(duration))
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 withAnimation(.easeOut(duration: 0.22)) {
@@ -1679,13 +1746,29 @@ final class AppState {
     }
 
     func copyActiveCode() {
-        if activeTab == .coding, let model = coding.selectedModel {
+        if activeTab == .coding {
+            guard let model = coding.selectedModel else { return }
             let suppressDefaultCode = model.isCompound && model.decision.state != .modified
             if !suppressDefaultCode, let code = model.decision.lltCode ?? model.displayLLT?.code {
                 copyToPasteboard(String(code), toastMessage: "已复制 LLT 代码 \(String(code))")
                 return
             }
-            guard coding.showEmbeddedInspector else { return }
+            if coding.showEmbeddedInspector,
+               coding.inspectorIsExplicitCandidate,
+               coding.inspectorOwnerTermID == model.id,
+               let selection = inspectorSelection {
+                switch selection {
+                case .term(let term):
+                    copyToPasteboard(term.codeText, toastMessage: "已复制代码 \(term.codeText)")
+                case .smq(let code):
+                    copyToPasteboard(String(code), toastMessage: "已复制 SMQ 代码 \(String(code))")
+                }
+                return
+            }
+            if model.isCompound {
+                showToast("当前复合行无默认单码，请先点选拆分子项或人工改码", severity: .p2)
+            }
+            return
         }
         if let selection = inspectorSelection {
             switch selection {
@@ -1912,10 +1995,7 @@ final class AppState {
                 coding.selectedTermID = id
                 coding.scrollRequest = ScrollRequest(targetID: "coding:\(id)")
             }
-            if let sel = ctx.inspectorSelection {
-                inspectorSelection = sel
-                inspectorReloadToken += 1
-            }
+            syncCodingInspector()
         case .browse:
             browse.subMode = ctx.browseSubMode
             if ctx.browseSubMode == .smq, let code = ctx.smqCode {
@@ -2283,9 +2363,7 @@ final class AppState {
         if !pendingOpenURLs.isEmpty {
             let queued = pendingOpenURLs
             pendingOpenURLs.removeAll()
-            for url in queued {
-                handleDroppedFile(url: url)
-            }
+            openExternalURLBatch(queued)
         }
     }
 
@@ -2552,13 +2630,7 @@ final class AppState {
             let model = list[nextIdx]
             coding.selectedTermID = model.id
             coding.scrollRequest = ScrollRequest(targetID: "coding:\(model.id)")
-            if coding.showEmbeddedInspector {
-                if let llt = model.displayLLT {
-                    inspect(term: llt, recordHistoryEntry: false)
-                } else {
-                    inspectorSelection = nil
-                }
-            }
+            syncCodingInspector()
         }
     }
 
@@ -2628,46 +2700,130 @@ final class AppState {
         }
     }
 
-    func enqueueOrOpenExternalURLs(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
+    private func multiFileLimitMessage(loadedFilename: String, skippedCount: Int) -> String {
+        "批量编码每次仅载入 1 份文件，已载入首份《\(loadedFilename)》，其余 \(skippedCount) 份未自动覆盖，请完成当前审阅后再分别导入。"
+    }
+
+    private func deduplicateExternalURLs(_ urls: [URL], checkRecentWindow: Bool) -> [URL] {
         let now = Date()
+        if checkRecentWindow {
+            recentExternalOpens = recentExternalOpens.filter { now.timeIntervalSince($0.value) < 2.0 }
+        }
         var unique: [URL] = []
+        var seenInBatch = Set<URL>()
         for url in urls {
             let std = url.standardizedFileURL
-            if let recent = recentExternalOpen,
-               recent.url.standardizedFileURL == std,
-               now.timeIntervalSince(recent.at) < 0.8 {
-                continue
+            if seenInBatch.contains(std) { continue }
+            seenInBatch.insert(std)
+            if checkRecentWindow {
+                if let prev = recentExternalOpens[std], now.timeIntervalSince(prev) < 0.8 {
+                    continue
+                }
+                recentExternalOpens[std] = now
             }
-            recentExternalOpen = (std, now)
             unique.append(std)
         }
+        return unique
+    }
+
+    func enqueueOrOpenExternalURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let unique = deduplicateExternalURLs(urls, checkRecentWindow: true)
         guard !unique.isEmpty else { return }
         if activeReader == nil || isBuildingIndex {
-            for url in unique where !pendingOpenURLs.contains(url) {
+            for url in unique where !pendingOpenURLs.contains(where: { $0.standardizedFileURL == url }) {
                 pendingOpenURLs.append(url)
             }
-            showToast("已接收文件，待词典载入完成后自动打开", severity: .p3)
+            if pendingOpenURLs.count > 1 {
+                showToast(
+                    "批量编码每次仅载入 1 份文件，待词典载入完成后将载入首份《\(pendingOpenURLs[0].lastPathComponent)》，其余 \(pendingOpenURLs.count - 1) 份未自动覆盖。",
+                    severity: .p2,
+                    duration: 4.5
+                )
+            } else {
+                showToast("已接收文件，待词典载入完成后自动打开", severity: .p3)
+            }
             return
         }
-        for url in unique {
-            handleDroppedFile(url: url)
-        }
+        openExternalURLBatch(unique)
     }
 
     func handleDroppedFile(url: URL) {
-        if activeReader == nil || isBuildingIndex {
-            enqueueOrOpenExternalURLs([url])
+        enqueueOrOpenExternalURLs([url])
+    }
+
+    private func openExternalURLBatch(_ urls: [URL]) {
+        let unique = deduplicateExternalURLs(urls, checkRecentWindow: false)
+        guard let first = unique.first else { return }
+        if coding.isImporting || coding.isPreparingSelection || coding.showColumnMapper {
+            let activeURL = coding.pendingDocumentURL?.standardizedFileURL
+            let extras = unique.filter { $0 != activeURL }
+            guard !extras.isEmpty else { return }
+            let activeName = coding.pendingDocumentURL?.lastPathComponent
+                ?? coding.document?.sourceFilename
+                ?? coding.lastListingURL?.lastPathComponent
+                ?? "当前文件"
+            if coding.isImporting || coding.isPreparingSelection {
+                if let existing = pendingMultiFileNotice {
+                    pendingMultiFileNotice = (loadedFilename: existing.loadedFilename, skippedCount: existing.skippedCount + extras.count)
+                } else {
+                    pendingMultiFileNotice = (loadedFilename: activeName, skippedCount: extras.count)
+                }
+            }
+            showToast(
+                multiFileLimitMessage(
+                    loadedFilename: pendingMultiFileNotice?.loadedFilename ?? activeName,
+                    skippedCount: pendingMultiFileNotice?.skippedCount ?? extras.count
+                ),
+                severity: .p2,
+                duration: 5.0
+            )
             return
         }
+        let skippedCount = unique.count - 1
+        pendingMultiFileNotice = skippedCount > 0 ? (loadedFilename: first.lastPathComponent, skippedCount: skippedCount) : nil
+        openSingleExternalFile(url: first)
+    }
+
+    private func openSingleExternalFile(url: URL) {
         let lower = url.lastPathComponent.lowercased()
         if lower.hasSuffix(".meddra-draft.json") || lower.hasSuffix(".json") {
-            guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "载入审阅草稿包") else { return }
-            Task { await loadDraftPack(url: url) }
+            guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "载入审阅草稿包") else {
+                pendingMultiFileNotice = nil
+                return
+            }
+            coding.isImporting = true
+            coding.pendingDocumentURL = url
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.loadDraftPack(url: url)
+                self.flushPendingMultiFileNotice()
+            }
         } else {
-            guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "导入新 Data Listing") else { return }
+            guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "导入新 Data Listing") else {
+                pendingMultiFileNotice = nil
+                return
+            }
             activeTab = .coding
-            Task { await importListing(url: url, openMapperIfNeeded: false) }
+            coding.isImporting = true
+            coding.pendingDocumentURL = url
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.importListing(url: url, openMapperIfNeeded: false)
+                self.flushPendingMultiFileNotice()
+            }
+        }
+    }
+
+    private func flushPendingMultiFileNotice() {
+        guard let notice = pendingMultiFileNotice else { return }
+        pendingMultiFileNotice = nil
+        if coding.diagnosticBanner == nil && (coding.session != nil || coding.showColumnMapper || coding.draftMismatch != nil) {
+            showToast(
+                multiFileLimitMessage(loadedFilename: notice.loadedFilename, skippedCount: notice.skippedCount),
+                severity: .p2,
+                duration: 5.0
+            )
         }
     }
 
@@ -2728,6 +2884,7 @@ final class AppState {
                 self.coding.isImporting = false
                 await self.coding.refreshFromSession(reader: reader, currentIdentity: { [weak self] in self?.activeIdentity })
                 self.coding.selectedTermID = self.coding.pagedRows.first?.id
+                self.syncCodingInspector()
                 self.showToast("已导入 \(extraction.terms.count) 条唯一术语（共 \(extraction.occurrenceCount) 处出现）", severity: .ok)
             } catch is CancellationError {
                 guard self.coding.importGeneration == gen else { return }
@@ -2852,6 +3009,7 @@ final class AppState {
                 self.coding.diagnosticBanner = nil
                 await self.coding.refreshFromSession(reader: reader, currentIdentity: { [weak self] in self?.activeIdentity })
                 self.coding.selectedTermID = self.coding.pagedRows.first?.id
+                self.syncCodingInspector()
                 self.showToast("列映射已应用：共提取 \(extraction.terms.count) 条唯一术语", severity: .ok)
             } catch is CancellationError {
                 guard self.coding.importGeneration == gen else { return }
@@ -3019,8 +3177,17 @@ final class AppState {
         coding.cancelActiveImportOperation()
         let gen = coding.importGeneration
         let expectedIdentity = DictionaryIdentity(reader: reader)
+        coding.isImporting = true
         let didAccess = url.startAccessingSecurityScopedResource()
-        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        defer {
+            if didAccess { url.stopAccessingSecurityScopedResource() }
+            if coding.importGeneration == gen {
+                coding.isImporting = false
+                if coding.document == nil {
+                    coding.pendingDocumentURL = nil
+                }
+            }
+        }
         do {
             let result = try await DraftPack.decodeDraftPack(
                 url: url,
@@ -3041,6 +3208,7 @@ final class AppState {
                 await coding.refreshFromSession(reader: reader, currentIdentity: { [weak self] in self?.activeIdentity })
                 coding.selectedTermID = coding.pagedRows.first?.id
                 activeTab = .coding
+                syncCodingInspector()
                 showToast("草稿包已恢复（绑定 MedDRA \(pack.dictionaryVersion)）", severity: .ok)
             case .versionMismatch(let info):
                 coding.draftMismatch = DraftMismatchContext(mismatch: info, isVersionMismatch: true, sourceURL: url)
@@ -3092,6 +3260,7 @@ final class AppState {
             coding.draftMismatch = nil
             await coding.refreshFromSession(reader: reader, currentIdentity: { [weak self] in self?.activeIdentity })
             coding.selectedTermID = coding.pagedRows.first?.id
+            syncCodingInspector()
             showToast("已保留原话并重置为待审，绑定当前 MedDRA \(reader.dictionaryVersion)", severity: .p3)
         } catch {
             coding.diagnosticBanner = (title: "重建会话失败", detail: error.localizedDescription, severity: .p0)
@@ -3300,9 +3469,12 @@ final class AppState {
         case "d":
             if coding.showEmbeddedInspector {
                 withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = false }
-            } else if let llt = model.displayLLT {
-                inspect(term: llt)
-                withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = true }
+                if coding.inspectorIsExplicitCandidate {
+                    coding.inspectorIsExplicitCandidate = false
+                    coding.inspectorOwnerTermID = nil
+                }
+            } else if model.displayLLT != nil {
+                openCodingRowInspector(model)
             } else if model.isCompound {
                 showToast("复合事件无默认单码，请单击下方拆分子项查看详情", severity: .p2)
             } else {

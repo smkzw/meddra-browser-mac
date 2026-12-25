@@ -14,12 +14,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func appendPending(_ urls: [URL]) {
+        for url in urls {
+            let std = url.standardizedFileURL
+            if !pendingURLs.contains(where: { $0.standardizedFileURL == std }) {
+                pendingURLs.append(std)
+            }
+        }
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         guard !urls.isEmpty else { return }
         if let appState {
             appState.enqueueOrOpenExternalURLs(urls)
         } else {
-            pendingURLs += urls
+            appendPending(urls)
         }
     }
 
@@ -28,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let appState {
             appState.enqueueOrOpenExternalURLs(urls)
         } else {
-            pendingURLs += urls
+            appendPending(urls)
         }
         sender.reply(toOpenOrPrint: .success)
     }
@@ -374,7 +383,7 @@ struct WindowConfigurator: NSViewRepresentable {
                     let sibParent = state.browse.showingLLTSiblingsParentPT?.codeText ?? "nil"
                     let topHitCode = state.search.response?.hits.first?.term.codeText ?? "nil"
                     let topHitName = state.search.response?.hits.first?.term.zh ?? "nil"
-                    print("VERIFY_STATE [\(label)] appearance=\(state.appearance.rawValue) tab=\(state.activeTab.rawValue) subMode=\(state.browse.subMode.rawValue) pathKey=\(pathKey) crumb=\(crumb) sibParent=\(sibParent) gridTotal=\(state.browse.gridPage?.total ?? 0) gridOffset=\(state.browse.gridOffset) smq=\(selSMQ) smqQuery='\(state.browse.smqQuery)' insp=\(inspDesc) topHit=\(topHitCode):\(topHitName) backStack=\(state.navigationBackStack.count) embeddedInsp=\(state.coding.showEmbeddedInspector) selRowLLT=\(selRowLLT) checked=\(state.coding.selectedRowIDs.count) hasSheet=\(window.attachedSheet != nil) rows=\(state.coding.pagedRows.count) winW=\(Int(window.frame.width)) winH=\(Int(window.frame.height))")
+                    print("VERIFY_STATE [\(label)] appearance=\(state.appearance.rawValue) tab=\(state.activeTab.rawValue) subMode=\(state.browse.subMode.rawValue) pathKey=\(pathKey) crumb=\(crumb) sibParent=\(sibParent) gridTotal=\(state.browse.gridPage?.total ?? 0) gridOffset=\(state.browse.gridOffset) smq=\(selSMQ) smqQuery='\(state.browse.smqQuery)' insp=\(inspDesc) topHit=\(topHitCode):\(topHitName) backStack=\(state.navigationBackStack.count) embeddedInsp=\(state.coding.showEmbeddedInspector) selRowLLT=\(selRowLLT) checked=\(state.coding.selectedRowIDs.count) hasSheet=\(window.attachedSheet != nil) rows=\(state.coding.pagedRows.count) totalRows=\(state.coding.totalFilteredRows) allFiltered=\(state.coding.allFilteredRowIDs().count) mapper=\(state.coding.showColumnMapper) pendingDoc='\(state.coding.document?.sourceFilename ?? "nil")' toast='\(state.toast?.message ?? "")' winW=\(Int(window.frame.width)) winH=\(Int(window.frame.height))")
                     fflush(stdout)
                 }
 
@@ -480,6 +489,7 @@ struct WindowConfigurator: NSViewRepresentable {
                         let contains = step["contains"] as? String ?? ""
                         if let m = state.coding.pagedRows.first(where: { $0.rawTerm.contains(contains) }) {
                             state.coding.selectedTermID = m.id
+                            state.syncCodingInspector()
                         }
                         try? await Task.sleep(for: .milliseconds(250))
                         logState(label)
@@ -516,7 +526,9 @@ struct WindowConfigurator: NSViewRepresentable {
                         try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 400))
                         logState(label)
                     case "open_external_url":
-                        if let path = step["path"] as? String {
+                        if let paths = step["paths"] as? [String], !paths.isEmpty {
+                            state.enqueueOrOpenExternalURLs(paths.map { URL(fileURLWithPath: $0) })
+                        } else if let path = step["path"] as? String {
                             state.enqueueOrOpenExternalURLs([URL(fileURLWithPath: path)])
                         }
                         try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))

@@ -67,6 +67,10 @@ struct CodingWorkspaceView: View {
                             withAnimation(.easeOut(duration: 0.16)) {
                                 appState.coding.showEmbeddedInspector = false
                             }
+                            if appState.coding.inspectorIsExplicitCandidate {
+                                appState.coding.inspectorIsExplicitCandidate = false
+                                appState.coding.inspectorOwnerTermID = nil
+                            }
                         }
                     )
                     .frame(width: effectiveInspWidth)
@@ -1073,13 +1077,6 @@ private struct CodingRowView: View {
             HStack(alignment: .top, spacing: compact ? 6 : 8) {
                 Button {
                     appState.coding.toggleCheckbox(rowID: model.id)
-                    if appState.coding.showEmbeddedInspector {
-                        if let llt = model.displayLLT {
-                            appState.inspect(term: llt, recordHistoryEntry: false)
-                        } else {
-                            appState.inspectorSelection = nil
-                        }
-                    }
                 } label: {
                     Image(systemName: isChecked ? "checkmark.square.fill" : "square")
                         .font(.system(size: 12.5))
@@ -1337,11 +1334,7 @@ private struct CodingRowView: View {
                     }
 
                     GhostActionButton(icon: "info.circle", tint: appState.coding.showEmbeddedInspector && isSelected ? palette.primary : palette.inkBody, help: "在内嵌右栏查看详情 (D)") {
-                        appState.coding.selectedTermID = model.id
-                        if let term = model.displayLLT {
-                            appState.inspect(term: term)
-                            withAnimation(.easeOut(duration: 0.16)) { appState.coding.showEmbeddedInspector = true }
-                        }
+                        appState.openCodingRowInspector(model)
                     }
                     .disabled(model.displayLLT == nil)
                     .accessibilityIdentifier("coding.detail.\(model.id)")
@@ -1355,13 +1348,6 @@ private struct CodingRowView: View {
             .onTapGesture {
                 let mods = NSApp.currentEvent?.modifierFlags ?? []
                 appState.coding.handleRowMultiSelect(rowID: model.id, modifiers: mods)
-                if appState.coding.showEmbeddedInspector {
-                    if let llt = model.displayLLT {
-                        appState.inspect(term: llt, recordHistoryEntry: false)
-                    } else {
-                        appState.inspectorSelection = nil
-                    }
-                }
             }
             .accessibilityIdentifier("coding.row.\(model.rawTerm)")
             .contextMenu {
@@ -1391,9 +1377,7 @@ private struct CodingRowView: View {
                                 ForEach(seg.candidates, id: \.term.id) { cand in
                                     HStack(spacing: 4) {
                                         Button {
-                                            appState.coding.selectedTermID = model.id
-                                            appState.inspect(term: cand.term)
-                                            withAnimation(.easeOut(duration: 0.16)) { appState.coding.showEmbeddedInspector = true }
+                                            appState.inspectCodingCompoundCandidate(cand.term, forRowID: model.id)
                                         } label: {
                                             VStack(alignment: .leading, spacing: 1) {
                                                 HStack(spacing: 4) {

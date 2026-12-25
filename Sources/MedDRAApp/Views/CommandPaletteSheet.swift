@@ -206,6 +206,8 @@ struct CommandPaletteSheet: View {
         if forceTree || appState.activeTab == .browse {
             appState.navigate(to: .term(term), from: .commandPalette)
         } else if appState.activeTab == .coding {
+            appState.coding.inspectorOwnerTermID = nil
+            appState.coding.inspectorIsExplicitCandidate = false
             appState.inspect(term: term)
             appState.coding.showEmbeddedInspector = true
         } else {

@@ -103,13 +103,25 @@ struct RootWindowView: View {
         .environment(\.palette, palette)
         .preferredColorScheme(appState.preferredColorScheme)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            guard let provider = providers.first else { return false }
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                guard let data = item as? Data,
-                      let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
-                Task { @MainActor in
-                    appState.handleDroppedFile(url: url)
+            guard !providers.isEmpty else { return false }
+            let group = DispatchGroup()
+            let lock = NSLock()
+            var collected = Array<URL?>(repeating: nil, count: providers.count)
+            for (idx, provider) in providers.enumerated() {
+                group.enter()
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    defer { group.leave() }
+                    guard let data = item as? Data,
+                          let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                    lock.lock()
+                    collected[idx] = url
+                    lock.unlock()
                 }
+            }
+            group.notify(queue: .main) {
+                let ordered = collected.compactMap { $0 }
+                guard !ordered.isEmpty else { return }
+                appState.enqueueOrOpenExternalURLs(ordered)
             }
             return true
         }

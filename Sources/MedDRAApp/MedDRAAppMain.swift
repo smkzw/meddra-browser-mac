@@ -56,10 +56,10 @@ struct MedDRAAppMain: App {
                 .disabled(appState.activeReader == nil || appState.activeTab != .browse)
 
                 Button(isInspectorShown ? "折叠右侧检查器" : "展开右侧检查器") {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        if appState.activeTab == .coding {
-                            appState.coding.showEmbeddedInspector.toggle()
-                        } else {
+                    if appState.activeTab == .coding {
+                        appState.toggleCodingEmbeddedInspector()
+                    } else {
+                        withAnimation(.easeOut(duration: 0.16)) {
                             appState.showInspector.toggle()
                             appState.savePreferences()
                         }

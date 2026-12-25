@@ -190,10 +190,7 @@ struct CodingRowContextMenu: View {
         Divider()
 
         Button("在内嵌检查器查看详情   D") {
-            if let llt = model.displayLLT {
-                appState.inspect(term: llt)
-                withAnimation(.easeOut(duration: 0.16)) { appState.coding.showEmbeddedInspector = true }
-            }
+            appState.openCodingRowInspector(model)
         }
         .disabled(model.displayLLT == nil)
 
