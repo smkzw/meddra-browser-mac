@@ -7,75 +7,148 @@ struct MergedToolbarView: View {
 
     var body: some View {
         GlassSurface(.chrome, cornerRadius: 0, shadowEnabled: false) {
-            HStack(spacing: 12) {
-                // Brand micro-mark + version status badge (natural clearance for traffic lights)
-                HStack(spacing: 8) {
-                    BrandIconMark(size: 26)
-                    VStack(alignment: .leading, spacing: 0.5) {
+            ZStack {
+                // Full-width native window drag & double-click zoom layer behind controls
+                WindowDragView()
+
+                HStack(spacing: 10) {
+                    // Left: Sidebar toggle (Browse mode) + crisp brand icon & single-line title
+                    HStack(spacing: 8) {
+                        if appState.activeReader != nil && appState.activeTab == .browse {
+                            GhostActionButton(
+                                icon: "sidebar.left",
+                                tint: appState.showBrowseSidebar ? palette.primary : palette.inkMuted,
+                                compact: false,
+                                help: appState.showBrowseSidebar ? "折叠左侧边栏 (⌥⌘S)" : "展开左侧边栏 (⌥⌘S)"
+                            ) {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    appState.showBrowseSidebar.toggle()
+                                    appState.savePreferences()
+                                }
+                            }
+                            .accessibilityIdentifier("toolbar.sidebarToggle")
+                        }
+
+                        BrandIconMark(size: 24)
                         Text("MedDRA 智能编码")
                             .font(AppPalette.bodyFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
                             .lineLimit(1)
-                        if let rel = appState.selectedRelease, appState.activeReader != nil {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(palette.semantic(.ok).fg)
-                                    .frame(width: 5, height: 5)
-                                Text("v\(rel.version)\(rel.isBilingual ? " 双语" : " 单语") · 离线")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(palette.inkMuted)
-                                    .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    if appState.activeReader != nil {
+                        Divider()
+                            .frame(height: 16)
+                            .overlay(palette.divider)
+
+                        workspaceSwitcher
+                    }
+
+                    Spacer(minLength: 10)
+
+                    if appState.activeReader != nil {
+                        languageSegment
+                        versionPickerMenu
+
+                        Divider()
+                            .frame(height: 16)
+                            .overlay(palette.divider)
+                    }
+
+                    // Prominent one-click Light / Dark appearance toggle (right-click for 3-state menu)
+                    appearanceToggleButton
+
+                    // Quick actions strip
+                    HStack(spacing: 2) {
+                        GhostActionButton(icon: "command", compact: false, help: "快捷跳转 (⌘K)") {
+                            appState.showCommandPalette = true
+                        }
+                        .accessibilityIdentifier("toolbar.commandPalette")
+                        GhostActionButton(icon: "bookmark", compact: false, help: "收藏夹 (⌘4)") {
+                            appState.binHistoryTab = .bin
+                            appState.showBinAndHistory = true
+                        }
+                        .accessibilityIdentifier("toolbar.bookmarks")
+                        GhostActionButton(icon: "clock.arrow.circlepath", compact: false, help: "操作历史 (⌘5)") {
+                            appState.binHistoryTab = .history
+                            appState.showBinAndHistory = true
+                        }
+                        .accessibilityIdentifier("toolbar.history")
+                        GhostActionButton(icon: "gearshape", compact: false, help: "设置 (⌘,)") {
+                            appState.showSettings = true
+                        }
+                        .accessibilityIdentifier("toolbar.settings")
+
+                        if appState.activeReader != nil {
+                            let isInspectorShown = appState.activeTab == .coding ? appState.coding.showEmbeddedInspector : appState.showInspector
+                            GhostActionButton(
+                                icon: "sidebar.right",
+                                tint: isInspectorShown ? palette.primary : palette.inkMuted,
+                                compact: false,
+                                help: isInspectorShown ? "折叠右侧检查器 (⌥⌘I)" : "展开右侧检查器 (⌥⌘I)"
+                            ) {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    if appState.activeTab == .coding {
+                                        appState.coding.showEmbeddedInspector.toggle()
+                                    } else {
+                                        appState.showInspector.toggle()
+                                        appState.savePreferences()
+                                    }
+                                }
                             }
-                        } else {
-                            Text(appState.isBuildingIndex ? "正在建库…" : "未载入词典")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(palette.inkMuted)
-                                .lineLimit(1)
+                            .accessibilityIdentifier("toolbar.inspectorToggle")
                         }
                     }
                 }
-                .fixedSize(horizontal: true, vertical: false)
-
-                if appState.activeReader != nil {
-                    workspaceSwitcher
-                        .padding(.leading, 8)
-                }
-
-                Spacer(minLength: 10)
-
-                if appState.activeReader != nil {
-                    // Language segmented pill
-                    languageSegment
-
-                    // Version menu selector
-                    versionPickerMenu
-                }
-
-                // Quick actions strip
-                HStack(spacing: 2) {
-                    GhostActionButton(icon: "command", help: "快捷跳转 (⌘K)") {
-                        appState.showCommandPalette = true
-                    }
-                    GhostActionButton(icon: "bookmark", help: "收藏夹 (⌘4)") {
-                        appState.binHistoryTab = .bin
-                        appState.showBinAndHistory = true
-                    }
-                    GhostActionButton(icon: "clock.arrow.circlepath", help: "操作历史 (⌘5)") {
-                        appState.binHistoryTab = .history
-                        appState.showBinAndHistory = true
-                    }
-                    GhostActionButton(icon: "gearshape", help: "设置 (⌘,)") {
-                        appState.showSettings = true
-                    }
-                }
+                .padding(.leading, 78) // Clean native macOS traffic-light clearance
+                .padding(.trailing, 14)
             }
-            .padding(.leading, 78) // Clean macOS traffic-light clearance
-            .padding(.trailing, 14)
+            .frame(minWidth: 0, maxWidth: .infinity)
             .frame(height: AppPalette.toolbarHeight)
             .overlay(alignment: .bottom) {
                 Rectangle()
                     .fill(palette.divider)
                     .frame(height: 1)
+            }
+        }
+    }
+
+    private var appearanceToggleButton: some View {
+        let isDark = palette.isDark
+        return Button {
+            appState.toggleLightDarkAppearance(currentResolvedScheme: palette.scheme)
+        } label: {
+            Image(systemName: isDark ? "moon.stars.fill" : "sun.max.fill")
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(isDark ? palette.primary : palette.inkBody)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                        .fill(palette.dataSurface.opacity(palette.isDark ? 0.65 : 0.85))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
+                )
+        }
+        .buttonStyle(.plain)
+        .help("切换浅色 / 深色外观 (⌘⇧L) · 当前：\(appState.appearance.labelZh) · 右键可选择跟随系统")
+        .accessibilityLabel(isDark ? "切换为浅色外观" : "切换为深色外观")
+        .accessibilityIdentifier("toolbar.appearanceToggle")
+        .contextMenu {
+            ForEach(AppAppearance.allCases) { mode in
+                Button {
+                    appState.setAppearance(mode)
+                } label: {
+                    HStack {
+                        Text(mode.labelZh)
+                        if appState.appearance == mode {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
             }
         }
     }
@@ -95,7 +168,7 @@ struct MergedToolbarView: View {
                         Text(tab.labelZh)
                             .font(AppPalette.compactFont(weight: isSelected ? .semibold : .medium))
                             .lineLimit(1)
-                        if tab == .coding, let count = appState.coding.snapshot?.summary.pending, count > 0 {
+                        if tab == .coding, let count = appState.coding.summary?.pending, count > 0 {
                             Text("\(count)")
                                 .font(AppPalette.codeFont(size: 10, weight: .semibold))
                                 .foregroundStyle(isSelected ? palette.primary : palette.inkMuted)
@@ -116,6 +189,7 @@ struct MergedToolbarView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("toolbar.tab.\(tab.rawValue)")
             }
         }
         .padding(3)
@@ -148,6 +222,7 @@ struct MergedToolbarView: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("toolbar.lang.\(lang.rawValue)")
             }
         }
         .padding(2)
@@ -156,7 +231,7 @@ struct MergedToolbarView: View {
     }
 
     private var versionPickerMenu: some View {
-        Menu {
+        CleanDropdownButton {
             if appState.releases.isEmpty {
                 Text("未发现可用词典")
             } else {
@@ -178,11 +253,11 @@ struct MergedToolbarView: View {
                 appState.chooseDictionaryFolders()
             }
         } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "books.vertical")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(palette.primary)
-                Text(appState.selectedRelease.map { "MedDRA \($0.version)" } ?? "选择版本")
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(appState.isBuildingIndex ? palette.semantic(.p2).fg : palette.semantic(.ok).fg)
+                    .frame(width: 6, height: 6)
+                Text(versionLabelText)
                     .font(AppPalette.compactFont(weight: .medium))
                     .foregroundStyle(palette.inkPrimary)
                     .lineLimit(1)
@@ -190,7 +265,7 @@ struct MergedToolbarView: View {
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(palette.inkMuted)
             }
-            .padding(.horizontal, 9)
+            .padding(.horizontal, 10)
             .frame(height: 28)
             .background(
                 RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
@@ -202,7 +277,14 @@ struct MergedToolbarView: View {
             )
             .fixedSize(horizontal: true, vertical: false)
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
+        .help("离线只读词典 · 点击切换版本或添加目录")
+        .accessibilityIdentifier("toolbar.versionMenu")
+    }
+
+    private var versionLabelText: String {
+        if let rel = appState.selectedRelease {
+            return "MedDRA \(rel.version)\(rel.isBilingual ? " · 双语" : " · 单语")"
+        }
+        return appState.isBuildingIndex ? "正在建库…" : "选择版本"
     }
 }

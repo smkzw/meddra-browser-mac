@@ -7,67 +7,105 @@ struct BrowseWorkspaceView: View {
     @State private var sidebarDragStart: Double?
     @State private var inspectorDragStart: Double?
 
-    private var shouldShowRightInspector: Bool {
-        if appState.browse.subMode == .smq {
-            // Avoid duplicating the exact same SMQ already shown in full in the center pane;
-            // show right inspector when user clicks a member term or a different SMQ.
-            if case .smq(let code) = appState.inspectorSelection, code == appState.browse.selectedSMQ?.code {
-                return false
+    var body: some View {
+        VStack(spacing: 0) {
+            if !appState.navigationBackStack.isEmpty || !appState.navigationForwardStack.isEmpty {
+                navigationHistoryBar
+                    .padding(.horizontal, AppPalette.outerPadding)
+                    .padding(.top, 8)
             }
-            return appState.inspectorSelection != nil
+
+            HStack(spacing: 0) {
+                if appState.showBrowseSidebar {
+                    sidebarView
+                        .frame(width: appState.browseSidebarWidth)
+                        .padding(.leading, AppPalette.outerPadding)
+                        .padding(.vertical, AppPalette.outerPadding)
+
+                    SplitResizeHandle(
+                        onDrag: { delta in
+                            if sidebarDragStart == nil { sidebarDragStart = appState.browseSidebarWidth }
+                            if let start = sidebarDragStart {
+                                appState.browseSidebarWidth = min(max(220, start + Double(delta)), 460)
+                            }
+                        },
+                        onEnd: {
+                            sidebarDragStart = nil
+                            appState.savePreferences()
+                        },
+                        onDoubleClick: {
+                            withAnimation(.easeOut(duration: 0.16)) { appState.browseSidebarWidth = 276 }
+                            appState.savePreferences()
+                        }
+                    )
+                    .padding(.vertical, AppPalette.outerPadding)
+                }
+
+                centerPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.leading, appState.showBrowseSidebar ? 0 : AppPalette.outerPadding)
+                    .padding(.trailing, appState.showInspector ? 0 : AppPalette.outerPadding)
+                    .padding(.vertical, AppPalette.outerPadding)
+
+                if appState.showInspector {
+                    SplitResizeHandle(
+                        onDrag: { delta in
+                            if inspectorDragStart == nil { inspectorDragStart = appState.inspectorWidth }
+                            if let start = inspectorDragStart {
+                                appState.inspectorWidth = min(max(300, start - Double(delta)), 620)
+                            }
+                        },
+                        onEnd: {
+                            inspectorDragStart = nil
+                            appState.savePreferences()
+                        },
+                        onDoubleClick: {
+                            withAnimation(.easeOut(duration: 0.16)) { appState.inspectorWidth = 380 }
+                            appState.savePreferences()
+                        }
+                    )
+                    .padding(.vertical, AppPalette.outerPadding)
+
+                    TermInspectorView(appState: appState)
+                        .frame(width: appState.inspectorWidth)
+                        .padding(.trailing, AppPalette.outerPadding)
+                        .padding(.vertical, AppPalette.outerPadding)
+                }
+            }
         }
-        return true
     }
 
-    var body: some View {
-        HStack(spacing: 0) {
-            // Left Sidebar: Liquid Glass Chrome with SOC 5-level tree / SMQ List switcher
-            sidebarView
-                .frame(width: appState.browseSidebarWidth)
-                .padding(.leading, AppPalette.outerPadding)
-                .padding(.vertical, AppPalette.outerPadding)
-
-            SplitResizeHandle(
-                onDrag: { delta in
-                    if sidebarDragStart == nil { sidebarDragStart = appState.browseSidebarWidth }
-                    if let start = sidebarDragStart {
-                        appState.browseSidebarWidth = min(max(220, start + Double(delta)), 420)
+    // MARK: - Lightweight Return Capsule Bar (⌘[ / ⌘])
+    private var navigationHistoryBar: some View {
+        HStack(spacing: 8) {
+            if let back = appState.navigationBackStack.last {
+                Button {
+                    appState.navigateBack()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.left")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text(back.labelZh)
+                            .font(AppPalette.compactFont(weight: .semibold))
+                            .lineLimit(1)
                     }
-                },
-                onEnd: {
-                    sidebarDragStart = nil
-                    appState.savePreferences()
+                    .foregroundStyle(palette.primary)
+                    .padding(.horizontal, 10)
+                    .frame(height: 25)
+                    .background(palette.primaryTint, in: Capsule())
+                    .overlay(Capsule().strokeBorder(palette.primary.opacity(0.28), lineWidth: 0.85))
                 }
-            )
-            .padding(.vertical, AppPalette.outerPadding)
-
-            // Center: Pure opaque drill-down card grid (Tree mode) or full SMQDetailView (SMQ mode)
-            centerPane
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.vertical, AppPalette.outerPadding)
-                .padding(.trailing, shouldShowRightInspector ? 0 : AppPalette.outerPadding)
-
-            if shouldShowRightInspector {
-                SplitResizeHandle(
-                    onDrag: { delta in
-                        if inspectorDragStart == nil { inspectorDragStart = appState.inspectorWidth }
-                        if let start = inspectorDragStart {
-                            appState.inspectorWidth = min(max(300, start - Double(delta)), 580)
-                        }
-                    },
-                    onEnd: {
-                        inspectorDragStart = nil
-                        appState.savePreferences()
-                    }
-                )
-                .padding(.vertical, AppPalette.outerPadding)
-
-                // Right: High-density Term Inspector
-                TermInspectorView(appState: appState)
-                    .frame(width: appState.inspectorWidth)
-                    .padding(.trailing, AppPalette.outerPadding)
-                    .padding(.vertical, AppPalette.outerPadding)
+                .buttonStyle(.plain)
+                .help("返回上一个位置 (⌘[)")
+                .accessibilityIdentifier("browse.returnPill")
             }
+
+            if !appState.navigationForwardStack.isEmpty {
+                GhostActionButton("前进", icon: "arrow.right", help: "前进 (⌘])") {
+                    appState.navigateForward()
+                }
+            }
+            Spacer()
         }
     }
 
@@ -76,13 +114,12 @@ struct BrowseWorkspaceView: View {
         GlassSurface(.thin, cornerRadius: AppPalette.radiusLG, shadowEnabled: false) {
             VStack(spacing: 0) {
                 VStack(spacing: 8) {
-                    // Mode Switcher
                     HStack(spacing: 2) {
                         ForEach(BrowseSubMode.allCases) { mode in
                             let selected = appState.browse.subMode == mode
                             Button {
                                 appState.browse.subMode = mode
-                                if mode == .smq, let reader = appState.activeReader, appState.browse.smqList.isEmpty {
+                                if mode == .smq, let reader = appState.activeReader, appState.browse.smqHits.isEmpty {
                                     appState.browse.reloadSMQList(reader: reader)
                                 }
                             } label: {
@@ -97,6 +134,7 @@ struct BrowseWorkspaceView: View {
                                     )
                             }
                             .buttonStyle(.plain)
+                            .accessibilityIdentifier("browse.submode.\(mode.rawValue)")
                         }
                     }
                     .padding(2)
@@ -111,10 +149,11 @@ struct BrowseWorkspaceView: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 11))
                                 .foregroundStyle(palette.inkMuted)
-                            TextField("检索 SMQ 名称/代码/描述…", text: $appState.browse.smqQuery)
+                            TextField("检索 SMQ 名称/代码/成员/描述…", text: $appState.browse.smqQuery)
                                 .textFieldStyle(.plain)
                                 .font(AppPalette.compactFont())
                                 .foregroundStyle(palette.inkPrimary)
+                                .accessibilityIdentifier("browse.smq.search")
                                 .onChange(of: appState.browse.smqQuery) { _, _ in
                                     if let reader = appState.activeReader {
                                         appState.browse.reloadSMQList(reader: reader)
@@ -156,6 +195,10 @@ struct BrowseWorkspaceView: View {
                             Text("官方序")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(palette.inkTertiary)
+                        } else {
+                            Text("\(appState.browse.smqHits.count) 项")
+                                .font(AppPalette.codeFont(size: 10))
+                                .foregroundStyle(palette.inkTertiary)
                         }
                     }
                 }
@@ -163,119 +206,162 @@ struct BrowseWorkspaceView: View {
 
                 Divider().overlay(palette.borderSubtle)
 
-                // Pure opaque tree/list body (LG-01)
                 Group {
                     if appState.browse.subMode == .tree {
-                        treeListView
+                        flatTreeListView
                     } else {
                         smqSidebarList
                     }
                 }
                 .background(palette.dataSurface)
+                .clipShape(RoundedRectangle(cornerRadius: AppPalette.radiusLG, style: .continuous))
             }
         }
     }
 
-    private var treeListView: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 1) {
-                ForEach(appState.browse.roots) { soc in
-                    treeNodeRow(soc, depth: 0)
-                }
-            }
-            .padding(6)
-        }
-    }
-
-    private func treeNodeRow(_ node: MedDRATerm, depth: Int) -> AnyView {
-        let isExpanded = appState.browse.expandedNodeIDs.contains(node.id)
-        let isSelected = appState.browse.selectedTreeTerm?.id == node.id
-        let isLoading = appState.browse.loadingNodeIDs.contains(node.id)
-        let page = appState.browse.childrenPages[node.id]
-        let canExpand = node.level != .llt
-
-        return AnyView(
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 5) {
-                    if canExpand {
-                        Button {
-                            if let reader = appState.activeReader {
-                                appState.browse.toggleExpand(node, reader: reader)
-                            }
-                        } label: {
-                            Group {
-                                if isLoading {
-                                    ProgressView().controlSize(.mini)
-                                } else {
-                                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .foregroundStyle(palette.inkMuted)
-                                }
-                            }
-                            .frame(width: 16, height: 18)
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Spacer().frame(width: 16)
+    // Flat virtualized LazyVStack with ScrollViewReader, indent guides & bottom safe margin
+    private var flatTreeListView: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 1) {
+                    ForEach(appState.browse.flattenedRows) { row in
+                        flatTreeRowView(row)
+                            .id(row.id)
                     }
-
-                    LevelBadge(level: node.level)
-
-                    Text(node.displayPrimary(language: appState.language))
-                        .font(AppPalette.compactFont(weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 2)
                 }
-                .padding(.leading, CGFloat(depth) * 14 + 4)
-                .padding(.trailing, 6)
-                .padding(.vertical, 5)
-                .background(
-                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                        .fill(isSelected ? palette.rowSelected : Color.clear)
+                .padding(.horizontal, 6)
+                .padding(.top, 6)
+                .padding(.bottom, 16)
+            }
+            .onChange(of: appState.browse.treeScrollRequest) { _, req in
+                guard let req else { return }
+                withAnimation(.easeOut(duration: 0.22)) {
+                    proxy.scrollTo(req.targetID, anchor: .center)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func flatTreeRowView(_ row: FlattenedTreeRow) -> some View {
+        switch row.kind {
+        case .node(let term, let canExpand, let isExpanded, let isLoading, _, let totalCount):
+            let isSelected = appState.browse.selectedTreePathKey == row.id
+            let isFlashing = appState.browse.flashingTreePathKey == row.id
+
+            HStack(spacing: 4) {
+                // Subtle 1px vertical indent guide lines
+                if row.depth > 0 {
+                    HStack(spacing: 0) {
+                        ForEach(0..<row.depth, id: \.self) { _ in
+                            ZStack(alignment: .leading) {
+                                Color.clear.frame(width: 12, height: 26)
+                                Rectangle()
+                                    .fill(palette.borderSubtle.opacity(0.7))
+                                    .frame(width: 1, height: 26)
+                                    .padding(.leading, 5)
+                            }
+                        }
+                    }
+                }
+
+                if canExpand {
+                    Button {
+                        if let reader = appState.activeReader {
+                            appState.browse.toggleExpand(pathKey: row.id, node: term, reader: reader)
+                        }
+                    } label: {
+                        Group {
+                            if isLoading {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(palette.inkMuted)
+                            }
+                        }
+                        .frame(width: 16, height: 20)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Spacer().frame(width: 16)
+                }
+
+                LevelBadge(level: term.level)
+
+                Text(term.displayPrimary(language: appState.language))
+                    .font(AppPalette.compactFont(weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 2)
+
+                if let totalCount, canExpand {
+                    Text("\(totalCount)")
+                        .font(AppPalette.codeFont(size: 9.5))
+                        .foregroundStyle(palette.inkTertiary)
+                }
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 3)
+            .contentShape(Rectangle())
+            .interactiveRowStyle(selected: isSelected, cornerRadius: AppPalette.radiusSM, flash: isFlashing)
+            .accessibilityIdentifier("browse.tree.row.\(row.id)")
+            .onTapGesture(count: 2) {
+                if let reader = appState.activeReader {
+                    appState.browse.selectTreeRow(chain: row.chain, reader: reader, expandIfNeeded: true)
+                    appState.inspect(term: term)
+                }
+            }
+            .onTapGesture(count: 1) {
+                if let reader = appState.activeReader {
+                    appState.browse.selectTreeRow(chain: row.chain, reader: reader)
+                    appState.inspect(term: term)
+                }
+            }
+            .contextMenu {
+                TermContextMenu(
+                    appState: appState,
+                    term: term,
+                    extraPathChain: row.chain,
+                    onExpandToggle: canExpand ? {
+                        guard let reader = appState.activeReader else { return }
+                        if isExpanded {
+                            appState.browse.collapseSubtree(pathKey: row.id)
+                        } else {
+                            appState.browse.expandAllChildren(pathKey: row.id, node: term, reader: reader)
+                        }
+                    } : nil,
+                    expandLabel: canExpand ? (isExpanded ? "收起此节点及全部子级" : "展开此节点") : nil
                 )
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if let reader = appState.activeReader {
-                        appState.browse.selectFromTree(node, reader: reader)
-                        appState.inspect(term: node)
-                    }
-                }
-
-                if isExpanded, let page {
-                    ForEach(page.items) { child in
-                        treeNodeRow(child, depth: depth + 1)
-                    }
-                    if page.items.count < page.total {
-                        Button {
-                            if let reader = appState.activeReader {
-                                appState.browse.loadChildren(of: node, offset: page.items.count, reader: reader)
-                            }
-                        } label: {
-                            Text("加载更多（已显示 \(page.items.count) / \(page.total)）")
-                                .font(AppPalette.microFont(weight: .medium))
-                                .foregroundStyle(palette.primary)
-                                .padding(.leading, CGFloat(depth + 1) * 14 + 24)
-                                .padding(.vertical, 4)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
             }
-        )
+
+        case .loadMore(let parentPathKey, let parentTerm, let shown, let total):
+            Button {
+                if let reader = appState.activeReader {
+                    appState.browse.loadChildren(pathKey: parentPathKey, of: parentTerm, offset: shown, reader: reader)
+                }
+            } label: {
+                Text("加载更多（已显示 \(shown) / \(total)）")
+                    .font(AppPalette.microFont(weight: .medium))
+                    .foregroundStyle(palette.primary)
+                    .padding(.leading, CGFloat(row.depth) * 12 + 22)
+                    .padding(.vertical, 5)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .interactiveRowStyle(cornerRadius: AppPalette.radiusXS)
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     private var smqSidebarList: some View {
-        Group {
-            if appState.browse.isLoadingSMQ {
-                VStack {
-                    Spacer()
-                    ProgressView().controlSize(.small)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity)
-            } else if appState.browse.smqList.isEmpty {
+        let hasQuery = !appState.browse.smqQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return Group {
+            if appState.browse.isLoadingSMQ && appState.browse.smqHits.isEmpty {
+                SkeletonRowsPlaceholder(rowCount: 8, compact: true)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else if appState.browse.smqHits.isEmpty {
                 VStack(spacing: 6) {
                     Spacer()
                     Text("未找到匹配 SMQ")
@@ -285,52 +371,69 @@ struct BrowseWorkspaceView: View {
                 }
                 .frame(maxWidth: .infinity)
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(appState.browse.smqList) { smq in
-                            let selected = appState.browse.selectedSMQ?.code == smq.code
-                            Button {
-                                if let reader = appState.activeReader {
-                                    appState.browse.selectSMQ(smq, reader: reader)
-                                    appState.inspect(smq: smq)
-                                }
-                            } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 5) {
-                                        SMQBadge(text: "L\(smq.level)")
-                                        Text(smq.codeText)
-                                            .font(AppPalette.codeFont(size: 11))
-                                            .foregroundStyle(palette.inkMuted)
-                                        Spacer()
-                                        if smq.algorithm.uppercased() == "Y" {
-                                            Text("算法")
-                                                .font(.system(size: 9.5, weight: .semibold))
-                                                .foregroundStyle(palette.semantic(.p2).fg)
-                                        }
-                                        if !smq.isActive {
-                                            Text("停用")
-                                                .font(.system(size: 9.5, weight: .semibold))
-                                                .foregroundStyle(palette.semantic(.p1).fg)
-                                        }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 2) {
+                            ForEach(appState.browse.smqHits, id: \.smq.code) { hit in
+                                let smq = hit.smq
+                                let selected = appState.browse.selectedSMQ?.code == smq.code
+                                let flashing = appState.browse.flashingSMQCode == smq.code
+                                Button {
+                                    if let reader = appState.activeReader {
+                                        appState.browse.selectSMQ(smq, reader: reader)
+                                        appState.inspect(smq: smq)
                                     }
-                                    Text(smq.displayPrimary(language: appState.language))
-                                        .font(AppPalette.compactFont(weight: selected ? .semibold : .medium))
-                                        .foregroundStyle(selected ? palette.primary : palette.inkPrimary)
-                                        .lineLimit(1)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 5) {
+                                            SMQBadge(text: "L\(smq.level)")
+                                            Text(smq.codeText)
+                                                .font(AppPalette.codeFont(size: 11))
+                                                .foregroundStyle(palette.inkMuted)
+                                            if hasQuery {
+                                                SeverityBadge(severity: hit.matchSource.severity, text: hit.matchSource.labelZh)
+                                            }
+                                            Spacer()
+                                            if smq.algorithm.uppercased() == "Y" {
+                                                Text("算法")
+                                                    .font(.system(size: 9.5, weight: .semibold))
+                                                    .foregroundStyle(palette.semantic(.p2).fg)
+                                            }
+                                            if !smq.isActive {
+                                                Text("停用")
+                                                    .font(.system(size: 9.5, weight: .semibold))
+                                                    .foregroundStyle(palette.semantic(.p1).fg)
+                                            }
+                                        }
+                                        Text(smq.displayPrimary(language: appState.language))
+                                            .font(AppPalette.compactFont(weight: selected ? .semibold : .medium))
+                                            .foregroundStyle(selected ? palette.primary : palette.inkPrimary)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 7)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                    .interactiveRowStyle(selected: selected, cornerRadius: AppPalette.radiusSM, flash: flashing)
                                 }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 7)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(
-                                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                                        .fill(selected ? palette.rowSelected : Color.clear)
-                                )
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
+                                .id("smq:\(smq.code)")
+                                .accessibilityIdentifier("browse.smq.row.\(smq.codeText)")
+                                .contextMenu {
+                                    SMQContextMenu(appState: appState, smq: smq)
+                                }
                             }
-                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.top, 6)
+                        .padding(.bottom, 16)
+                    }
+                    .onChange(of: appState.browse.smqScrollRequest) { _, req in
+                        guard let req else { return }
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            proxy.scrollTo(req.targetID, anchor: .center)
                         }
                     }
-                    .padding(6)
                 }
             }
         }
@@ -340,7 +443,7 @@ struct BrowseWorkspaceView: View {
     private var centerPane: some View {
         DataReadingSurface(cornerRadius: AppPalette.radiusLG) {
             if appState.browse.subMode == .tree {
-                drillDownGridView
+                drillDownPane
             } else if let smq = appState.browse.selectedSMQ {
                 SMQDetailView(appState: appState, smq: smq, compact: false)
             } else {
@@ -357,99 +460,193 @@ struct BrowseWorkspaceView: View {
         }
     }
 
-    private var drillDownGridView: some View {
+    private var drillDownPane: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Breadcrumb header
-            HStack(spacing: 6) {
-                Button {
-                    if let reader = appState.activeReader {
-                        appState.browse.navigateToRoot(reader: reader)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "house")
-                            .font(.system(size: 11))
-                        Text("全部 SOC（\(appState.browse.roots.count)）")
-                            .font(AppPalette.compactFont(weight: appState.browse.breadcrumb.isEmpty ? .semibold : .medium))
-                    }
-                    .foregroundStyle(appState.browse.breadcrumb.isEmpty ? palette.primary : palette.inkBody)
-                }
-                .buttonStyle(.plain)
-
-                ForEach(appState.browse.breadcrumb) { crumb in
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9))
-                        .foregroundStyle(palette.inkTertiary)
-                    Button {
-                        if let reader = appState.activeReader {
-                            appState.browse.drillInto(crumb, reader: reader)
-                            appState.inspect(term: crumb)
+            // Breadcrumb + [Grid | List] switcher + Pagination (single-line scrollable breadcrumb)
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        Button {
+                            if let reader = appState.activeReader {
+                                appState.browse.navigateToRoot(reader: reader)
+                                appState.inspectorSelection = nil
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "house")
+                                    .font(.system(size: 11))
+                                Text("全部 SOC（\(appState.browse.roots.count)）")
+                                    .font(AppPalette.compactFont(weight: appState.browse.breadcrumb.isEmpty ? .semibold : .medium))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(appState.browse.breadcrumb.isEmpty ? palette.primary : palette.inkBody)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 3)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .interactiveRowStyle(selected: false, cornerRadius: AppPalette.radiusXS)
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            LevelBadge(level: crumb.level)
-                            Text(crumb.displayPrimary(language: appState.language))
-                                .font(AppPalette.compactFont(weight: crumb.id == appState.browse.breadcrumb.last?.id ? .semibold : .regular))
-                                .foregroundStyle(crumb.id == appState.browse.breadcrumb.last?.id ? palette.primary : palette.inkBody)
-                                .lineLimit(1)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("browse.breadcrumb.root")
+
+                        ForEach(Array(appState.browse.breadcrumb.enumerated()), id: \.offset) { idx, crumb in
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9))
+                                .foregroundStyle(palette.inkTertiary)
+                            Button {
+                                if let reader = appState.activeReader {
+                                    let subChain = Array(appState.browse.breadcrumb.prefix(idx + 1))
+                                    appState.browse.selectTreeRow(chain: subChain, reader: reader)
+                                    appState.browse.treeScrollRequest = ScrollRequest(targetID: TreeNodeInstanceID.makePathKey(chain: subChain), flash: true)
+                                    appState.inspect(term: crumb)
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    LevelBadge(level: crumb.level)
+                                    Text(crumb.displayPrimary(language: appState.language))
+                                        .font(AppPalette.compactFont(weight: idx == appState.browse.breadcrumb.count - 1 ? .semibold : .regular))
+                                        .foregroundStyle(idx == appState.browse.breadcrumb.count - 1 ? palette.primary : palette.inkBody)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 2)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .interactiveRowStyle(selected: false, cornerRadius: AppPalette.radiusXS)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
-                    .buttonStyle(.plain)
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-                Spacer()
+                // [Grid | List] switcher
+                HStack(spacing: 1) {
+                    ForEach(BrowseGridViewMode.allCases) { mode in
+                        let active = appState.browse.gridViewMode == mode
+                        Button {
+                            appState.browse.gridViewMode = mode
+                            appState.savePreferences()
+                        } label: {
+                            Image(systemName: mode.iconName)
+                                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? palette.primary : palette.inkMuted)
+                                .frame(width: 24, height: 22)
+                                .background(
+                                    RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous)
+                                        .fill(active ? palette.rowSelected : Color.clear)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help("\(mode.labelZh)视图")
+                        .accessibilityIdentifier("browse.viewMode.\(mode.rawValue)")
+                    }
+                }
+                .padding(2)
+                .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                        .strokeBorder(palette.borderSubtle, lineWidth: 0.8)
+                )
 
                 // Pagination controls (50/page)
-                if let page = appState.browse.gridPage, page.total > appState.browse.pageSize, let parent = appState.browse.breadcrumb.last {
-                    let size = appState.browse.pageSize
-                    let offset = appState.browse.gridOffset
-                    HStack(spacing: 4) {
-                        Text("\(offset + 1)–\(min(page.total, offset + size)) / \(page.total)")
-                            .font(AppPalette.codeFont(size: 11))
-                            .foregroundStyle(palette.inkMuted)
-                        GhostActionButton(icon: "chevron.left", help: "上一页") {
-                            if let reader = appState.activeReader {
-                                appState.browse.loadGridPage(parent: parent, offset: max(0, offset - size), reader: reader)
+                if let page = appState.browse.gridPage, page.total > appState.browse.pageSize {
+                    let parent = appState.browse.showingLLTSiblingsParentPT ?? appState.browse.breadcrumb.last
+                    if let parent {
+                        let size = appState.browse.pageSize
+                        let offset = appState.browse.gridOffset
+                        HStack(spacing: 4) {
+                            Text("\(offset + 1)–\(min(page.total, offset + size)) / \(page.total)")
+                                .font(AppPalette.codeFont(size: 11))
+                                .foregroundStyle(palette.inkMuted)
+                                .fixedSize(horizontal: true, vertical: false)
+                            GhostActionButton(icon: "chevron.left", help: "上一页") {
+                                if let reader = appState.activeReader {
+                                    if appState.browse.showingLLTSiblingsParentPT != nil, let llt = appState.browse.selectedTreeTerm {
+                                        appState.browse.loadGridPage(parent: parent, offset: max(0, offset - size), reader: reader)
+                                        appState.browse.showingLLTSiblingsParentPT = parent
+                                        appState.browse.highlightedSiblingLLTID = llt.id
+                                    } else {
+                                        appState.browse.loadGridPage(parent: parent, offset: max(0, offset - size), reader: reader)
+                                    }
+                                }
                             }
-                        }
-                        .disabled(offset <= 0)
-                        GhostActionButton(icon: "chevron.right", help: "下一页") {
-                            if let reader = appState.activeReader {
-                                appState.browse.loadGridPage(parent: parent, offset: offset + size, reader: reader)
+                            .disabled(offset <= 0)
+                            GhostActionButton(icon: "chevron.right", help: "下一页") {
+                                if let reader = appState.activeReader {
+                                    appState.browse.loadGridPage(parent: parent, offset: offset + size, reader: reader)
+                                }
                             }
+                            .disabled(offset + size >= page.total)
                         }
-                        .disabled(offset + size >= page.total)
                     }
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.vertical, 9)
             .background(palette.dataSubtle)
 
             Divider().overlay(palette.borderSubtle)
 
-            if let page = appState.browse.gridPage, !page.items.isEmpty {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 228, maximum: 340), spacing: 10)], spacing: 10) {
-                        ForEach(page.items) { term in
-                            drillDownCard(term)
+            // LLT Sibling context header (eliminates dead-end empty LLT pane!)
+            if let parentPT = appState.browse.showingLLTSiblingsParentPT {
+                HStack(spacing: 6) {
+                    LevelBadge(level: .pt)
+                    Text("同父 PT 下的全部兄弟低位语（LLT）· \(parentPT.codeText) \(parentPT.displayPrimary(language: appState.language))")
+                        .font(AppPalette.microFont(weight: .semibold))
+                        .foregroundStyle(palette.primary)
+                        .lineLimit(1)
+                    Spacer()
+                    Text("共 \(appState.browse.gridPage?.total ?? 0) 项")
+                        .font(AppPalette.codeFont(size: 10.5))
+                        .foregroundStyle(palette.inkMuted)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(palette.primaryTint.opacity(palette.isDark ? 0.4 : 0.5))
+                Divider().overlay(palette.borderSubtle)
+            }
+
+            if appState.browse.isLoadingGrid && appState.browse.gridPage == nil {
+                SkeletonRowsPlaceholder(rowCount: 8, compact: false)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else if let page = appState.browse.gridPage, !page.items.isEmpty {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        if appState.browse.gridViewMode == .grid {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 224, maximum: 340), spacing: 10)], spacing: 10) {
+                                ForEach(page.items) { term in
+                                    DrillDownCardView(
+                                        appState: appState,
+                                        term: term,
+                                        isSelected: term.id == appState.browse.selectedTreeTerm?.id || term.id == appState.browse.highlightedSiblingLLTID,
+                                        childCount: appState.browse.childCountCache[term.id]
+                                    )
+                                    .id("center:\(term.id)")
+                                }
+                            }
+                            .padding(14)
+                        } else {
+                            LazyVStack(spacing: 0) {
+                                ForEach(page.items) { term in
+                                    DrillDownListRowView(
+                                        appState: appState,
+                                        term: term,
+                                        isSelected: term.id == appState.browse.selectedTreeTerm?.id || term.id == appState.browse.highlightedSiblingLLTID,
+                                        childCount: appState.browse.childCountCache[term.id]
+                                    )
+                                    .id("center:\(term.id)")
+                                    Divider().overlay(palette.borderSubtle)
+                                }
+                            }
+                            .padding(.bottom, 12)
                         }
                     }
-                    .padding(14)
+                    .onChange(of: appState.browse.centerScrollRequest) { _, req in
+                        guard let req else { return }
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo(req.targetID, anchor: .center)
+                        }
+                    }
                 }
-            } else if let current = appState.browse.breadcrumb.last, current.level == .llt {
-                VStack(spacing: 8) {
-                    Spacer()
-                    LevelBadge(level: .llt, compact: false)
-                    Text("已到达最底层低位语 (LLT)")
-                        .font(AppPalette.sectionFont(weight: .semibold))
-                        .foregroundStyle(palette.inkPrimary)
-                    Text("请在右侧详情检查器查看完整主/次 SOC 路径与所属 SMQ。")
-                        .font(AppPalette.compactFont())
-                        .foregroundStyle(palette.inkMuted)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity)
             } else {
                 VStack {
                     Spacer()
@@ -462,10 +659,28 @@ struct BrowseWorkspaceView: View {
             }
         }
     }
+}
 
-    /// Whole card clicks to drill down; ZERO filled primary CTA buttons inside cards.
-    private func drillDownCard(_ term: MedDRATerm) -> some View {
-        let isSelected = appState.browse.selectedTreeTerm?.id == term.id
+// MARK: - Upgraded Drill-down Card (no repetitive "点击下钻" text, child count badge, hover actions)
+private struct DrillDownCardView: View {
+    @Environment(\.palette) private var palette
+    @Bindable var appState: AppState
+    let term: MedDRATerm
+    let isSelected: Bool
+    let childCount: Int?
+    @State private var hovering = false
+
+    private var childLevelLabel: String? {
+        switch term.level {
+        case .soc: return "HLGT"
+        case .hlgt: return "HLT"
+        case .hlt: return "PT"
+        case .pt: return "LLT"
+        case .llt: return nil
+        }
+    }
+
+    var body: some View {
         let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -477,13 +692,20 @@ struct BrowseWorkspaceView: View {
                 Spacer()
                 if !term.current {
                     SeverityBadge(severity: .p1, text: "非当前")
+                } else if let count = childCount, let lbl = childLevelLabel {
+                    Text("\(count) \(lbl)")
+                        .font(AppPalette.codeFont(size: 10, weight: .semibold))
+                        .foregroundStyle(palette.inkMuted)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1.5)
+                        .background(palette.dataSubtle, in: Capsule())
                 }
             }
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(term.displayPrimary(language: appState.language))
                     .font(AppPalette.bodyFont(weight: .semibold))
-                    .foregroundStyle(palette.inkPrimary)
+                    .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 if let sec = term.displaySecondary(language: appState.language) {
@@ -493,36 +715,123 @@ struct BrowseWorkspaceView: View {
                         .lineLimit(1)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 40, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
 
-            HStack(spacing: 4) {
-                if term.level != .llt {
-                    Text("点击下钻")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(palette.inkTertiary)
-                }
+            HStack(spacing: 2) {
                 Spacer()
-                GhostActionButton("详情", icon: "info.circle") {
+                Group {
+                    GhostActionButton(icon: "info.circle", help: "仅在右栏查看详情") {
+                        appState.inspect(term: term)
+                        appState.showInspector = true
+                    }
+                    GhostActionButton(icon: "doc.on.doc", help: "复制 8 位代码") {
+                        appState.copyToPasteboard(term.codeText, toastMessage: "已复制代码 \(term.codeText)")
+                    }
+                    GhostActionButton(
+                        icon: appState.isPinned(term) ? "bookmark.fill" : "bookmark",
+                        tint: appState.isPinned(term) ? palette.primary : palette.inkMuted,
+                        help: appState.isPinned(term) ? "取消收藏" : "收藏"
+                    ) {
+                        appState.togglePin(term)
+                    }
+                }
+                .opacity(hovering || isSelected || appState.isPinned(term) ? 1.0 : 0.18)
+            }
+            .frame(height: 20)
+        }
+        .padding(11)
+        .background(isSelected ? palette.rowSelected : (hovering ? palette.rowHover : palette.dataSurface), in: shape)
+        .overlay(
+            shape.strokeBorder(
+                isSelected ? palette.primary.opacity(0.5) : (hovering ? palette.borderStrong : palette.borderSubtle),
+                lineWidth: isSelected ? 1.2 : 0.85
+            )
+        )
+        .shadow(color: hovering ? palette.shadowBase.opacity(palette.isDark ? 0.24 : 0.06) : .clear, radius: 6, y: 2)
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture {
+            guard appState.activeReader != nil else { return }
+            if term.level == .llt {
+                appState.browse.highlightedSiblingLLTID = term.id
+                appState.browse.selectedTreeTerm = term
+                appState.inspect(term: term)
+            } else {
+                appState.navigate(to: .term(term, preferredPath: appState.browse.activePathContext), from: .browseCard)
+            }
+        }
+        .accessibilityIdentifier("browse.card.\(term.codeText)")
+        .contextMenu {
+            TermContextMenu(appState: appState, term: term)
+        }
+    }
+}
+
+private struct DrillDownListRowView: View {
+    @Environment(\.palette) private var palette
+    @Bindable var appState: AppState
+    let term: MedDRATerm
+    let isSelected: Bool
+    let childCount: Int?
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            LevelBadge(level: term.level)
+            CodeChip(code: term.code) {
+                appState.copyToPasteboard(term.codeText, toastMessage: "已复制代码 \(term.codeText)")
+            }
+            Text(term.displayPrimary(language: appState.language))
+                .font(AppPalette.bodyFont(weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
+                .lineLimit(1)
+            if let sec = term.displaySecondary(language: appState.language) {
+                Text(sec)
+                    .font(AppPalette.compactFont())
+                    .foregroundStyle(palette.inkMuted)
+                    .lineLimit(1)
+            }
+            if !term.current {
+                SeverityBadge(severity: .p1, text: "非当前")
+            }
+            Spacer()
+            if let childCount, term.level != .llt {
+                Text("\(childCount) 项")
+                    .font(AppPalette.codeFont(size: 11))
+                    .foregroundStyle(palette.inkMuted)
+            }
+            HStack(spacing: 2) {
+                GhostActionButton(icon: "info.circle", help: "仅在右栏查看详情") {
                     appState.inspect(term: term)
+                    appState.showInspector = true
                 }
                 GhostActionButton(
-                    appState.isPinned(term) ? "已藏" : "收藏",
                     icon: appState.isPinned(term) ? "bookmark.fill" : "bookmark",
                     tint: appState.isPinned(term) ? palette.primary : palette.inkMuted
                 ) {
                     appState.togglePin(term)
                 }
             }
+            .opacity(hovering || isSelected || appState.isPinned(term) ? 1.0 : 0.25)
         }
-        .padding(11)
-        .background(isSelected ? palette.rowSelected : palette.dataSurface, in: shape)
-        .overlay(shape.strokeBorder(isSelected ? palette.primary.opacity(0.45) : palette.borderSubtle, lineWidth: isSelected ? 1.2 : 0.9))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
         .contentShape(Rectangle())
+        .interactiveRowStyle(selected: isSelected, cornerRadius: 0, baseBackground: palette.dataSurface)
+        .onHover { hovering = $0 }
         .onTapGesture {
-            if let reader = appState.activeReader {
-                appState.browse.drillInto(term, reader: reader)
+            if term.level == .llt {
+                appState.browse.highlightedSiblingLLTID = term.id
+                appState.browse.selectedTreeTerm = term
                 appState.inspect(term: term)
+            } else {
+                appState.navigate(to: .term(term, preferredPath: appState.browse.activePathContext), from: .browseCard)
             }
+        }
+        .accessibilityIdentifier("browse.list.\(term.codeText)")
+        .contextMenu {
+            TermContextMenu(appState: appState, term: term)
         }
     }
 }

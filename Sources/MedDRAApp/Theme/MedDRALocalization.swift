@@ -297,6 +297,75 @@ extension SMQMember {
     }
 }
 
+extension SMQMatchSource {
+    var labelZh: String {
+        switch self {
+        case .name: return "名称"
+        case .code: return "代码"
+        case .member: return "成员"
+        case .description: return "描述"
+        }
+    }
+
+    var severity: SeverityLevel {
+        switch self {
+        case .name: return .ok
+        case .code: return .p3
+        case .member: return .p2
+        case .description: return .p3
+        }
+    }
+}
+
+extension ListingColumnRole {
+    var labelZh: String {
+        switch self {
+        case .recommendedTerm: return "推荐待编码"
+        case .requiresExplicitSelection: return "需手动确认"
+        case .existingCoding: return "已有编码参考"
+        case .privateField: return "隐私列已锁定"
+        case .metadata: return "推荐溯源"
+        case .other: return "常规列"
+        }
+    }
+
+    var severity: SeverityLevel? {
+        switch self {
+        case .recommendedTerm: return .ok
+        case .requiresExplicitSelection: return .p2
+        case .existingCoding: return .p3
+        case .privateField: return .p1
+        case .metadata: return .p3
+        case .other: return nil
+        }
+    }
+}
+
+extension HierarchyPath {
+    func nodes() -> [MedDRATerm] {
+        [soc, hlgt, hlt, pt] + (llt.map { [$0] } ?? [])
+    }
+
+    func formattedBreadcrumb(language: TermLanguage, includePrimaryTag: Bool = true) -> String {
+        let prefix = includePrimaryTag ? (isPrimary ? "[主 SOC] " : "[次 SOC] ") : ""
+        let parts = nodes().map { "\($0.level.shortCode) \($0.codeText) \($0.displayPrimary(language: language))" }
+        return prefix + parts.joined(separator: " > ")
+    }
+
+    func chain(upTo level: TermLevel) -> [MedDRATerm] {
+        var list: [MedDRATerm] = [soc]
+        if level.rawValue >= TermLevel.hlgt.rawValue { list.append(hlgt) }
+        if level.rawValue >= TermLevel.hlt.rawValue { list.append(hlt) }
+        if level.rawValue >= TermLevel.pt.rawValue { list.append(pt) }
+        if level == .llt, let llt { list.append(llt) }
+        return list
+    }
+
+    var pathKey: String {
+        nodes().map { "\($0.level.shortCode.lowercased()):\($0.code)" }.joined(separator: "/")
+    }
+}
+
 enum ByteFormatterZh {
     static func format(_ bytes: Int64) -> String {
         let formatter = ByteCountFormatter()

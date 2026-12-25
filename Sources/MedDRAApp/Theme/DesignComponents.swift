@@ -1,15 +1,17 @@
+import AppKit
 import MedDRACore
 import SwiftUI
 
-// MARK: - Brand Icon (Amber rounded square + white-line MedDRA hierarchy & lens)
+// MARK: - Brand Icon (Amber squircle + white-line MedDRA hierarchy & lens, aligned with render_app_icon.swift)
 struct BrandIconMark: View {
     @Environment(\.palette) private var palette
     var size: CGFloat = 28
 
     var body: some View {
         let corner = size * (185.0 / 824.0)
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
         ZStack {
-            RoundedRectangle(cornerRadius: corner, style: .continuous)
+            shape
                 .fill(
                     LinearGradient(
                         colors: [palette.brandGradientStart, palette.brandGradientEnd],
@@ -17,33 +19,35 @@ struct BrandIconMark: View {
                         endPoint: .bottom
                     )
                 )
+            shape
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: max(0.75, size * 0.02))
             Canvas { context, canvasSize in
                 let s = min(canvasSize.width, canvasSize.height) / 824.0
                 let stroke = StrokeStyle(lineWidth: 44 * s, lineCap: .round, lineJoin: .round)
                 let lensStroke = StrokeStyle(lineWidth: 48 * s, lineCap: .round, lineJoin: .round)
 
                 func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-                    CGPoint(x: x * s, y: y * s)
+                    // Align coordinates with render_app_icon.swift (shifted to 824x824 inner tile)
+                    CGPoint(x: (x - 95) * s, y: (y - 92) * s)
                 }
 
-                // Shift from 1024-canvas coords matching assets/app-icon.svg (center around 412,412)
                 var tree = Path()
-                tree.move(to: p(412, 232))
-                tree.addLine(to: p(412, 310))
-                tree.move(to: p(235, 310))
-                tree.addLine(to: p(589, 310))
-                tree.move(to: p(235, 310))
-                tree.addLine(to: p(235, 390))
-                tree.move(to: p(589, 310))
-                tree.addLine(to: p(589, 376))
+                tree.move(to: p(490, 428))
+                tree.addLine(to: p(490, 488))
+                tree.move(to: p(319, 488))
+                tree.addLine(to: p(661, 488))
+                tree.move(to: p(319, 488))
+                tree.addLine(to: p(319, 546))
+                tree.move(to: p(661, 488))
+                tree.addLine(to: p(661, 535))
 
-                let topNode = CGRect(x: (412 - 64) * s, y: (168 - 64) * s, width: 128 * s, height: 128 * s)
-                let leftNode = CGRect(x: (235 - 64) * s, y: (456 - 64) * s, width: 128 * s, height: 128 * s)
-                let lens = CGRect(x: (589 - 80) * s, y: (456 - 80) * s, width: 160 * s, height: 160 * s)
+                let topNode = CGRect(x: (490 - 62 - 95) * s, y: (366 - 62 - 92) * s, width: 124 * s, height: 124 * s)
+                let leftNode = CGRect(x: (319 - 62 - 95) * s, y: (608 - 62 - 92) * s, width: 124 * s, height: 124 * s)
+                let lens = CGRect(x: (661 - 78 - 95) * s, y: (613 - 78 - 92) * s, width: 156 * s, height: 156 * s)
 
                 var handle = Path()
-                handle.move(to: p(646, 513))
-                handle.addLine(to: p(706, 573))
+                handle.move(to: p(716, 668))
+                handle.addLine(to: p(772, 724))
 
                 context.stroke(tree, with: .color(.white), style: stroke)
                 context.stroke(Path(ellipseIn: topNode), with: .color(.white), style: stroke)
@@ -53,8 +57,242 @@ struct BrandIconMark: View {
             }
         }
         .frame(width: size, height: size)
-        .shadow(color: palette.brandGradientEnd.opacity(palette.isDark ? 0.35 : 0.24), radius: size * 0.14, x: 0, y: size * 0.06)
+        .shadow(color: palette.brandGradientEnd.opacity(palette.isDark ? 0.28 : 0.16), radius: size * 0.12, x: 0, y: size * 0.04)
         .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Clean Dropdown Button (preserves exact SwiftUI label, eliminates double/left arrows on macOS)
+struct CleanDropdownButton<Label: View, MenuContent: View>: View {
+    @ViewBuilder let content: () -> MenuContent
+    @ViewBuilder let label: () -> Label
+
+    init(@ViewBuilder content: @escaping () -> MenuContent, @ViewBuilder label: @escaping () -> Label) {
+        self.content = content
+        self.label = label
+    }
+
+    var body: some View {
+        Menu {
+            content()
+        } label: {
+            label()
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+    }
+}
+
+// MARK: - Interactive Row Modifier (soft hover tint, LG-02 zero edge bars, optional 0.8s locate flash)
+struct InteractiveRowModifier: ViewModifier {
+    @Environment(\.palette) private var palette
+    let selected: Bool
+    let cornerRadius: CGFloat
+    let baseBackground: Color
+    let flash: Bool
+    let showsPointer: Bool
+
+    @State private var hovering = false
+    @State private var flashOpacity: Double = 0
+    @State private var didPushCursor = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        content
+            .background {
+                ZStack {
+                    shape.fill(selected ? palette.rowSelected : (hovering ? palette.rowHover : baseBackground))
+                    if flashOpacity > 0.005 {
+                        shape.fill(palette.primary.opacity(flashOpacity * (palette.isDark ? 0.28 : 0.18)))
+                        shape.strokeBorder(palette.primary.opacity(flashOpacity * 0.72), lineWidth: 1.2)
+                    }
+                }
+            }
+            .animation(.easeOut(duration: 0.10), value: hovering)
+            .onHover { isOver in
+                hovering = isOver
+                guard showsPointer else { return }
+                if isOver && !didPushCursor {
+                    NSCursor.pointingHand.push()
+                    didPushCursor = true
+                } else if !isOver && didPushCursor {
+                    NSCursor.pop()
+                    didPushCursor = false
+                }
+            }
+            .onDisappear {
+                if didPushCursor {
+                    NSCursor.pop()
+                    didPushCursor = false
+                }
+            }
+            .onChange(of: flash, initial: true) { _, shouldFlash in
+                guard shouldFlash else { return }
+                flashOpacity = 1.0
+                withAnimation(.easeOut(duration: 0.8)) {
+                    flashOpacity = 0
+                }
+            }
+    }
+}
+
+extension View {
+    func interactiveRowStyle(
+        selected: Bool = false,
+        cornerRadius: CGFloat = AppPalette.radiusSM,
+        baseBackground: Color = .clear,
+        flash: Bool = false,
+        showsPointer: Bool = true
+    ) -> some View {
+        modifier(
+            InteractiveRowModifier(
+                selected: selected,
+                cornerRadius: cornerRadius,
+                baseBackground: baseBackground,
+                flash: flash,
+                showsPointer: showsPointer
+            )
+        )
+    }
+}
+
+// MARK: - Skeleton Shimmer Placeholders
+struct SkeletonBlock: View {
+    @Environment(\.palette) private var palette
+    var width: CGFloat? = nil
+    var height: CGFloat = 12
+    var cornerRadius: CGFloat = AppPalette.radiusXS
+    @State private var pulse = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(palette.borderSubtle.opacity(pulse ? (palette.isDark ? 0.65 : 0.9) : (palette.isDark ? 0.30 : 0.45)))
+            .frame(width: width, height: height)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.85).repeatForever(autoreverses: true)) {
+                    pulse = true
+                }
+            }
+    }
+}
+
+struct SkeletonRowsPlaceholder: View {
+    var rowCount: Int = 6
+    var compact: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 8 : 12) {
+            ForEach(0..<rowCount, id: \.self) { idx in
+                HStack(spacing: 8) {
+                    SkeletonBlock(width: 42, height: compact ? 14 : 16)
+                    SkeletonBlock(width: 68, height: compact ? 12 : 14)
+                    SkeletonBlock(width: idx % 2 == 0 ? 180 : 130, height: compact ? 12 : 14)
+                    Spacer()
+                    if !compact {
+                        SkeletonBlock(width: 64, height: 14)
+                    }
+                }
+            }
+        }
+        .padding(compact ? 10 : 14)
+    }
+}
+
+// MARK: - Highlighted Text (soft background highlight for matched clinical query substrings)
+struct HighlightedText: View {
+    @Environment(\.palette) private var palette
+    let text: String
+    let query: String
+    var secondaryQuery: String? = nil
+    var font: Font = AppPalette.bodyFont(weight: .semibold)
+    var color: Color? = nil
+    var lineLimit: Int? = 1
+
+    var body: some View {
+        let baseColor = color ?? palette.inkPrimary
+        Text(attributed(baseColor: baseColor))
+            .font(font)
+            .lineLimit(lineLimit)
+    }
+
+    private func attributed(baseColor: Color) -> AttributedString {
+        var result = AttributedString(text)
+        result.foregroundColor = baseColor
+        let needles = [query, secondaryQuery ?? ""]
+            .flatMap { raw in
+                raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .split(whereSeparator: { $0.isWhitespace })
+                    .map(String.init)
+            }
+            .filter { $0.count >= 1 }
+        guard !needles.isEmpty else { return result }
+
+        let highlightBg = palette.isDark
+            ? Color.fromToken(ThemeTokens.themes.dark.interactive.tint).opacity(1.25)
+            : Color.fromToken(ThemeTokens.themes.light.semantic.p2.bg)
+        let highlightFg = palette.isDark ? palette.inkPrimary : palette.inkPrimary
+
+        for needle in needles {
+            var searchStart = text.startIndex
+            while searchStart < text.endIndex,
+                  let range = text.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive], range: searchStart..<text.endIndex) {
+                if let attrRange = Range(range, in: result) {
+                    result[attrRange].backgroundColor = highlightBg
+                    result[attrRange].foregroundColor = highlightFg
+                }
+                searchStart = range.upperBound
+            }
+        }
+        return result
+    }
+}
+
+// MARK: - Persistent Dismissible Diagnostic Banner (LG-02: zero colored edge bars)
+struct DiagnosticBanner: View {
+    @Environment(\.palette) private var palette
+    let title: String
+    let detail: String
+    let severity: SeverityLevel
+    var onCopy: (() -> Void)? = nil
+    let onDismiss: () -> Void
+
+    @State private var expanded = false
+
+    var body: some View {
+        let style = palette.semantic(severity)
+        let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: severity == .p0 ? "xmark.octagon.fill" : (severity == .p1 ? "exclamationmark.triangle.fill" : "info.circle.fill"))
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(style.fg)
+                Text(title)
+                    .font(AppPalette.compactFont(weight: .semibold))
+                    .foregroundStyle(style.fg)
+                    .lineLimit(1)
+                Spacer()
+                GhostActionButton(expanded ? "收起详情" : "查看详情", tint: style.fg) {
+                    withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() }
+                }
+                if let onCopy {
+                    GhostActionButton("复制诊断", icon: "doc.on.doc", tint: style.fg, action: onCopy)
+                }
+                GhostActionButton(icon: "xmark", tint: style.fg, help: "关闭提示", action: onDismiss)
+            }
+            if expanded || detail.count <= 120 {
+                Text(detail)
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(palette.inkBody)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(style.bg, in: shape)
+        .overlay(shape.strokeBorder(style.border, lineWidth: 1))
     }
 }
 
@@ -449,28 +687,44 @@ struct GhostActionButton: View {
     }
 }
 
-// MARK: - Resizable Split Handle
+// MARK: - Resizable Split Handle (hover glow + double-click reset)
 struct SplitResizeHandle: View {
     @Environment(\.palette) private var palette
     @State private var hovering = false
+    @State private var pushedCursor = false
     let onDrag: (CGFloat) -> Void
     let onEnd: () -> Void
+    var onDoubleClick: (() -> Void)? = nil
 
     var body: some View {
         ZStack {
             Rectangle()
-                .fill(hovering ? palette.primary.opacity(0.45) : palette.borderSubtle)
-                .frame(width: hovering ? 2 : 1)
+                .fill(hovering ? palette.primary.opacity(0.65) : palette.borderSubtle)
+                .frame(width: hovering ? 2.5 : 1)
+                .shadow(color: hovering ? palette.primary.opacity(0.35) : .clear, radius: 3)
         }
         .frame(width: 8)
         .contentShape(Rectangle())
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .help(onDoubleClick != nil ? "拖拽调整宽度 · 双击恢复默认宽度" : "拖拽调整宽度")
         .onHover { isOver in
             hovering = isOver
-            if isOver {
+            if isOver && !pushedCursor {
                 NSCursor.resizeLeftRight.push()
-            } else {
+                pushedCursor = true
+            } else if !isOver && pushedCursor {
                 NSCursor.pop()
+                pushedCursor = false
             }
+        }
+        .onDisappear {
+            if pushedCursor {
+                NSCursor.pop()
+                pushedCursor = false
+            }
+        }
+        .onTapGesture(count: 2) {
+            onDoubleClick?()
         }
         .gesture(
             DragGesture(minimumDistance: 1)

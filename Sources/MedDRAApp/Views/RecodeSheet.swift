@@ -1,36 +1,43 @@
 import MedDRACore
 import SwiftUI
 
+private struct RecodeCandidate: Identifiable {
+    var id: String { term.id }
+    let term: MedDRATerm
+    let primarySOC: PrimarySOC?
+}
+
 struct RecodeSheet: View {
     @Environment(\.palette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Bindable var appState: AppState
-    let item: CodingItem
+    let target: RecodeTarget
 
     @State private var query: String = ""
-    @State private var candidates: [SearchHit] = []
-    @State private var selectedHit: SearchHit?
+    @State private var candidates: [RecodeCandidate] = []
+    @State private var selectedCandidate: RecodeCandidate?
+    @State private var highlightedIndex: Int = 0
     @State private var note: String = ""
     @State private var searchTask: Task<Void, Never>?
     @State private var isCompound: Bool = false
     @State private var isSaving: Bool = false
+    @FocusState private var queryFocused: Bool
 
     var body: some View {
-        let canSave = selectedHit != nil && (!isCompound || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let canSave = selectedCandidate != nil && (!isCompound || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         VStack(spacing: 0) {
-            // Header
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         Text("人工改码")
                             .font(AppPalette.titleFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
-                        SeverityBadge(severity: .p3, text: item.term.codingType.labelZh)
+                        SeverityBadge(severity: .p3, text: target.codingType.labelZh)
                         if isCompound {
                             SeverityBadge(severity: .p0, text: "复合事件 · 须填依据", icon: "exclamationmark.triangle.fill")
                         }
                     }
-                    Text("原始表述：\(item.term.rawTerm)")
+                    Text("原始表述：\(target.rawTerm)")
                         .font(AppPalette.bodyFont(weight: .medium))
                         .foregroundStyle(palette.inkBody)
                 }
@@ -42,14 +49,39 @@ struct RecodeSheet: View {
             Divider().overlay(palette.borderSubtle)
 
             VStack(spacing: 12) {
-                // Live LLT-only search field
+                // Live LLT-only search field with soft focusRing and keyboard traversal
+                let fieldShape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .foregroundStyle(palette.inkMuted)
-                    TextField("搜索当前有效 LLT（支持中文、英文、拼音、缩写或 8 位码）", text: $query)
+                        .foregroundStyle(queryFocused ? palette.primary : palette.inkMuted)
+                    TextField("搜索当前有效 LLT（↑/↓ 选择，⌘↵ 保存）", text: $query)
                         .textFieldStyle(.plain)
                         .font(AppPalette.bodyFont())
+                        .focused($queryFocused)
                         .onChange(of: query) { _, _ in scheduleSearch() }
+                        .onKeyPress(.downArrow) {
+                            if !candidates.isEmpty {
+                                highlightedIndex = min(candidates.count - 1, highlightedIndex + 1)
+                                selectedCandidate = candidates[highlightedIndex]
+                                return .handled
+                            }
+                            return .ignored
+                        }
+                        .onKeyPress(.upArrow) {
+                            if !candidates.isEmpty {
+                                highlightedIndex = max(0, highlightedIndex - 1)
+                                selectedCandidate = candidates[highlightedIndex]
+                                return .handled
+                            }
+                            return .ignored
+                        }
+                        .onSubmit {
+                            if canSave && !isSaving {
+                                saveRecode()
+                            } else if candidates.indices.contains(highlightedIndex) {
+                                selectedCandidate = candidates[highlightedIndex]
+                            }
+                        }
                     if !query.isEmpty {
                         GhostActionButton(icon: "xmark.circle.fill", tint: palette.inkMuted) {
                             query = ""
@@ -59,11 +91,9 @@ struct RecodeSheet: View {
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 34)
-                .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
-                        .strokeBorder(palette.borderStrong, lineWidth: 0.9)
-                )
+                .background(palette.dataSurface, in: fieldShape)
+                .overlay(fieldShape.strokeBorder(queryFocused ? palette.primary : palette.borderStrong, lineWidth: queryFocused ? 1 : 0.85))
+                .shadow(color: queryFocused ? palette.focusRing : .clear, radius: queryFocused ? 3.5 : 0)
 
                 // Candidate list (LLT current only)
                 DataReadingSurface(cornerRadius: AppPalette.radiusMD) {
@@ -77,59 +107,68 @@ struct RecodeSheet: View {
                         }
                         .frame(maxWidth: .infinity)
                     } else {
-                        ScrollView {
-                            LazyVStack(spacing: 0) {
-                                ForEach(candidates, id: \.term.id) { hit in
-                                    let isSelected = selectedHit?.term.id == hit.term.id
-                                    Button {
-                                        selectedHit = hit
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                                .foregroundStyle(isSelected ? palette.primary : palette.inkTertiary)
-                                            LevelBadge(level: hit.term.level)
-                                            Text(hit.term.codeText)
-                                                .font(AppPalette.codeFont(size: 11.5))
-                                                .foregroundStyle(palette.inkMuted)
-                                            VStack(alignment: .leading, spacing: 1) {
-                                                Text(hit.term.displayPrimary(language: appState.language))
-                                                    .font(AppPalette.compactFont(weight: .semibold))
-                                                    .foregroundStyle(palette.inkPrimary)
-                                                if let pt = appState.activeReader?.term(code: hit.term.parentPT, level: .pt) {
-                                                    Text("父 PT：\(pt.codeText) \(pt.displayPrimary(language: appState.language))")
-                                                        .font(.system(size: 10.5))
-                                                        .foregroundStyle(palette.inkMuted)
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(spacing: 0) {
+                                    ForEach(Array(candidates.enumerated()), id: \.element.id) { idx, cand in
+                                        let isSelected = selectedCandidate?.term.id == cand.term.id
+                                        Button {
+                                            highlightedIndex = idx
+                                            selectedCandidate = cand
+                                        } label: {
+                                            HStack(spacing: 8) {
+                                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                                    .foregroundStyle(isSelected ? palette.primary : palette.inkTertiary)
+                                                LevelBadge(level: cand.term.level)
+                                                Text(cand.term.codeText)
+                                                    .font(AppPalette.codeFont(size: 11.5))
+                                                    .foregroundStyle(palette.inkMuted)
+                                                VStack(alignment: .leading, spacing: 1) {
+                                                    Text(cand.term.displayPrimary(language: appState.language))
+                                                        .font(AppPalette.compactFont(weight: .semibold))
+                                                        .foregroundStyle(palette.inkPrimary)
+                                                    if let pt = appState.activeReader?.term(code: cand.term.parentPT, level: .pt) {
+                                                        Text("父 PT：\(pt.codeText) \(pt.displayPrimary(language: appState.language))")
+                                                            .font(.system(size: 10.5))
+                                                            .foregroundStyle(palette.inkMuted)
+                                                    }
+                                                }
+                                                Spacer()
+                                                if let soc = cand.primarySOC {
+                                                    PrimarySOCChip(soc: soc, language: appState.language)
                                                 }
                                             }
-                                            Spacer()
-                                            if let soc = hit.primarySOC {
-                                                PrimarySOCChip(soc: soc, language: appState.language)
-                                            }
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 8)
+                                            .contentShape(Rectangle())
+                                            .interactiveRowStyle(selected: isSelected, cornerRadius: 0, baseBackground: palette.dataSurface)
                                         }
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .background(isSelected ? palette.rowSelected : palette.dataSurface)
-                                        .contentShape(Rectangle())
+                                        .buttonStyle(.plain)
+                                        .id("rc:\(idx)")
+                                        Divider().overlay(palette.borderSubtle)
                                     }
-                                    .buttonStyle(.plain)
-                                    Divider().overlay(palette.borderSubtle)
+                                }
+                            }
+                            .onChange(of: highlightedIndex) { _, newIdx in
+                                withAnimation(.easeOut(duration: 0.12)) {
+                                    proxy.scrollTo("rc:\(newIdx)", anchor: .center)
                                 }
                             }
                         }
                     }
                 }
-                .frame(height: 260)
+                .frame(height: 256)
 
                 // Selected summary + mandatory note for compound
                 VStack(alignment: .leading, spacing: 6) {
-                    if let hit = selectedHit {
-                        let parentPT = appState.activeReader?.term(code: hit.term.parentPT, level: .pt)
+                    if let cand = selectedCandidate {
+                        let parentPT = appState.activeReader?.term(code: cand.term.parentPT, level: .pt)
                         HStack(spacing: 8) {
                             Text("已选编码：")
                                 .font(AppPalette.compactFont(weight: .medium))
                                 .foregroundStyle(palette.inkMuted)
                             LevelBadge(level: .llt)
-                            Text("\(hit.term.codeText) \(hit.term.displayPrimary(language: appState.language))")
+                            Text("\(cand.term.codeText) \(cand.term.displayPrimary(language: appState.language))")
                                 .font(AppPalette.compactFont(weight: .semibold))
                                 .foregroundStyle(palette.primary)
                             if let pt = parentPT {
@@ -168,39 +207,65 @@ struct RecodeSheet: View {
                 Spacer()
                 SecondaryActionButton(title: "取消") { dismiss() }
                 PrimaryActionButton(title: isSaving ? "保存中…" : "确认人工改码", icon: "checkmark") {
-                    guard let hit = selectedHit else { return }
-                    isSaving = true
-                    Task {
-                        let ok = await appState.applyCodingDecision(
-                            termID: item.term.id,
-                            input: DecisionInput(state: .modified, lltCode: hit.term.code, ptCode: hit.term.parentPT, note: note),
-                            toastMessage: "已人工改码为 LLT \(hit.term.codeText)"
-                        )
-                        isSaving = false
-                        if ok { dismiss() }
-                    }
+                    saveRecode()
                 }
                 .disabled(!canSave || isSaving)
+                .keyboardShortcut(.return, modifiers: .command)
             }
             .padding(14)
             .background(palette.dataSubtle)
         }
-        .frame(width: 720, height: 550)
+        .frame(width: 720, height: 556)
         .background(palette.canvas)
         .onAppear {
-            note = item.decision.note
-            isCompound = item.suggestion?.compoundAlert != nil
-            query = item.term.rawTerm
-            if let existing = item.suggestion?.hits.filter({ $0.term.level == .llt && $0.term.current }), !existing.isEmpty {
-                candidates = existing
-                selectedHit = existing.first(where: { $0.term.code == item.decision.lltCode }) ?? existing.first
+            isCompound = target.suggestion?.compoundAlert != nil
+            if let prefix = target.defaultNotePrefix, target.decision.note.isEmpty {
+                note = prefix
             } else {
-                scheduleSearch()
+                note = target.decision.note
             }
+            if let pre = target.preselectedLLT, let reader = appState.activeReader {
+                query = pre.codeText
+                let synthetic = RecodeCandidate(term: pre, primarySOC: reader.primarySOC(for: pre))
+                candidates = [synthetic]
+                selectedCandidate = synthetic
+                highlightedIndex = 0
+                scheduleSearch(keepPreselected: true)
+            } else {
+                query = target.rawTerm
+                if let existing = target.suggestion?.hits.filter({ $0.term.level == .llt && $0.term.current }), !existing.isEmpty {
+                    let mapped = existing.map { RecodeCandidate(term: $0.term, primarySOC: $0.primarySOC) }
+                    candidates = mapped
+                    if let idx = mapped.firstIndex(where: { $0.term.code == target.decision.lltCode }) {
+                        selectedCandidate = mapped[idx]
+                        highlightedIndex = idx
+                    } else {
+                        selectedCandidate = mapped.first
+                        highlightedIndex = 0
+                    }
+                } else {
+                    scheduleSearch(keepPreselected: false)
+                }
+            }
+            queryFocused = true
         }
     }
 
-    private func scheduleSearch() {
+    private func saveRecode() {
+        guard let cand = selectedCandidate else { return }
+        isSaving = true
+        Task {
+            let ok = await appState.applyCodingDecision(
+                termID: target.termID,
+                input: DecisionInput(state: .modified, lltCode: cand.term.code, ptCode: cand.term.parentPT, note: note),
+                toastMessage: "已人工改码为 LLT \(cand.term.codeText)"
+            )
+            isSaving = false
+            if ok { dismiss() }
+        }
+    }
+
+    private func scheduleSearch(keepPreselected: Bool = false) {
         searchTask?.cancel()
         guard let engine = appState.searchEngine else { return }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -217,7 +282,18 @@ struct RecodeSheet: View {
             }.value
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                self.candidates = resp.hits.filter { $0.term.level == .llt && $0.term.current }
+                let list = resp.hits.filter { $0.term.level == .llt && $0.term.current }.map {
+                    RecodeCandidate(term: $0.term, primarySOC: $0.primarySOC)
+                }
+                self.candidates = list
+                if keepPreselected, let pre = self.target.preselectedLLT,
+                   let idx = list.firstIndex(where: { $0.term.code == pre.code }) {
+                    self.selectedCandidate = list[idx]
+                    self.highlightedIndex = idx
+                } else if !keepPreselected, let first = list.first, self.selectedCandidate == nil {
+                    self.selectedCandidate = first
+                    self.highlightedIndex = 0
+                }
             }
         }
     }

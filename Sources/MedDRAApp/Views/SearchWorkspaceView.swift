@@ -9,36 +9,39 @@ struct SearchWorkspaceView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            // Left: Search bar, shared filters, compound alert & C0-C7 opaque results
             VStack(spacing: 10) {
                 searchControlsCard
                 resultsReadingArea
             }
             .padding(.leading, AppPalette.outerPadding)
-            .padding(.top, AppPalette.outerPadding)
-            .padding(.bottom, AppPalette.outerPadding)
+            .padding(.trailing, appState.showInspector ? 0 : AppPalette.outerPadding)
+            .padding(.vertical, AppPalette.outerPadding)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            SplitResizeHandle(
-                onDrag: { delta in
-                    if dragStartWidth == nil { dragStartWidth = appState.inspectorWidth }
-                    if let start = dragStartWidth {
-                        appState.inspectorWidth = min(max(300, start - Double(delta)), 600)
+            if appState.showInspector {
+                SplitResizeHandle(
+                    onDrag: { delta in
+                        if dragStartWidth == nil { dragStartWidth = appState.inspectorWidth }
+                        if let start = dragStartWidth {
+                            appState.inspectorWidth = min(max(300, start - Double(delta)), 600)
+                        }
+                    },
+                    onEnd: {
+                        dragStartWidth = nil
+                        appState.savePreferences()
+                    },
+                    onDoubleClick: {
+                        withAnimation(.easeOut(duration: 0.16)) { appState.inspectorWidth = 380 }
+                        appState.savePreferences()
                     }
-                },
-                onEnd: {
-                    dragStartWidth = nil
-                    appState.savePreferences()
-                }
-            )
-            .padding(.vertical, AppPalette.outerPadding)
+                )
+                .padding(.vertical, AppPalette.outerPadding)
 
-            // Right: High-density Term & SMQ Inspector
-            TermInspectorView(appState: appState)
-                .frame(width: appState.inspectorWidth)
-                .padding(.trailing, AppPalette.outerPadding)
-                .padding(.top, AppPalette.outerPadding)
-                .padding(.bottom, AppPalette.outerPadding)
+                TermInspectorView(appState: appState)
+                    .frame(width: appState.inspectorWidth)
+                    .padding(.trailing, AppPalette.outerPadding)
+                    .padding(.vertical, AppPalette.outerPadding)
+            }
         }
         .onChange(of: appState.focusSearchToken) { _, _ in
             searchFocused = true
@@ -50,12 +53,11 @@ struct SearchWorkspaceView: View {
         }
     }
 
-    // MARK: - Search Controls + Shared Filter Strip (always visible in BOTH modes)
+    // MARK: - Search Controls + Shared Filter Strip (soft focus ring, zero nested box clutter)
     private var searchControlsCard: some View {
         GlassSurface(.thin, cornerRadius: AppPalette.radiusLG, shadowEnabled: false) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
-                    // Clinical vs Advanced Boolean mode switcher
                     HStack(spacing: 2) {
                         ForEach(SearchMode.allCases) { mode in
                             let selected = appState.search.mode == mode
@@ -102,10 +104,8 @@ struct SearchWorkspaceView: View {
                     advancedBooleanInput
                 }
 
-                // Shared filter strip (ALWAYS visible in both Clinical & Advanced modes)
                 sharedFilterStrip
 
-                // QueryPlan modifier stripping transparency bar
                 if appState.search.mode == .clinical,
                    let plan = appState.search.response?.plan,
                    !plan.removedModifiers.isEmpty {
@@ -129,11 +129,7 @@ struct SearchWorkspaceView: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(palette.primaryTint.opacity(palette.isDark ? 0.65 : 0.75), in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                            .strokeBorder(palette.primary.opacity(0.24), lineWidth: 0.8)
-                    )
+                    .background(palette.primaryTint.opacity(palette.isDark ? 0.55 : 0.65), in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
                 }
             }
             .padding(12)
@@ -141,15 +137,17 @@ struct SearchWorkspaceView: View {
     }
 
     private var clinicalSearchInput: some View {
-        HStack(spacing: 8) {
+        let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+        return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(palette.inkMuted)
-            TextField("输入中文 / 英文术语、拼音、缩写、8 位代码或复合原话（按 / 聚焦）", text: $appState.search.query)
+                .foregroundStyle(searchFocused ? palette.primary : palette.inkMuted)
+            TextField("输入中文 / 英文术语、拼音、缩写、8 位代码或复合原话（按 / 聚焦，↓ 选结果）", text: $appState.search.query)
                 .textFieldStyle(.plain)
                 .font(AppPalette.bodyFont())
                 .foregroundStyle(palette.inkPrimary)
                 .focused($searchFocused)
+                .accessibilityIdentifier("search.input")
                 .onChange(of: appState.search.query) { _, _ in
                     appState.scheduleClinicalSearch()
                 }
@@ -157,64 +155,63 @@ struct SearchWorkspaceView: View {
                     Task { await appState.performSearchImmediate(query: appState.search.query) }
                 }
             if !appState.search.query.isEmpty {
-                GhostActionButton(icon: "xmark.circle.fill", tint: palette.inkMuted, help: "清空检索词") {
+                GhostActionButton(icon: "xmark.circle.fill", tint: palette.inkMuted, help: "清空检索词 (Esc)") {
                     appState.search.query = ""
                     appState.search.response = nil
+                    appState.search.activeSelection = nil
+                    appState.search.selectedTermID = nil
                     appState.search.elapsedMs = 0
                 }
             }
         }
         .padding(.horizontal, 11)
         .frame(height: 36)
-        .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
+        .background(palette.dataSurface, in: shape)
         .overlay(
-            RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
-                .strokeBorder(searchFocused ? palette.primary : palette.borderStrong, lineWidth: searchFocused ? 1.4 : 0.9)
+            shape.strokeBorder(searchFocused ? palette.primary : palette.borderStrong, lineWidth: searchFocused ? 1 : 0.85)
         )
+        .shadow(color: searchFocused ? palette.focusRing : .clear, radius: searchFocused ? 3.5 : 0)
+        .animation(.easeOut(duration: 0.14), value: searchFocused)
     }
 
     private var advancedBooleanInput: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                conditionInput(text: $appState.search.advFirstText, op: $appState.search.advFirstOp, placeholder: "条件 1（中/英文或代码）")
+        HStack(spacing: 8) {
+            conditionInput(text: $appState.search.advFirstText, op: $appState.search.advFirstOp, placeholder: "条件 1（中/英文或代码）")
 
-                Menu {
-                    ForEach(BooleanOperator.uiCases, id: \.self) { op in
-                        Button(op.labelZh) { appState.search.advBoolOp = op }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(appState.search.advBoolOp.labelZh)
-                            .font(AppPalette.compactFont(weight: .semibold))
-                            .foregroundStyle(palette.primary)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9))
-                            .foregroundStyle(palette.primary)
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(palette.primaryTint, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                            .strokeBorder(palette.primary.opacity(0.3), lineWidth: 0.85)
-                    )
+            CleanDropdownButton {
+                ForEach(BooleanOperator.uiCases, id: \.self) { op in
+                    Button(op.labelZh) { appState.search.advBoolOp = op }
                 }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
-                conditionInput(text: $appState.search.advSecondText, op: $appState.search.advSecondOp, placeholder: "条件 2（留空可单条件）")
-
-                // Single primary CTA in advanced search mode
-                PrimaryActionButton(title: "执行检索", icon: "magnifyingglass") {
-                    appState.runAdvancedSearch()
+            } label: {
+                HStack(spacing: 4) {
+                    Text(appState.search.advBoolOp.labelZh)
+                        .font(AppPalette.compactFont(weight: .semibold))
+                        .foregroundStyle(palette.primary)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9))
+                        .foregroundStyle(palette.primary)
                 }
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(palette.primaryTint, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                        .strokeBorder(palette.primary.opacity(0.3), lineWidth: 0.85)
+                )
+            }
+            .accessibilityIdentifier("search.advanced.boolOp")
+
+            conditionInput(text: $appState.search.advSecondText, op: $appState.search.advSecondOp, placeholder: "条件 2（留空可单条件）")
+
+            PrimaryActionButton(title: "执行检索", icon: "magnifyingglass") {
+                appState.runAdvancedSearch()
             }
         }
     }
 
     private func conditionInput(text: Binding<String>, op: Binding<TextOperator>, placeholder: String) -> some View {
         HStack(spacing: 6) {
-            Menu {
+            CleanDropdownButton {
                 ForEach(TextOperator.uiCases, id: \.self) { item in
                     Button(item.labelZh) { op.wrappedValue = item }
                 }
@@ -231,8 +228,6 @@ struct SearchWorkspaceView: View {
                 .frame(height: 22)
                 .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous))
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
 
             TextField(placeholder, text: text)
                 .textFieldStyle(.plain)
@@ -283,8 +278,7 @@ struct SearchWorkspaceView: View {
 
             Divider().frame(height: 16).overlay(palette.borderSubtle)
 
-            // SOC Dropdown Filter
-            Menu {
+            CleanDropdownButton {
                 Button("全部 SOC（不限系统器官）") {
                     appState.search.options.socCodes.removeAll()
                     appState.rerunActiveSearch()
@@ -326,8 +320,7 @@ struct SearchWorkspaceView: View {
                         .strokeBorder(count == 0 ? palette.borderSubtle : palette.primary.opacity(0.35), lineWidth: 0.85)
                 )
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
+            .accessibilityIdentifier("search.socFilter")
 
             Spacer()
 
@@ -361,7 +354,7 @@ struct SearchWorkspaceView: View {
         }
     }
 
-    // MARK: - Pure Opaque Reading Results Area (LG-01)
+    // MARK: - Single Unified Reading Surface with Pinned Borderless Group Headers
     private var resultsReadingArea: some View {
         DataReadingSurface(cornerRadius: AppPalette.radiusLG) {
             if appState.search.mode == .clinical {
@@ -374,116 +367,75 @@ struct SearchWorkspaceView: View {
 
     @ViewBuilder
     private var clinicalResultsContent: some View {
-        if let response = appState.search.response {
+        if appState.search.isSearching && appState.search.response == nil {
+            SkeletonRowsPlaceholder(rowCount: 8, compact: false)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else if let response = appState.search.response {
             if response.hits.isEmpty && response.compoundAlert == nil && response.smqs.isEmpty {
                 emptyResultsView(title: "未检索到匹配术语", subtitle: "可尝试拼音、缩写、英美拼写变体，或勾选「含非当前术语」。")
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        // Top P0/P1 Compound AE Alert Card (LG-02: NO colored edge bar!)
-                        if let alert = response.compoundAlert {
-                            compoundAlertCard(alert)
-                        }
-
-                        // Grouped C0-C6 Hits
-                        ForEach(groupedChannels(response.hits), id: \.channel) { group in
-                            VStack(alignment: .leading, spacing: 0) {
-                                HStack(spacing: 6) {
-                                    Text(group.channel.badgeZh)
-                                        .font(AppPalette.compactFont(weight: .semibold))
-                                        .foregroundStyle(group.channel == .c0 ? palette.primary : palette.inkPrimary)
-                                    Text("\(group.hits.count)")
-                                        .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(palette.inkMuted)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(palette.dataSurface, in: Capsule())
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(palette.dataSubtle)
-
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                            if let alert = response.compoundAlert {
+                                compoundAlertCard(alert)
+                                    .padding(12)
                                 Divider().overlay(palette.borderSubtle)
-
-                                ForEach(group.hits, id: \.term.id) { hit in
-                                    searchHitRow(hit)
-                                    Divider().overlay(palette.borderSubtle)
-                                }
                             }
-                            .clipShape(RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                            )
-                        }
 
-                        // C7 Related SMQs
-                        if !response.smqs.isEmpty {
-                            VStack(alignment: .leading, spacing: 0) {
-                                HStack(spacing: 6) {
-                                    SMQBadge(text: "C7 关联 SMQ")
-                                    Text("\(response.smqs.count)")
-                                        .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(palette.inkMuted)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(palette.dataSurface, in: Capsule())
-                                    Spacer()
-                                    Text("不可作为单一 LLT 接受编码")
-                                        .font(AppPalette.microFont())
-                                        .foregroundStyle(palette.inkMuted)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(palette.dataSubtle)
-
-                                Divider().overlay(palette.borderSubtle)
-
-                                ForEach(Array(response.smqs.prefix(12))) { smq in
-                                    Button {
-                                        appState.inspect(smq: smq)
-                                    } label: {
-                                        HStack(spacing: 8) {
-                                            SMQBadge()
-                                            Text(smq.codeText)
-                                                .font(AppPalette.codeFont(size: 11.5))
-                                                .foregroundStyle(palette.inkMuted)
-                                                .fixedSize(horizontal: true, vertical: false)
-                                            Text(smq.displayPrimary(language: appState.language))
-                                                .font(AppPalette.bodyFont(weight: .medium))
-                                                .foregroundStyle(palette.inkPrimary)
-                                                .lineLimit(1)
-                                            if let sec = smq.displaySecondary(language: appState.language) {
-                                                Text(sec)
-                                                    .font(AppPalette.compactFont())
-                                                    .foregroundStyle(palette.inkMuted)
-                                                    .lineLimit(1)
-                                            }
-                                            Spacer()
-                                            if smq.algorithm.uppercased() == "Y" {
-                                                SeverityBadge(severity: .p2, text: smq.algorithmLabelZh)
-                                            }
-                                            GhostActionButton("浏览成员", icon: "arrow.up.right.square") {
-                                                appState.openSMQInBrowse(code: smq.code)
-                                            }
-                                        }
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .contentShape(Rectangle())
+                            ForEach(groupedChannels(response.hits), id: \.channel) { group in
+                                Section {
+                                    ForEach(group.hits, id: \.term.id) { hit in
+                                        SearchHitRowView(
+                                            appState: appState,
+                                            hit: hit,
+                                            query: response.rawQuery,
+                                            coreQuery: response.plan.core,
+                                            isSelected: appState.search.activeSelection == .hit(termID: hit.term.id)
+                                        )
+                                        .id("search:\(hit.term.id)")
+                                        Divider().overlay(palette.borderSubtle)
                                     }
-                                    .buttonStyle(.plain)
-                                    Divider().overlay(palette.borderSubtle)
+                                } header: {
+                                    stickySectionHeader(
+                                        title: group.channel.badgeZh,
+                                        count: group.hits.count,
+                                        accent: group.channel == .c0 ? palette.primary : palette.inkPrimary,
+                                        trailing: group.channel == .c5 ? "按二字核心词权重排序" : nil
+                                    )
                                 }
                             }
-                            .clipShape(RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle, lineWidth: 1)
-                            )
+
+                            if !response.smqs.isEmpty {
+                                Section {
+                                    ForEach(Array(response.smqs.prefix(12))) { smq in
+                                        SearchSMQRowView(
+                                            appState: appState,
+                                            smq: smq,
+                                            query: response.rawQuery,
+                                            isSelected: appState.search.activeSelection == .smq(code: smq.code)
+                                        )
+                                        Divider().overlay(palette.borderSubtle)
+                                    }
+                                } header: {
+                                    stickySectionHeader(
+                                        title: "C7 关联 SMQ",
+                                        count: response.smqs.count,
+                                        accent: palette.smqBadgeStyle.fg,
+                                        trailing: "不可作为单一 LLT 接受编码",
+                                        isSMQ: true
+                                    )
+                                }
+                            }
+                        }
+                        .padding(.bottom, 12)
+                    }
+                    .onChange(of: appState.search.scrollRequest) { _, req in
+                        guard let req else { return }
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            proxy.scrollTo(req.targetID, anchor: .center)
                         }
                     }
-                    .padding(12)
                 }
             }
         } else {
@@ -494,14 +446,44 @@ struct SearchWorkspaceView: View {
         }
     }
 
+    private func stickySectionHeader(title: String, count: Int, accent: Color, trailing: String? = nil, isSMQ: Bool = false) -> some View {
+        HStack(spacing: 6) {
+            if isSMQ {
+                SMQBadge(text: title)
+            } else {
+                Text(title)
+                    .font(AppPalette.compactFont(weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+            Text("\(count)")
+                .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
+                .foregroundStyle(palette.inkMuted)
+                .padding(.horizontal, 5.5)
+                .padding(.vertical, 1)
+                .background(palette.dataSurface, in: Capsule())
+            Spacer()
+            if let trailing {
+                Text(trailing)
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(palette.inkMuted)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6)
+        .background(palette.dataSubtle)
+        .overlay(alignment: .bottom) {
+            Divider().overlay(palette.borderSubtle)
+        }
+    }
+
     private func compoundAlertCard(_ alert: CompoundAlert) -> some View {
         let p0 = palette.semantic(.p0)
         let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 SeverityBadge(severity: .p0, text: "P0 复合不良事件警示", icon: "exclamationmark.triangle.fill")
                 Text(alert.reasonZh)
-                    .font(AppPalette.bodyFont(weight: .semibold))
+                    .font(AppPalette.compactFont(weight: .semibold))
                     .foregroundStyle(p0.fg)
                 Spacer()
                 Text("按 MedDRA PTC 建议核查拆分")
@@ -509,11 +491,10 @@ struct SearchWorkspaceView: View {
                     .foregroundStyle(palette.inkMuted)
             }
 
-            // Side-by-side split segment cards (up to 3 clickable candidates each)
             let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: min(max(1, alert.segments.count), 3))
             LazyVGrid(columns: cols, alignment: .leading, spacing: 8) {
                 ForEach(Array(alert.segments.enumerated()), id: \.offset) { idx, seg in
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 5) {
                             Text("子项 \(idx + 1)")
                                 .font(AppPalette.microFont(weight: .semibold))
@@ -522,7 +503,7 @@ struct SearchWorkspaceView: View {
                                 .padding(.vertical, 1)
                                 .background(p0.bg, in: RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous))
                             Text(seg.text)
-                                .font(AppPalette.bodyFont(weight: .semibold))
+                                .font(AppPalette.compactFont(weight: .semibold))
                                 .foregroundStyle(palette.inkPrimary)
                                 .lineLimit(1)
                             Spacer()
@@ -534,9 +515,11 @@ struct SearchWorkspaceView: View {
                                 .foregroundStyle(palette.inkMuted)
                         } else {
                             ForEach(seg.candidates, id: \.term.id) { cand in
-                                HStack(spacing: 5) {
+                                let isCandSelected = appState.search.activeSelection == .compoundCandidate(segmentIndex: idx, termID: cand.term.id)
+                                HStack(spacing: 4) {
                                     LevelBadge(level: cand.term.level)
                                     Button {
+                                        appState.search.selectCompoundCandidate(segmentIndex: idx, termID: cand.term.id)
                                         appState.inspect(term: cand.term)
                                     } label: {
                                         HStack(spacing: 4) {
@@ -544,25 +527,33 @@ struct SearchWorkspaceView: View {
                                                 .font(AppPalette.codeFont(size: 11))
                                                 .foregroundStyle(palette.inkMuted)
                                             Text(cand.term.displayPrimary(language: appState.language))
-                                                .font(AppPalette.compactFont(weight: .medium))
-                                                .foregroundStyle(palette.inkPrimary)
+                                                .font(AppPalette.compactFont(weight: isCandSelected ? .semibold : .medium))
+                                                .foregroundStyle(isCandSelected ? palette.primary : palette.inkPrimary)
                                                 .lineLimit(1)
                                         }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                     }
                                     .buttonStyle(.plain)
-                                    Spacer(minLength: 2)
+                                    .accessibilityIdentifier("search.compound.\(idx).\(cand.term.codeText)")
+
                                     GhostActionButton(
-                                        icon: appState.isPinned(cand.term) ? "bookmark.fill" : "bookmark",
-                                        tint: appState.isPinned(cand.term) ? palette.primary : palette.inkMuted,
-                                        help: "收藏候选"
+                                        icon: "arrow.up.right.square",
+                                        tint: palette.inkMuted,
+                                        help: "在层级树中定位"
                                     ) {
-                                        appState.togglePin(cand.term)
+                                        appState.navigate(to: .term(cand.term), from: .locateInTree)
                                     }
+                                }
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 3)
+                                .interactiveRowStyle(selected: isCandSelected, cornerRadius: AppPalette.radiusXS)
+                                .contextMenu {
+                                    TermContextMenu(appState: appState, term: cand.term)
                                 }
                             }
                         }
                     }
-                    .padding(10)
+                    .padding(9)
                     .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
@@ -571,134 +562,38 @@ struct SearchWorkspaceView: View {
                 }
             }
         }
-        .padding(12)
+        .padding(11)
         .background(p0.bg, in: shape)
         .overlay(shape.strokeBorder(p0.border, lineWidth: 1))
     }
 
-    private func searchHitRow(_ hit: SearchHit) -> some View {
-        let isSelected = appState.search.selectedTermID == hit.term.id
-        return HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    LevelBadge(level: hit.term.level)
-                    CodeChip(code: hit.term.code) {
-                        appState.copyToPasteboard(hit.term.codeText, toastMessage: "已复制代码 \(hit.term.codeText)")
-                    }
-                    Text(hit.term.displayPrimary(language: appState.language))
-                        .font(AppPalette.bodyFont(weight: .semibold))
-                        .foregroundStyle(palette.inkPrimary)
-                        .lineLimit(1)
-                    if let sec = hit.term.displaySecondary(language: appState.language) {
-                        Text(sec)
-                            .font(AppPalette.compactFont())
-                            .foregroundStyle(palette.inkMuted)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 8)
-                    if let soc = hit.primarySOC {
-                        PrimarySOCChip(soc: soc, language: appState.language)
-                    }
-                    Text("\(hit.score) 分")
-                        .font(AppPalette.codeFont(size: 11, weight: .semibold))
-                        .foregroundStyle(hit.isEligibleForExactBatchAccept ? palette.semantic(.ok).fg : palette.inkMuted)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-
-                HStack(spacing: 6) {
-                    SeverityBadge(
-                        severity: hit.isEligibleForExactBatchAccept ? .ok : (hit.matchChannel == .c6 ? .p2 : .p3),
-                        text: hit.matchLabelZh
-                    )
-                    Text(hit.explanationZh)
-                        .font(AppPalette.microFont())
-                        .foregroundStyle(palette.inkMuted)
-                        .lineLimit(1)
-                    if let warning = hit.clinicalWarning {
-                        SeverityBadge(
-                            severity: warning.type.severity,
-                            text: warning.type.labelZh,
-                            icon: warning.type.iconName
-                        )
-                    }
-                    Spacer()
-                }
-            }
-
-            HStack(spacing: 2) {
-                GhostActionButton(icon: "doc.on.doc", help: "复制 8 位代码") {
-                    appState.copyToPasteboard(hit.term.codeText, toastMessage: "已复制代码 \(hit.term.codeText)")
-                }
-                GhostActionButton(
-                    icon: appState.isPinned(hit.term) ? "bookmark.fill" : "bookmark",
-                    tint: appState.isPinned(hit.term) ? palette.primary : palette.inkMuted,
-                    help: "收藏术语"
-                ) {
-                    appState.togglePin(hit.term)
-                }
-            }
-            .padding(.top, 1)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(isSelected ? palette.rowSelected : palette.dataSurface)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            appState.search.selectedTermID = hit.term.id
-            appState.inspect(term: hit.term)
-        }
-    }
-
     @ViewBuilder
     private var advancedResultsContent: some View {
-        if appState.search.advancedHits.isEmpty {
+        if appState.search.isSearching && appState.search.advancedHits.isEmpty {
+            SkeletonRowsPlaceholder(rowCount: 8, compact: false)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        } else if appState.search.advancedHits.isEmpty {
             emptyResultsView(
                 title: "布尔高级搜索",
                 subtitle: "支持 AND / OR / NOT 组合查询，层级多选、SOC 下拉、忽略变音符与非当前术语选项均实时生效。"
             )
         } else {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(appState.search.advancedHits) { term in
-                        let isSelected = appState.search.selectedTermID == term.id
-                        HStack(spacing: 8) {
-                            LevelBadge(level: term.level)
-                            CodeChip(code: term.code) {
-                                appState.copyToPasteboard(term.codeText, toastMessage: "已复制代码 \(term.codeText)")
-                            }
-                            Text(term.displayPrimary(language: appState.language))
-                                .font(AppPalette.bodyFont(weight: .semibold))
-                                .foregroundStyle(palette.inkPrimary)
-                                .lineLimit(1)
-                            if let sec = term.displaySecondary(language: appState.language) {
-                                Text(sec)
-                                    .font(AppPalette.compactFont())
-                                    .foregroundStyle(palette.inkMuted)
-                                    .lineLimit(1)
-                            }
-                            if !term.current {
-                                SeverityBadge(severity: .p1, text: "非当前")
-                            }
-                            Spacer()
-                            if let soc = appState.activeReader?.primarySOC(for: term) {
-                                PrimarySOCChip(soc: soc, language: appState.language)
-                            }
-                            GhostActionButton(
-                                icon: appState.isPinned(term) ? "bookmark.fill" : "bookmark",
-                                tint: appState.isPinned(term) ? palette.primary : palette.inkMuted
-                            ) {
-                                appState.togglePin(term)
-                            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(appState.search.advancedHits) { term in
+                            let isSelected = appState.search.activeSelection == .hit(termID: term.id)
+                            AdvancedHitRowView(appState: appState, term: term, isSelected: isSelected)
+                                .id("search:\(term.id)")
+                            Divider().overlay(palette.borderSubtle)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(isSelected ? palette.rowSelected : palette.dataSurface)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            appState.search.selectedTermID = term.id
-                            appState.inspect(term: term)
-                        }
-                        Divider().overlay(palette.borderSubtle)
+                    }
+                    .padding(.bottom, 12)
+                }
+                .onChange(of: appState.search.scrollRequest) { _, req in
+                    guard let req else { return }
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        proxy.scrollTo(req.targetID, anchor: .center)
                     }
                 }
             }
@@ -720,7 +615,6 @@ struct SearchWorkspaceView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 480)
 
-            // Subtle clickable sample queries
             HStack(spacing: 8) {
                 ForEach(["恶心呕吐", "右侧轻度膝关节疼痛", "ALT升高", "headache"], id: \.self) { sample in
                     Button {
@@ -754,11 +648,225 @@ struct SearchWorkspaceView: View {
         var order: [MatchChannel] = []
         var dict: [MatchChannel: [SearchHit]] = [:]
         for hit in hits {
-            if dict[hit.matchChannel] == nil {
-                order.append(hit.matchChannel)
-            }
+            if dict[hit.matchChannel] == nil { order.append(hit.matchChannel) }
             dict[hit.matchChannel, default: []].append(hit)
         }
         return order.map { ChannelGroup(channel: $0, hits: dict[$0] ?? []) }
+    }
+}
+
+// MARK: - Search Hit Row (clean 2-line hierarchy, deduplicated badges, hover actions)
+private struct SearchHitRowView: View {
+    @Environment(\.palette) private var palette
+    @Bindable var appState: AppState
+    let hit: SearchHit
+    let query: String
+    let coreQuery: String
+    let isSelected: Bool
+    @State private var hovering = false
+
+    private var needsExplanationLine: Bool {
+        hit.isEligibleForExactBatchAccept ||
+        hit.clinicalWarning != nil ||
+        hit.matchChannel == .c2 ||
+        hit.matchChannel == .c3 ||
+        hit.matchChannel == .c4 ||
+        hit.matchChannel == .c6
+    }
+
+    var body: some View {
+        let sec = hit.term.displaySecondary(language: appState.language)
+        return HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    LevelBadge(level: hit.term.level)
+                    CodeChip(code: hit.term.code) {
+                        appState.copyToPasteboard(hit.term.codeText, toastMessage: "已复制代码 \(hit.term.codeText)")
+                    }
+                    HighlightedText(
+                        text: hit.term.displayPrimary(language: appState.language),
+                        query: query,
+                        secondaryQuery: coreQuery,
+                        font: .system(size: 13.5, weight: .semibold),
+                        color: palette.inkPrimary
+                    )
+                    Spacer(minLength: 8)
+                    if let soc = hit.primarySOC {
+                        PrimarySOCChip(soc: soc, language: appState.language)
+                    }
+                    Text("\(hit.score) 分")
+                        .font(AppPalette.codeFont(size: 11, weight: .semibold))
+                        .foregroundStyle(hit.isEligibleForExactBatchAccept ? palette.semantic(.ok).fg : palette.inkMuted)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                if sec != nil || needsExplanationLine {
+                    HStack(spacing: 6) {
+                        if let sec {
+                            HighlightedText(
+                                text: sec,
+                                query: query,
+                                secondaryQuery: coreQuery,
+                                font: AppPalette.compactFont(),
+                                color: palette.inkMuted
+                            )
+                        }
+                        if hit.isEligibleForExactBatchAccept {
+                            SeverityBadge(severity: .ok, text: "精确可接受")
+                        }
+                        if let warning = hit.clinicalWarning {
+                            SeverityBadge(severity: warning.type.severity, text: warning.type.labelZh, icon: warning.type.iconName)
+                        } else if hit.matchChannel == .c2 || hit.matchChannel == .c3 || hit.matchChannel == .c4 || hit.matchChannel == .c6 {
+                            Text(hit.explanationZh)
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkMuted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                    }
+                }
+            }
+
+            HStack(spacing: 2) {
+                GhostActionButton(icon: "arrow.up.right.square", help: "在层级树中定位") {
+                    appState.navigate(to: .term(hit.term), from: .locateInTree)
+                }
+                GhostActionButton(icon: "doc.on.doc", help: "复制 8 位代码") {
+                    appState.copyToPasteboard(hit.term.codeText, toastMessage: "已复制代码 \(hit.term.codeText)")
+                }
+                GhostActionButton(
+                    icon: appState.isPinned(hit.term) ? "bookmark.fill" : "bookmark",
+                    tint: appState.isPinned(hit.term) ? palette.primary : palette.inkMuted,
+                    help: "收藏术语"
+                ) {
+                    appState.togglePin(hit.term)
+                }
+            }
+            .opacity(hovering || isSelected || appState.isPinned(hit.term) ? 1.0 : 0.25)
+            .animation(.easeOut(duration: 0.12), value: hovering)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8.5)
+        .contentShape(Rectangle())
+        .interactiveRowStyle(selected: isSelected, cornerRadius: 0, baseBackground: palette.dataSurface)
+        .onHover { hovering = $0 }
+        .onTapGesture {
+            appState.search.selectHit(termID: hit.term.id)
+            appState.inspect(term: hit.term)
+        }
+        .accessibilityIdentifier("search.hit.\(hit.term.codeText)")
+        .contextMenu {
+            TermContextMenu(appState: appState, term: hit.term)
+        }
+    }
+}
+
+private struct SearchSMQRowView: View {
+    @Environment(\.palette) private var palette
+    @Bindable var appState: AppState
+    let smq: SMQ
+    let query: String
+    let isSelected: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            SMQBadge()
+            Text(smq.codeText)
+                .font(AppPalette.codeFont(size: 11.5))
+                .foregroundStyle(palette.inkMuted)
+                .fixedSize(horizontal: true, vertical: false)
+            HighlightedText(
+                text: smq.displayPrimary(language: appState.language),
+                query: query,
+                font: AppPalette.bodyFont(weight: .medium),
+                color: isSelected ? palette.primary : palette.inkPrimary
+            )
+            if let sec = smq.displaySecondary(language: appState.language) {
+                Text(sec)
+                    .font(AppPalette.compactFont())
+                    .foregroundStyle(palette.inkMuted)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if smq.algorithm.uppercased() == "Y" {
+                SeverityBadge(severity: .p2, text: smq.algorithmLabelZh)
+            }
+            GhostActionButton("浏览成员", icon: "arrow.up.right.square") {
+                appState.navigate(to: .smq(smq.code), from: .searchSMQ)
+            }
+            .opacity(hovering || isSelected ? 1.0 : 0.72)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .contentShape(Rectangle())
+        .interactiveRowStyle(selected: isSelected, cornerRadius: 0, baseBackground: palette.dataSurface)
+        .onHover { hovering = $0 }
+        .onTapGesture {
+            appState.search.selectSMQ(code: smq.code)
+            appState.inspect(smq: smq)
+        }
+        .accessibilityIdentifier("search.smq.\(smq.codeText)")
+        .contextMenu {
+            SMQContextMenu(appState: appState, smq: smq)
+        }
+    }
+}
+
+private struct AdvancedHitRowView: View {
+    @Environment(\.palette) private var palette
+    @Bindable var appState: AppState
+    let term: MedDRATerm
+    let isSelected: Bool
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            LevelBadge(level: term.level)
+            CodeChip(code: term.code) {
+                appState.copyToPasteboard(term.codeText, toastMessage: "已复制代码 \(term.codeText)")
+            }
+            Text(term.displayPrimary(language: appState.language))
+                .font(AppPalette.bodyFont(weight: .semibold))
+                .foregroundStyle(palette.inkPrimary)
+                .lineLimit(1)
+            if let sec = term.displaySecondary(language: appState.language) {
+                Text(sec)
+                    .font(AppPalette.compactFont())
+                    .foregroundStyle(palette.inkMuted)
+                    .lineLimit(1)
+            }
+            if !term.current {
+                SeverityBadge(severity: .p1, text: "非当前")
+            }
+            Spacer()
+            if let soc = appState.activeReader?.primarySOC(for: term) {
+                PrimarySOCChip(soc: soc, language: appState.language)
+            }
+            HStack(spacing: 2) {
+                GhostActionButton(icon: "arrow.up.right.square", help: "在层级树中定位") {
+                    appState.navigate(to: .term(term), from: .locateInTree)
+                }
+                GhostActionButton(
+                    icon: appState.isPinned(term) ? "bookmark.fill" : "bookmark",
+                    tint: appState.isPinned(term) ? palette.primary : palette.inkMuted
+                ) {
+                    appState.togglePin(term)
+                }
+            }
+            .opacity(hovering || isSelected || appState.isPinned(term) ? 1.0 : 0.25)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8.5)
+        .contentShape(Rectangle())
+        .interactiveRowStyle(selected: isSelected, cornerRadius: 0, baseBackground: palette.dataSurface)
+        .onHover { hovering = $0 }
+        .onTapGesture {
+            appState.search.selectHit(termID: term.id)
+            appState.inspect(term: term)
+        }
+        .contextMenu {
+            TermContextMenu(appState: appState, term: term)
+        }
     }
 }

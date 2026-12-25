@@ -91,6 +91,12 @@ struct SettingsSheet: View {
             .background(palette.canvas)
         }
         .frame(width: 820, height: 560)
+        .onAppear {
+            if let initial = ProcessInfo.processInfo.environment["MEDDRA_SETTINGS_INITIAL_TAB"],
+               let tab = SectionTab(rawValue: initial) {
+                selectedSection = tab
+            }
+        }
     }
 
     // MARK: - Dictionary & Cache
@@ -252,7 +258,7 @@ struct SettingsSheet: View {
                             Spacer()
                             Picker("", selection: Binding(
                                 get: { appState.appearance },
-                                set: { appState.appearance = $0; appState.savePreferences() }
+                                set: { appState.setAppearance($0) }
                             )) {
                                 ForEach(AppAppearance.allCases) { item in
                                     Text(item.labelZh).tag(item)
@@ -290,14 +296,17 @@ struct SettingsSheet: View {
 
                 DataReadingSurface(cornerRadius: AppPalette.radiusMD) {
                     VStack(spacing: 0) {
-                        shortcutRow("⌘F / /", "聚焦临床智能检索输入框")
-                        shortcutRow("⌘K", "打开快捷跳转面板（支持 8 位码直达）")
-                        shortcutRow("⌘C", "复制当前选中术语的 8 位 MedDRA 代码")
+                        shortcutRow("⌘⇧L", "一键切换浅色 / 深色外观（顶栏太阳/月亮按钮）")
+                        shortcutRow("⌘[ / ⌘]", "跨工作区或层级树导航后退 / 前进")
+                        shortcutRow("⌥⌘S / ⌥⌘I", "折叠或展开左侧边栏 / 右侧检查器")
+                        shortcutRow("⌘F / /", "聚焦临床智能检索输入框（↓ 直接进入结果）")
+                        shortcutRow("⌘K", "打开快捷跳转面板（↵ 查看 · ⌘↵ 树中定位）")
+                        shortcutRow("⌘C", "复制选中文本；无文本选区时复制 8 位 MedDRA 代码")
                         shortcutRow("⌘1 / ⌘2 / ⌘3", "切换临床检索 / 层级与 SMQ / 批量编码")
-                        shortcutRow("⌘4 / ⌘5 / ⌘,", "打开收藏夹 / 操作历史 / 设置")
-                        shortcutRow("↑ / ↓ 或 J / K", "在检索列表与编码表中上下移动选中行")
+                        shortcutRow("⌘4 / ⌘5 / ⌘,", "打开收藏夹 / 当前会话历史 / 设置")
+                        shortcutRow("↑ / ↓ / ← / →", "检索、树（展开/折叠）、SMQ 与编码表键盘浏览")
                         shortcutRow("A / E / R / U", "批量编码非输入态：接受 / 改码 / 拒绝 / 重置")
-                        shortcutRow("O / D", "批量编码非输入态：展开出现位置 / 跳转术语详情")
+                        shortcutRow("O / D", "批量编码非输入态：展开出现位置 / 展开内嵌右栏详情")
                     }
                 }
             }
@@ -446,7 +455,7 @@ struct SettingsSheet: View {
                         Text("MedDRA 智能编码工作站")
                             .font(AppPalette.titleFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
-                        Text("纯原生 SwiftUI + AppKit · macOS 14+ · Liquid Glass v1.0")
+                        Text("纯原生 SwiftUI + AppKit · macOS 14+ · Liquid Glass v2.0")
                             .font(AppPalette.compactFont())
                             .foregroundStyle(palette.inkMuted)
                     }
@@ -459,7 +468,8 @@ struct SettingsSheet: View {
                             .foregroundStyle(palette.inkPrimary)
                         Text("· 零网络请求、零遥测上报、无需账号登录。")
                         Text("· 对已授权的本地 MedDRA 词典目录严格只读；索引缓存独立保存在系统缓存目录。")
-                        Text("· 导入的 Data Listing 在内存解析并自动丢弃已识别的姓名、证件、电话、邮箱、地址等隐私列，不自动落盘。")
+                        Text("· 自由检索词历史仅保存在当前内存会话中，绝不写入 UserDefaults；收藏夹仅存词典术语/SMQ 代码。")
+                        Text("· 导入的 Data Listing 在内存解析并自动丢弃已识别的姓名、出生日期、证件、电话、邮箱、地址等隐私列，不自动落盘。")
                         Text("· 所有搜索推荐、临床同义规则与批量建议仅供辅助核查，不能替代医学专家人工审阅确认。")
                         Text("· Windows 便携用户可继续沿用 v0.3.3 Release。")
                     }

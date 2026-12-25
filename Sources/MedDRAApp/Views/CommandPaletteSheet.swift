@@ -9,6 +9,7 @@ struct CommandPaletteSheet: View {
 
     @State private var query: String = ""
     @State private var quickHits: [SearchHit] = []
+    @State private var highlightedIndex: Int = 0
     @State private var searchTask: Task<Void, Never>?
 
     var body: some View {
@@ -17,13 +18,27 @@ struct CommandPaletteSheet: View {
                 Image(systemName: "command")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.primary)
-                TextField("输入 8 位 MedDRA 代码直达、快速检索术语，或选择视图与动作…", text: $query)
+                TextField("输入 8 位 MedDRA 代码直达、检索术语（↑/↓ 选择，↵ 打开，⌘↵ 在树中定位）…", text: $query)
                     .textFieldStyle(.plain)
                     .font(AppPalette.bodyFont())
                     .foregroundStyle(palette.inkPrimary)
                     .focused($focused)
                     .onChange(of: query) { _, _ in scheduleLookup() }
-                    .onSubmit { handleSubmit() }
+                    .onSubmit { handleSubmit(locateInTree: false) }
+                    .onKeyPress(.downArrow) {
+                        if !quickHits.isEmpty {
+                            highlightedIndex = min(quickHits.count - 1, highlightedIndex + 1)
+                            return .handled
+                        }
+                        return .ignored
+                    }
+                    .onKeyPress(.upArrow) {
+                        if !quickHits.isEmpty {
+                            highlightedIndex = max(0, highlightedIndex - 1)
+                            return .handled
+                        }
+                        return .ignored
+                    }
                 GhostActionButton("Esc", help: "关闭") { dismiss() }
             }
             .padding(.horizontal, 14)
@@ -32,70 +47,85 @@ struct CommandPaletteSheet: View {
 
             Divider().overlay(palette.borderSubtle)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if !quickHits.isEmpty {
-                        sectionTitle("快速匹配术语")
-                        ForEach(quickHits, id: \.term.id) { hit in
-                            Button {
-                                appState.activeTab = .search
-                                appState.inspect(term: hit.term)
-                                dismiss()
-                            } label: {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if !quickHits.isEmpty {
+                            HStack {
+                                sectionTitle("快速匹配术语")
+                                Spacer()
+                                Text("↵ 查看 · ⌘↵ 树中定位")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(palette.inkTertiary)
+                            }
+                            ForEach(Array(quickHits.enumerated()), id: \.element.term.id) { idx, hit in
+                                let isHighlighted = idx == highlightedIndex
                                 HStack(spacing: 8) {
                                     LevelBadge(level: hit.term.level)
                                     Text(hit.term.codeText)
                                         .font(AppPalette.codeFont(size: 11.5))
                                         .foregroundStyle(palette.inkMuted)
                                     Text(hit.term.displayPrimary(language: appState.language))
-                                        .font(AppPalette.compactFont(weight: .medium))
-                                        .foregroundStyle(palette.inkPrimary)
+                                        .font(AppPalette.compactFont(weight: isHighlighted ? .semibold : .medium))
+                                        .foregroundStyle(isHighlighted ? palette.primary : palette.inkPrimary)
                                         .lineLimit(1)
                                     Spacer()
                                     if let soc = hit.primarySOC {
                                         PrimarySOCChip(soc: soc, language: appState.language)
                                     }
+                                    GhostActionButton(icon: "arrow.up.right.square", help: "在层级树中定位") {
+                                        appState.navigate(to: .term(hit.term), from: .commandPalette)
+                                        dismiss()
+                                    }
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
-                                .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                                .contentShape(Rectangle())
+                                .interactiveRowStyle(selected: isHighlighted, cornerRadius: AppPalette.radiusSM, baseBackground: palette.dataSurface)
+                                .id("cp:\(idx)")
+                                .onTapGesture {
+                                    openTermPreservingWorkspace(hit.term, forceTree: false)
+                                }
                             }
-                            .buttonStyle(.plain)
+                        }
+
+                        sectionTitle("切换工作区与快捷动作")
+                        paletteRow("临床多维检索", shortcut: "⌘1", icon: "magnifyingglass") {
+                            appState.activeTab = .search; dismiss()
+                        }
+                        paletteRow("官方序 5 级树与 SMQ 浏览", shortcut: "⌘2", icon: "list.bullet.indent") {
+                            appState.activeTab = .browse; dismiss()
+                        }
+                        paletteRow("Data Listing 批量编码工作台", shortcut: "⌘3", icon: "tablecells.badge.ellipsis") {
+                            appState.activeTab = .coding; dismiss()
+                        }
+                        paletteRow("导入 Data Listing 文件…", shortcut: "⌘I", icon: "square.and.arrow.down") {
+                            appState.activeTab = .coding; dismiss(); appState.importListingFile()
+                        }
+                        paletteRow("打开收藏夹", shortcut: "⌘4", icon: "bookmark") {
+                            appState.binHistoryTab = .bin; appState.showBinAndHistory = true; dismiss()
+                        }
+                        paletteRow("打开操作历史（当前会话）", shortcut: "⌘5", icon: "clock.arrow.circlepath") {
+                            appState.binHistoryTab = .history; appState.showBinAndHistory = true; dismiss()
+                        }
+                        paletteRow("切换浅色 / 深色外观", shortcut: "⌘⇧L", icon: palette.isDark ? "sun.max" : "moon.stars") {
+                            appState.toggleLightDarkAppearance(currentResolvedScheme: palette.scheme)
+                            dismiss()
+                        }
+                        paletteRow("打开设置与临床规则检视器", shortcut: "⌘,", icon: "gearshape") {
+                            appState.showSettings = true; dismiss()
                         }
                     }
-
-                    sectionTitle("切换工作区与快捷动作")
-                    paletteRow("临床多维检索", shortcut: "⌘1", icon: "magnifyingglass") {
-                        appState.activeTab = .search; dismiss()
-                    }
-                    paletteRow("官方序 5 级树与 SMQ 浏览", shortcut: "⌘2", icon: "list.bullet.indent") {
-                        appState.activeTab = .browse; dismiss()
-                    }
-                    paletteRow("Data Listing 批量编码工作台", shortcut: "⌘3", icon: "tablecells.badge.ellipsis") {
-                        appState.activeTab = .coding; dismiss()
-                    }
-                    paletteRow("导入 Data Listing 文件…", shortcut: "⌘I", icon: "square.and.arrow.down") {
-                        appState.activeTab = .coding; dismiss(); appState.importListingFile()
-                    }
-                    paletteRow("打开收藏夹 (Research Bin)", shortcut: "⌘4", icon: "bookmark") {
-                        appState.binHistoryTab = .bin; appState.showBinAndHistory = true; dismiss()
-                    }
-                    paletteRow("打开操作历史", shortcut: "⌘5", icon: "clock.arrow.circlepath") {
-                        appState.binHistoryTab = .history; appState.showBinAndHistory = true; dismiss()
-                    }
-                    paletteRow("切换浅色 / 深色外观", shortcut: "", icon: "circle.lefthalf.filled") {
-                        appState.appearance = appState.appearance == .dark ? .light : .dark
-                        appState.savePreferences()
-                        dismiss()
-                    }
-                    paletteRow("打开设置与临床规则检视器", shortcut: "⌘,", icon: "gearshape") {
-                        appState.showSettings = true; dismiss()
+                    .padding(12)
+                }
+                .onChange(of: highlightedIndex) { _, newIdx in
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        proxy.scrollTo("cp:\(newIdx)", anchor: .center)
                     }
                 }
-                .padding(12)
             }
         }
-        .frame(width: 580, height: 440)
+        .frame(width: 600, height: 450)
         .background(palette.canvas)
         .onAppear { focused = true }
     }
@@ -130,7 +160,8 @@ struct CommandPaletteSheet: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+            .contentShape(Rectangle())
+            .interactiveRowStyle(selected: false, cornerRadius: AppPalette.radiusSM, baseBackground: palette.dataSurface)
             .overlay(
                 RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
                     .strokeBorder(palette.borderSubtle, lineWidth: 0.75)
@@ -141,6 +172,7 @@ struct CommandPaletteSheet: View {
 
     private func scheduleLookup() {
         searchTask?.cancel()
+        highlightedIndex = 0
         guard let engine = appState.searchEngine else { return }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard q.count >= 2 else { quickHits = []; return }
@@ -153,23 +185,39 @@ struct CommandPaletteSheet: View {
                 return engine.search(q, options: opts).hits
             }.value
             guard !Task.isCancelled else { return }
-            await MainActor.run { quickHits = hits }
+            await MainActor.run {
+                quickHits = hits
+                highlightedIndex = 0
+            }
         }
     }
 
-    private func handleSubmit() {
+    private func openTermPreservingWorkspace(_ term: MedDRATerm, forceTree: Bool) {
+        if forceTree || appState.activeTab == .browse {
+            appState.navigate(to: .term(term), from: .commandPalette)
+        } else if appState.activeTab == .coding {
+            appState.inspect(term: term)
+            appState.coding.showEmbeddedInspector = true
+        } else {
+            appState.search.selectHit(termID: term.id, scroll: true)
+            appState.inspect(term: term)
+        }
+        dismiss()
+    }
+
+    private func handleSubmit(locateInTree: Bool) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        if q.count == 8, q.allSatisfy(\.isNumber), let code = UInt32(q), let term = appState.activeReader?.terms(code: code).first {
-            appState.activeTab = .search
-            appState.inspect(term: term)
-            dismiss()
+        let cmdHeld = NSApp.currentEvent?.modifierFlags.contains(.command) == true
+        let forceTree = locateInTree || cmdHeld
+
+        if q.count == 8, q.allSatisfy(\.isNumber), let code = UInt32(q),
+           let term = appState.activeReader?.terms(code: code).first {
+            openTermPreservingWorkspace(term, forceTree: forceTree)
             return
         }
-        if let first = quickHits.first {
-            appState.activeTab = .search
-            appState.inspect(term: first.term)
-            dismiss()
+        if quickHits.indices.contains(highlightedIndex) {
+            openTermPreservingWorkspace(quickHits[highlightedIndex].term, forceTree: forceTree)
         } else {
             appState.activeTab = .search
             appState.search.query = q

@@ -85,7 +85,24 @@ enum BinHistoryTab: String, CaseIterable, Identifiable {
     }
 }
 
-enum CodingFilter: String, CaseIterable, Identifiable {
+enum BrowseGridViewMode: String, CaseIterable, Codable, Identifiable {
+    case grid, list
+    var id: String { rawValue }
+    var labelZh: String {
+        switch self {
+        case .grid: return "网格"
+        case .list: return "列表"
+        }
+    }
+    var iconName: String {
+        switch self {
+        case .grid: return "square.grid.2x2"
+        case .list: return "list.bullet"
+        }
+    }
+}
+
+enum CodingStatusFilter: String, CaseIterable, Identifiable {
     case all, pending, accepted, modified, rejected, querySplit, warningsOrCompound
     var id: String { rawValue }
     var labelZh: String {
@@ -98,6 +115,65 @@ enum CodingFilter: String, CaseIterable, Identifiable {
         case .querySplit: return "待质疑/拆分"
         case .warningsOrCompound: return "含警示/复合"
         }
+    }
+    var coreState: ReviewState? {
+        switch self {
+        case .pending: return .pending
+        case .accepted: return .accepted
+        case .modified: return .modified
+        case .rejected: return .rejected
+        case .querySplit: return .querySplit
+        case .all, .warningsOrCompound: return nil
+        }
+    }
+}
+
+enum CodingRiskFilter: String, CaseIterable, Identifiable {
+    case all, compound, crossSOC, nonCurrent, ambiguous, eligibleExact
+    var id: String { rawValue }
+    var labelZh: String {
+        switch self {
+        case .all: return "全部风险"
+        case .compound: return "复合不良事件"
+        case .crossSOC: return "跨 SOC 警示"
+        case .nonCurrent: return "非当前 LLT"
+        case .ambiguous: return "歧义 / 过度编码"
+        case .eligibleExact: return "可批量精确接受"
+        }
+    }
+}
+
+enum CodingSortColumn: String, CaseIterable, Identifiable {
+    case source, state, rawTerm, codingType, occurrenceCount, score, primarySOC
+    var id: String { rawValue }
+    var labelZh: String {
+        switch self {
+        case .source: return "源表顺序"
+        case .state: return "状态"
+        case .rawTerm: return "原始表述"
+        case .codingType: return "类型"
+        case .occurrenceCount: return "频次"
+        case .score: return "分值"
+        case .primarySOC: return "主 SOC"
+        }
+    }
+}
+
+struct CodingColumnWidths: Codable, Equatable {
+    var status: Double = 88
+    var verbatim: Double = 165
+    var type: Double = 46
+    var llt: Double = 240
+    var reason: Double = 155
+    var actions: Double = 168
+
+    mutating func clamp() {
+        status = min(max(status, 80), 150)
+        verbatim = min(max(verbatim, 150), 420)
+        type = min(max(type, 44), 90)
+        llt = min(max(llt, 220), 520)
+        reason = min(max(reason, 140), 360)
+        actions = min(max(actions, 148), 240)
     }
 }
 
@@ -115,6 +191,7 @@ struct PinnedItem: Codable, Identifiable, Equatable {
     let zh: String
     let en: String
     let addedAt: Date
+    var groupTag: String? = nil
 
     var level: TermLevel? { isSMQ ? nil : TermLevel(rawValue: levelRaw) }
     var shortBadge: String { isSMQ ? "SMQ" : (level?.shortCode ?? "PT") }
@@ -197,12 +274,72 @@ struct StoredPreferences: Codable {
     var language: TermLanguage = .bilingual
     var inspectorWidth: Double = 380
     var browseSidebarWidth: Double = 276
+    var browseGridViewMode: BrowseGridViewMode = .grid
+    var showBrowseSidebar: Bool = true
+    var showInspector: Bool = true
+    var codingColumnWidths: CodingColumnWidths = CodingColumnWidths()
     var pinnedItems: [PinnedItem] = []
+    /// Retained only for decoding compatibility; never persisted on save (privacy hardening).
     var historyItems: [HistoryItem] = []
+
+    enum CodingKeys: String, CodingKey {
+        case rootPaths, lastSelectedVersion, appearance, language
+        case inspectorWidth, browseSidebarWidth, browseGridViewMode
+        case showBrowseSidebar, showInspector, codingColumnWidths
+        case pinnedItems, historyItems
+    }
+
+    init() {}
+
+    init(
+        rootPaths: [String] = [],
+        lastSelectedVersion: String? = nil,
+        appearance: AppAppearance = .system,
+        language: TermLanguage = .bilingual,
+        inspectorWidth: Double = 380,
+        browseSidebarWidth: Double = 276,
+        browseGridViewMode: BrowseGridViewMode = .grid,
+        showBrowseSidebar: Bool = true,
+        showInspector: Bool = true,
+        codingColumnWidths: CodingColumnWidths = CodingColumnWidths(),
+        pinnedItems: [PinnedItem] = [],
+        historyItems: [HistoryItem] = []
+    ) {
+        self.rootPaths = rootPaths
+        self.lastSelectedVersion = lastSelectedVersion
+        self.appearance = appearance
+        self.language = language
+        self.inspectorWidth = inspectorWidth
+        self.browseSidebarWidth = browseSidebarWidth
+        self.browseGridViewMode = browseGridViewMode
+        self.showBrowseSidebar = showBrowseSidebar
+        self.showInspector = showInspector
+        self.codingColumnWidths = codingColumnWidths
+        self.pinnedItems = pinnedItems
+        self.historyItems = historyItems
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        rootPaths = try c.decodeIfPresent([String].self, forKey: .rootPaths) ?? []
+        lastSelectedVersion = try c.decodeIfPresent(String.self, forKey: .lastSelectedVersion)
+        appearance = try c.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system
+        language = try c.decodeIfPresent(TermLanguage.self, forKey: .language) ?? .bilingual
+        inspectorWidth = try c.decodeIfPresent(Double.self, forKey: .inspectorWidth) ?? 380
+        browseSidebarWidth = try c.decodeIfPresent(Double.self, forKey: .browseSidebarWidth) ?? 276
+        browseGridViewMode = try c.decodeIfPresent(BrowseGridViewMode.self, forKey: .browseGridViewMode) ?? .grid
+        showBrowseSidebar = try c.decodeIfPresent(Bool.self, forKey: .showBrowseSidebar) ?? true
+        showInspector = try c.decodeIfPresent(Bool.self, forKey: .showInspector) ?? true
+        var widths = try c.decodeIfPresent(CodingColumnWidths.self, forKey: .codingColumnWidths) ?? CodingColumnWidths()
+        widths.clamp()
+        codingColumnWidths = widths
+        pinnedItems = try c.decodeIfPresent([PinnedItem].self, forKey: .pinnedItems) ?? []
+        historyItems = [] // Drop any legacy persisted search queries on load.
+    }
 }
 
 /// Stores ONLY non-sensitive UI preferences & dictionary bookmarks.
-/// Never persists Data Listing data, subject records, or coding decisions.
+/// Never persists Data Listing data, subject records, coding decisions, or free-text search history.
 final class PreferencesStore {
     private let key = "com.meddrabrowser.preferences.v1"
     private let ephemeral: Bool
@@ -222,7 +359,9 @@ final class PreferencesStore {
 
     func save(_ prefs: StoredPreferences) {
         guard !ephemeral else { return }
-        if let encoded = try? JSONEncoder().encode(prefs) {
+        var sanitized = prefs
+        sanitized.historyItems = []
+        if let encoded = try? JSONEncoder().encode(sanitized) {
             UserDefaults.standard.set(encoded, forKey: key)
         }
     }

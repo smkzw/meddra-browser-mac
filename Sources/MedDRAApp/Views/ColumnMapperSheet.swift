@@ -7,11 +7,25 @@ struct ColumnMapperSheet: View {
     @Bindable var appState: AppState
 
     @State private var selectedSheetName: String = ""
+    @State private var sheetSearch: String = ""
+    @State private var onlyCandidateSheets: Bool = false
     @State private var codingMap: [ColumnReference: CodingType] = [:]
     @State private var metaSet: Set<ColumnReference> = []
 
+    private var selectedSheetNames: Set<String> {
+        Set(codingMap.keys.map(\.sheetName))
+    }
+
+    private var unverifiedSelectedSheets: Set<String> {
+        guard let doc = appState.coding.document else { return [] }
+        let selected = selectedSheetNames
+        return Set(doc.summaries.filter { selected.contains($0.name) && !$0.headersVerified }.map(\.name))
+    }
+
     var body: some View {
         let doc = appState.coding.document
+        let needsPrepare = !unverifiedSelectedSheets.isEmpty
+
         VStack(spacing: 0) {
             // Header
             HStack {
@@ -20,23 +34,67 @@ struct ColumnMapperSheet: View {
                         .font(AppPalette.titleFont(weight: .semibold))
                         .foregroundStyle(palette.inkPrimary)
                     if let doc {
-                        Text("源文件：\(doc.sourceFilename) · 隐私列（姓名/证件/电话/邮箱/地址等）已自动屏蔽且不可恢复")
+                        Text("源文件：\(doc.sourceFilename) · 共 \(doc.summaries.count) 个工作表 · 隐私列（姓名/出生日期/证件/电话/邮箱/地址等）已锁定")
                             .font(AppPalette.compactFont())
                             .foregroundStyle(palette.inkMuted)
                     }
                 }
                 Spacer()
-                GhostActionButton(icon: "xmark", help: "关闭") { dismiss() }
+                GhostActionButton(icon: "xmark", help: "关闭") {
+                    appState.coding.clearDocumentIfNoSession()
+                    dismiss()
+                }
             }
             .padding(16)
 
             Divider().overlay(palette.borderSubtle)
 
             if let doc, !doc.summaries.isEmpty {
+                let filteredSummaries = doc.summaries.filter { sheet in
+                    let hasCandidate = sheet.columns.contains { $0.role == .recommendedTerm || $0.role == .requiresExplicitSelection } || codingMap.keys.contains { $0.sheetName == sheet.name }
+                    if onlyCandidateSheets && !hasCandidate { return false }
+                    let q = sheetSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard !q.isEmpty else { return true }
+                    return sheet.name.lowercased().contains(q)
+                }
+
+                // Multi-sheet filter bar (handles up to 256 sheets cleanly)
+                if doc.summaries.count > 6 {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 11))
+                                .foregroundStyle(palette.inkMuted)
+                            TextField("筛选工作表名（共 \(doc.summaries.count) 个）…", text: $sheetSearch)
+                                .textFieldStyle(.plain)
+                                .font(AppPalette.compactFont())
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(width: 240, height: 26)
+                        .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
+                        )
+
+                        Toggle("仅看含候选编码列的工作表", isOn: $onlyCandidateSheets)
+                            .toggleStyle(.checkbox)
+                            .font(AppPalette.microFont())
+                            .controlSize(.small)
+
+                        Spacer()
+                        Text("已筛选 \(filteredSummaries.count) / \(doc.summaries.count)")
+                            .font(AppPalette.codeFont(size: 10.5))
+                            .foregroundStyle(palette.inkMuted)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                }
+
                 // Sheet Tabs
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
-                        ForEach(doc.summaries, id: \.name) { sheet in
+                        ForEach(filteredSummaries, id: \.name) { sheet in
                             let active = selectedSheetName == sheet.name
                             let codingCount = codingMap.keys.filter { $0.sheetName == sheet.name }.count
                             Button {
@@ -45,16 +103,21 @@ struct ColumnMapperSheet: View {
                                 HStack(spacing: 5) {
                                     Text(sheet.name)
                                         .font(AppPalette.compactFont(weight: active ? .semibold : .medium))
-                                    Text("\(sheet.dataRowCount) 行")
+                                    Text(sheet.rowCountIsComplete ? "\(sheet.dataRowCount) 行" : "预览 \(sheet.dataRowCount) 行")
                                         .font(AppPalette.codeFont(size: 10.5))
                                         .foregroundStyle(palette.inkMuted)
                                     if codingCount > 0 {
-                                        Text("\(codingCount) 编码列")
+                                        Text("\(codingCount) 列")
                                             .font(.system(size: 10, weight: .semibold))
                                             .foregroundStyle(palette.primary)
                                             .padding(.horizontal, 5)
                                             .padding(.vertical, 1)
                                             .background(palette.primaryTint, in: Capsule())
+                                    }
+                                    if sheet.requiresHeaderConfirmation {
+                                        SeverityBadge(severity: .p2, text: "待校验")
+                                    } else if sheet.headersVerified {
+                                        SeverityBadge(severity: .ok, text: "已校验")
                                     }
                                     if sheet.headerRows.count > 1 {
                                         SeverityBadge(severity: .p3, text: "双行表头")
@@ -79,11 +142,27 @@ struct ColumnMapperSheet: View {
                 Divider().overlay(palette.borderSubtle)
 
                 if let sheet = doc.summaries.first(where: { $0.name == selectedSheetName }) {
+                    if !sheet.headersVerified {
+                        HStack(spacing: 6) {
+                            Image(systemName: "info.circle.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.semantic(.p2).fg)
+                            Text("当前为快速预览窗口（前 32 行）。选中所需编码列后点击右下角「校验所选表头」，将读取合并单元格并重新执行隐私核查。")
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkBody)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 7)
+                        .background(palette.semantic(.p2).bg.opacity(palette.isDark ? 0.55 : 0.75))
+                        Divider().overlay(palette.borderSubtle)
+                    }
+
                     HStack(spacing: 10) {
                         Text("列号").frame(width: 44, alignment: .leading)
-                        Text("表头名称 / OID").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("设为待编码列及类型").frame(width: 190, alignment: .leading)
-                        Text("溯源字段").frame(width: 90, alignment: .center)
+                        Text("表头名称 / OID / 字段角色").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("设为待编码列及类型").frame(width: 200, alignment: .leading)
+                        Text("溯源字段").frame(width: 82, alignment: .center)
                     }
                     .font(AppPalette.compactFont(weight: .semibold))
                     .foregroundStyle(palette.inkMuted)
@@ -111,10 +190,13 @@ struct ColumnMapperSheet: View {
                                             Text(col.displayName)
                                                 .font(AppPalette.bodyFont(weight: .medium))
                                                 .foregroundStyle(col.isSensitive ? palette.inkTertiary : palette.inkPrimary)
-                                            if col.isSensitive {
-                                                SeverityBadge(severity: .p1, text: "隐私列已锁定", icon: "lock.fill")
-                                            } else if col.suggestedCodingType != nil {
-                                                SeverityBadge(severity: .ok, text: "自动识别")
+                                                .lineLimit(1)
+                                            if let sev = col.role.severity {
+                                                SeverityBadge(
+                                                    severity: sev,
+                                                    text: col.role.labelZh,
+                                                    icon: col.isSensitive ? "lock.fill" : nil
+                                                )
                                             }
                                         }
                                         if let oid = col.oid, oid != col.name {
@@ -129,7 +211,7 @@ struct ColumnMapperSheet: View {
                                         Text("不可用于编码")
                                             .font(AppPalette.microFont())
                                             .foregroundStyle(palette.inkTertiary)
-                                            .frame(width: 190, alignment: .leading)
+                                            .frame(width: 200, alignment: .leading)
                                     } else {
                                         HStack(spacing: 6) {
                                             Toggle("", isOn: Binding(
@@ -155,14 +237,14 @@ struct ColumnMapperSheet: View {
                                                     }
                                                 }
                                                 .labelsHidden()
-                                                .frame(width: 140)
+                                                .frame(width: 148)
                                             } else {
-                                                Text("不编码")
+                                                Text(col.role == .existingCoding ? "参考列（不编码）" : "不编码")
                                                     .font(AppPalette.microFont())
                                                     .foregroundStyle(palette.inkTertiary)
                                             }
                                         }
-                                        .frame(width: 190, alignment: .leading)
+                                        .frame(width: 200, alignment: .leading)
                                     }
 
                                     Group {
@@ -180,7 +262,7 @@ struct ColumnMapperSheet: View {
                                             .toggleStyle(.checkbox)
                                         }
                                     }
-                                    .frame(width: 90, alignment: .center)
+                                    .frame(width: 82, alignment: .center)
                                 }
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 8)
@@ -200,31 +282,60 @@ struct ColumnMapperSheet: View {
 
             Divider().overlay(palette.borderSubtle)
 
-            // Footer
+            // Footer: Stage 1 (prepareSelection) -> Stage 2 (extract)
             HStack {
-                Text("已选 \(codingMap.count) 个待编码列 · \(metaSet.count) 个非隐私溯源列（重提后将创建新会话并清空旧决定）")
+                Text("已选 \(codingMap.count) 个待编码列 · \(metaSet.count) 个溯源列")
                     .font(AppPalette.compactFont())
                     .foregroundStyle(palette.inkMuted)
                 Spacer()
-                SecondaryActionButton(title: "取消") { dismiss() }
-                PrimaryActionButton(title: "应用并重新提取", icon: "checkmark") {
-                    let overrides = codingMap.map { ColumnOverride(sheetName: $0.key.sheetName, columnIndex: $0.key.columnIndex, codingType: $0.value) }
-                        .sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
-                    let metas = metaSet.sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
-                    Task { await appState.applyColumnMapping(overrides: overrides, metaColumns: metas) }
+                SecondaryActionButton(title: "取消") {
+                    appState.coding.clearDocumentIfNoSession()
+                    dismiss()
                 }
-                .disabled(codingMap.isEmpty)
+                if needsPrepare {
+                    PrimaryActionButton(
+                        title: appState.coding.isPreparingSelection ? "正在校验表头…" : "校验所选表头 (\(unverifiedSelectedSheets.count))",
+                        icon: "checkmark.shield"
+                    ) {
+                        let sheetsToPrepare = unverifiedSelectedSheets
+                        Task {
+                            if let prepared = await appState.prepareSelectedSheets(sheetsToPrepare) {
+                                // Drop any column that became sensitive after merge propagation.
+                                let colLookup = Dictionary(uniqueKeysWithValues: prepared.summaries.flatMap { s in
+                                    s.columns.map { (ColumnReference(sheetName: s.name, columnIndex: $0.index), $0) }
+                                })
+                                codingMap = codingMap.filter { ref, _ in !(colLookup[ref]?.isSensitive ?? false) }
+                                metaSet = metaSet.filter { ref in !(colLookup[ref]?.isSensitive ?? false) }
+                            }
+                        }
+                    }
+                    .disabled(codingMap.isEmpty || appState.coding.isPreparingSelection)
+                    .accessibilityIdentifier("mapper.prepareButton")
+                } else {
+                    PrimaryActionButton(
+                        title: appState.coding.isImporting ? "提取中…" : "确认映射并提取术语",
+                        icon: "checkmark"
+                    ) {
+                        let overrides = codingMap.map { ColumnOverride(sheetName: $0.key.sheetName, columnIndex: $0.key.columnIndex, codingType: $0.value) }
+                            .sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
+                        let metas = metaSet.sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
+                        Task { await appState.applyColumnMapping(overrides: overrides, metaColumns: metas) }
+                    }
+                    .disabled(codingMap.isEmpty || appState.coding.isImporting)
+                    .accessibilityIdentifier("mapper.extractButton")
+                }
             }
             .padding(14)
             .background(palette.dataSubtle)
         }
-        .frame(width: 820, height: 560)
+        .frame(width: 880, height: 590)
         .background(palette.canvas)
         .onAppear {
             if let doc = appState.coding.document {
-                selectedSheetName = doc.summaries.first?.name ?? ""
-                let currentOverrides = appState.coding.snapshot?.columnOverrides ?? doc.suggestedColumns
-                let currentMetas = appState.coding.snapshot?.selectedMetaColumns ?? doc.suggestedMetaColumns
+                let suggested = doc.suggestedColumns
+                selectedSheetName = suggested.first?.sheetName ?? doc.summaries.first?.name ?? ""
+                let currentOverrides = appState.coding.hasActiveSession ? appState.coding.columnOverrides : suggested
+                let currentMetas = appState.coding.hasActiveSession ? appState.coding.selectedMetaColumns : doc.suggestedMetaColumns
                 codingMap = Dictionary(uniqueKeysWithValues: currentOverrides.map { ($0.reference, $0.codingType) })
                 metaSet = Set(currentMetas)
             }

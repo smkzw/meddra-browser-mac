@@ -5,7 +5,7 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct UITermPage {
+struct UITermPage: Sendable {
     let items: [MedDRATerm]
     let total: Int
     static let empty = UITermPage(items: [], total: 0)
@@ -38,12 +38,15 @@ final class SearchState {
 
     var response: SearchResponse?
     var advancedHits: [MedDRATerm] = []
+    var activeSelection: SearchSelection?
     var selectedTermID: String?
+    var scrollRequest: ScrollRequest?
     var isSearching: Bool = false
     var elapsedMs: Double = 0
     var socChoices: [MedDRATerm] = []
 
     @ObservationIgnored var searchTask: Task<Void, Never>?
+    @ObservationIgnored var searchGeneration: UInt64 = 0
 
     var displayedTerms: [MedDRATerm] {
         switch mode {
@@ -52,168 +55,583 @@ final class SearchState {
         }
     }
 
+    func selectHit(termID: String, scroll: Bool = false) {
+        activeSelection = .hit(termID: termID)
+        selectedTermID = termID
+        if scroll {
+            scrollRequest = ScrollRequest(targetID: "search:\(termID)")
+        }
+    }
+
+    func selectCompoundCandidate(segmentIndex: Int, termID: String) {
+        activeSelection = .compoundCandidate(segmentIndex: segmentIndex, termID: termID)
+        selectedTermID = nil
+    }
+
+    func selectSMQ(code: UInt32) {
+        activeSelection = .smq(code: code)
+        selectedTermID = nil
+    }
+
     func cancel() {
         searchTask?.cancel()
         searchTask = nil
     }
+
+    func resetForDictionaryChange(reader: Mdx2Reader) {
+        cancel()
+        searchGeneration &+= 1
+        socChoices = reader.roots()
+        response = nil
+        advancedHits = []
+        activeSelection = nil
+        selectedTermID = nil
+        isSearching = false
+        elapsedMs = 0
+    }
 }
 
-// MARK: - Browse Workspace State (5-level official tree + SMQ list)
+// MARK: - Browse Workspace State (Flat Virtualized 5-level Tree + Ranked SMQ Single Source)
 @MainActor
 @Observable
 final class BrowseState {
     var subMode: BrowseSubMode = .tree
     var includeNonCurrent: Bool = false
     var roots: [MedDRATerm] = []
-    var expandedNodeIDs: Set<String> = []
-    var childrenPages: [String: UITermPage] = [:]
-    var loadingNodeIDs: Set<String> = []
-    var selectedTreeTerm: MedDRATerm?
 
-    // Center drill-down grid
+    // Path-keyed tree state (eliminates multi-axial SOC expansion collisions & AnyView recursion)
+    var expandedPathKeys: Set<String> = []
+    var childrenPages: [String: UITermPage] = [:]
+    var loadingPathKeys: Set<String> = []
+    var selectedTreePathKey: String?
+    var selectedTreeTerm: MedDRATerm?
+    var activePathContext: HierarchyPath?
+    var flattenedRows: [FlattenedTreeRow] = []
+    var treeScrollRequest: ScrollRequest?
+    var flashingTreePathKey: String?
+
+    // Center drill-down grid / list & LLT sibling view
     var breadcrumb: [MedDRATerm] = []
+    var breadcrumbPathKeys: [String] = []
     var gridPage: UITermPage?
     var gridOffset: Int = 0
+    var gridViewMode: BrowseGridViewMode = .grid
+    var showingLLTSiblingsParentPT: MedDRATerm?
+    var highlightedSiblingLLTID: String?
+    var centerScrollRequest: ScrollRequest?
+    var childCountCache: [String: Int] = [:]
+    var isLoadingGrid: Bool = false
     let pageSize: Int = 50
 
-    // SMQ browsing
+    // SMQ browsing (single source of truth shared with center SMQDetailView)
     var smqQuery: String = ""
-    var smqList: [SMQ] = []
+    var smqHits: [SMQSearchHit] = []
+    var smqList: [SMQ] { smqHits.map(\.smq) }
     var selectedSMQ: SMQ?
+    var selectedSMQMemberKey: String?
     var smqScopeFilter: Int? = nil
     var smqCategoryFilter: String? = nil
     var smqMembersPage: SMQMemberPage?
     var smqMembersOffset: Int = 0
     var isLoadingSMQ: Bool = false
+    var isLoadingSMQMembers: Bool = false
+    var smqScrollRequest: ScrollRequest?
+    var flashingSMQCode: UInt32?
+    var smqOriginTerm: MedDRATerm?
 
+    @ObservationIgnored private var treeGeneration: UInt64 = 0
+    @ObservationIgnored private var gridGeneration: UInt64 = 0
+    @ObservationIgnored private var smqListGeneration: UInt64 = 0
+    @ObservationIgnored private var smqMembersGeneration: UInt64 = 0
+    @ObservationIgnored private var revealTask: Task<Void, Never>?
     @ObservationIgnored private var smqTask: Task<Void, Never>?
+    @ObservationIgnored private var smqMembersTask: Task<Void, Never>?
+    @ObservationIgnored private var gridTask: Task<Void, Never>?
+    @ObservationIgnored private var flashClearTask: Task<Void, Never>?
+    @ObservationIgnored private var smqFlashClearTask: Task<Void, Never>?
+    @ObservationIgnored private var countTask: Task<Void, Never>?
 
-    /// Strictly clears all tree expansion/pagination caches and breadcrumb stack on dictionary switch.
     func resetForDictionaryChange(reader: Mdx2Reader) {
+        revealTask?.cancel()
         smqTask?.cancel()
-        expandedNodeIDs.removeAll()
+        smqMembersTask?.cancel()
+        gridTask?.cancel()
+        flashClearTask?.cancel()
+        smqFlashClearTask?.cancel()
+        countTask?.cancel()
+        treeGeneration &+= 1
+        gridGeneration &+= 1
+        smqListGeneration &+= 1
+        smqMembersGeneration &+= 1
+
+        expandedPathKeys.removeAll()
         childrenPages.removeAll()
-        loadingNodeIDs.removeAll()
+        loadingPathKeys.removeAll()
+        childCountCache.removeAll()
+        selectedTreePathKey = nil
         selectedTreeTerm = nil
+        activePathContext = nil
+        flashingTreePathKey = nil
         breadcrumb.removeAll()
+        breadcrumbPathKeys.removeAll()
+        showingLLTSiblingsParentPT = nil
+        highlightedSiblingLLTID = nil
         gridOffset = 0
+        isLoadingGrid = false
+
         selectedSMQ = nil
+        selectedSMQMemberKey = nil
         smqMembersPage = nil
         smqMembersOffset = 0
+        smqHits = []
+        smqOriginTerm = nil
+        flashingSMQCode = nil
+        isLoadingSMQMembers = false
+
         roots = reader.roots()
-        gridPage = UITermPage(items: Array(roots.prefix(pageSize)), total: roots.count)
+        rebuildFlattenedRows()
+        let rootPage = UITermPage(items: Array(roots.prefix(pageSize)), total: roots.count)
+        gridPage = rootPage
+        prefetchChildCounts(for: rootPage.items, reader: reader)
         reloadSMQList(reader: reader)
     }
 
-    func toggleExpand(_ node: MedDRATerm, reader: Mdx2Reader) {
-        if expandedNodeIDs.contains(node.id) {
-            expandedNodeIDs.remove(node.id)
+    func rebuildFlattenedRows() {
+        var rows: [FlattenedTreeRow] = []
+        rows.reserveCapacity(roots.count + expandedPathKeys.count * 12)
+
+        func visit(node: MedDRATerm, chain: [MedDRATerm], depth: Int) {
+            let key = TreeNodeInstanceID.makePathKey(chain: chain)
+            let canExpand = node.level != .llt
+            let isExpanded = expandedPathKeys.contains(key)
+            let isLoading = loadingPathKeys.contains(key)
+            let page = childrenPages[key]
+            rows.append(
+                FlattenedTreeRow(
+                    id: key,
+                    depth: depth,
+                    chain: chain,
+                    kind: .node(
+                        term: node,
+                        canExpand: canExpand,
+                        isExpanded: isExpanded,
+                        isLoading: isLoading,
+                        loadedCount: page?.items.count ?? 0,
+                        totalCount: page?.total ?? childCountCache[node.id]
+                    )
+                )
+            )
+            if isExpanded, let page {
+                for child in page.items {
+                    visit(node: child, chain: chain + [child], depth: depth + 1)
+                }
+                if page.items.count < page.total {
+                    rows.append(
+                        FlattenedTreeRow(
+                            id: "\(key)#more",
+                            depth: depth + 1,
+                            chain: chain,
+                            kind: .loadMore(
+                                parentPathKey: key,
+                                parentTerm: node,
+                                shown: page.items.count,
+                                total: page.total
+                            )
+                        )
+                    )
+                }
+            }
+        }
+
+        for soc in roots {
+            visit(node: soc, chain: [soc], depth: 0)
+        }
+        flattenedRows = rows
+    }
+
+    func toggleExpand(pathKey: String, node: MedDRATerm, reader: Mdx2Reader) {
+        guard node.level != .llt else { return }
+        if expandedPathKeys.contains(pathKey) {
+            expandedPathKeys.remove(pathKey)
+            rebuildFlattenedRows()
         } else {
-            expandedNodeIDs.insert(node.id)
-            if childrenPages[node.id] == nil {
-                loadChildren(of: node, offset: 0, reader: reader)
+            expandedPathKeys.insert(pathKey)
+            rebuildFlattenedRows()
+            if childrenPages[pathKey] == nil {
+                loadChildren(pathKey: pathKey, of: node, offset: 0, reader: reader)
             }
         }
     }
 
-    func loadChildren(of node: MedDRATerm, offset: Int, reader: Mdx2Reader) {
+    func expandAllChildren(pathKey: String, node: MedDRATerm, reader: Mdx2Reader) {
+        guard node.level != .llt else { return }
+        expandedPathKeys.insert(pathKey)
+        rebuildFlattenedRows()
+        if childrenPages[pathKey] == nil {
+            loadChildren(pathKey: pathKey, of: node, offset: 0, reader: reader)
+        }
+    }
+
+    func collapseSubtree(pathKey: String) {
+        expandedPathKeys.remove(pathKey)
+        let prefix = pathKey + "/"
+        expandedPathKeys = expandedPathKeys.filter { !$0.hasPrefix(prefix) }
+        rebuildFlattenedRows()
+    }
+
+    func loadChildren(pathKey: String, of node: MedDRATerm, offset: Int, reader: Mdx2Reader) {
         guard node.level != .llt else { return }
         let includeNC = includeNonCurrent
-        let nodeID = node.id
         let size = pageSize
-        loadingNodeIDs.insert(nodeID)
+        let gen = treeGeneration
+        let expectedIdentity = DictionaryIdentity(reader: reader)
+        loadingPathKeys.insert(pathKey)
+        rebuildFlattenedRows()
+
         Task {
             let page = await Task.detached(priority: .userInitiated) {
                 reader.children(of: node, offset: offset, limit: size, includeNonCurrent: includeNC)
             }.value
             await MainActor.run {
-                self.loadingNodeIDs.remove(nodeID)
+                guard self.treeGeneration == gen,
+                      DictionaryIdentity(reader: reader) == expectedIdentity else { return }
+                self.loadingPathKeys.remove(pathKey)
+                self.childCountCache[node.id] = page.total
                 if offset == 0 {
-                    self.childrenPages[nodeID] = UITermPage(page)
-                } else if let existing = self.childrenPages[nodeID] {
+                    self.childrenPages[pathKey] = UITermPage(page)
+                } else if let existing = self.childrenPages[pathKey] {
                     let existingIDs = Set(existing.items.map(\.id))
                     let appended = page.items.filter { !existingIDs.contains($0.id) }
-                    self.childrenPages[nodeID] = UITermPage(items: existing.items + appended, total: page.total)
+                    self.childrenPages[pathKey] = UITermPage(items: existing.items + appended, total: page.total)
                 } else {
-                    self.childrenPages[nodeID] = UITermPage(page)
+                    self.childrenPages[pathKey] = UITermPage(page)
                 }
+                self.rebuildFlattenedRows()
             }
         }
     }
 
     func navigateToRoot(reader: Mdx2Reader) {
+        revealTask?.cancel()
+        gridTask?.cancel()
+        treeGeneration &+= 1
+        gridGeneration &+= 1
         breadcrumb.removeAll()
+        breadcrumbPathKeys.removeAll()
+        selectedTreePathKey = nil
         selectedTreeTerm = nil
+        activePathContext = nil
+        showingLLTSiblingsParentPT = nil
+        highlightedSiblingLLTID = nil
+        flashingTreePathKey = nil
         gridOffset = 0
         roots = reader.roots()
-        gridPage = UITermPage(items: Array(roots.prefix(pageSize)), total: roots.count)
+        rebuildFlattenedRows()
+        let rootPage = UITermPage(items: Array(roots.prefix(pageSize)), total: roots.count)
+        gridPage = rootPage
+        if let first = roots.first {
+            treeScrollRequest = ScrollRequest(targetID: TreeNodeInstanceID.makePathKey(chain: [first]), flash: false)
+        }
+        prefetchChildCounts(for: rootPage.items, reader: reader)
     }
 
-    func drillInto(_ term: MedDRATerm, reader: Mdx2Reader) {
+    /// Selects a specific node instance inside the left tree without jumping branches.
+    func selectTreeRow(chain: [MedDRATerm], reader: Mdx2Reader, expandIfNeeded: Bool = false) {
+        guard let term = chain.last else { return }
+        let key = TreeNodeInstanceID.makePathKey(chain: chain)
+        selectedTreePathKey = key
         selectedTreeTerm = term
-        if let idx = breadcrumb.firstIndex(where: { $0.id == term.id }) {
-            breadcrumb = Array(breadcrumb.prefix(idx + 1))
-        } else {
-            breadcrumb.append(term)
-        }
-        gridOffset = 0
-        if term.level == .llt {
-            gridPage = .empty
-            return
-        }
-        loadGridPage(parent: term, offset: 0, reader: reader)
-    }
-
-    func selectFromTree(_ term: MedDRATerm, reader: Mdx2Reader) {
-        selectedTreeTerm = term
-        if term.level == .soc {
-            breadcrumb = [term]
-            gridOffset = 0
+        breadcrumb = chain
+        breadcrumbPathKeys = chain.indices.map { TreeNodeInstanceID.makePathKey(chain: Array(chain[0...$0])) }
+        if term.level != .llt {
+            showingLLTSiblingsParentPT = nil
+            highlightedSiblingLLTID = nil
             loadGridPage(parent: term, offset: 0, reader: reader)
-        } else {
-            let paths = reader.paths(for: term)
-            if let primary = paths.first {
-                var chain: [MedDRATerm] = [primary.soc]
-                if term.level.rawValue >= TermLevel.hlgt.rawValue { chain.append(primary.hlgt) }
-                if term.level.rawValue >= TermLevel.hlt.rawValue { chain.append(primary.hlt) }
-                if term.level.rawValue >= TermLevel.pt.rawValue { chain.append(primary.pt) }
-                if term.level == .llt { chain.append(term) }
-                breadcrumb = chain
-            } else {
-                breadcrumb = [term]
+            if expandIfNeeded && !expandedPathKeys.contains(key) {
+                toggleExpand(pathKey: key, node: term, reader: reader)
             }
-            gridOffset = 0
-            if term.level == .llt {
-                gridPage = .empty
-            } else {
-                loadGridPage(parent: term, offset: 0, reader: reader)
+        } else if chain.count >= 2 {
+            let parentPT = chain[chain.count - 2]
+            loadLLTSiblings(parentPT: parentPT, highlightLLT: term, reader: reader)
+        }
+        // Keep activePathContext aligned with selected branch when possible
+        let expectedSOC = chain.first?.code
+        if let existing = activePathContext, existing.soc.code != expectedSOC {
+            Task {
+                let firstMatching = await Task.detached(priority: .userInitiated) {
+                    reader.pathsPage(for: term, offset: 0, limit: 20).items.first { $0.soc.code == expectedSOC }
+                }.value
+                await MainActor.run {
+                    if self.selectedTreePathKey == key {
+                        self.activePathContext = firstMatching
+                    }
+                }
+            }
+        }
+    }
+
+    /// Core unified reveal algorithm for all 17 click sources: preserves secondary SOC paths,
+    /// jumps straight to child offsets beyond 50 via reader.indexOfChild, expands ancestors,
+    /// centers scroll with a 0.8s cobalt flash, and populates sibling LLTs at the leaf level.
+    func revealInTree(
+        term: MedDRATerm,
+        preferredPath: HierarchyPath? = nil,
+        reader: Mdx2Reader,
+        onNotice: ((String) -> Void)? = nil
+    ) {
+        revealTask?.cancel()
+        treeGeneration &+= 1
+        let gen = treeGeneration
+        let expectedIdentity = DictionaryIdentity(reader: reader)
+
+        if !term.current && !includeNonCurrent {
+            includeNonCurrent = true
+            onNotice?("已自动显示非当前术语以定位 \(term.codeText)")
+        }
+        let includeNC = includeNonCurrent
+        let size = pageSize
+        let existingPages = childrenPages
+
+        revealTask = Task {
+            let payload = await Task.detached(priority: .userInitiated) { () -> ([MedDRATerm], HierarchyPath?, [String: UITermPage], UITermPage, Int, MedDRATerm?) in
+                // Step 1: resolve exact branch (preserving preferredPath including secondary SOC!)
+                let resolvedPath: HierarchyPath?
+                if let preferredPath, preferredPath.chain(upTo: term.level).last?.id == term.id {
+                    resolvedPath = preferredPath
+                } else {
+                    resolvedPath = reader.pathsPage(for: term, offset: 0, limit: 1).items.first
+                }
+                let chain: [MedDRATerm]
+                if term.level == .soc {
+                    chain = [term]
+                } else if let resolvedPath {
+                    chain = resolvedPath.chain(upTo: term.level)
+                } else {
+                    chain = [term]
+                }
+
+                // Step 2: ensure every ancestor is loaded far enough to include the next child
+                var updatedPages = [String: UITermPage]()
+                if chain.count >= 2 {
+                    for i in 0..<(chain.count - 1) {
+                        let parent = chain[i]
+                        let child = chain[i + 1]
+                        let parentKey = TreeNodeInstanceID.makePathKey(chain: Array(chain[0...i]))
+                        var loaded = existingPages[parentKey]?.items ?? []
+                        var total = existingPages[parentKey]?.total ?? 0
+                        if !loaded.contains(where: { $0.id == child.id }) {
+                            let childIdx = reader.indexOfChild(child, under: parent, includeNonCurrent: includeNC) ?? 0
+                            let needed = ((childIdx / size) + 1) * size
+                            var offset = loaded.count
+                            if existingPages[parentKey] == nil {
+                                offset = 0
+                                loaded = []
+                            }
+                            var fetched = loaded
+                            var seen = Set(fetched.map(\.id))
+                            while offset < needed {
+                                if Task.isCancelled { break }
+                                let step = min(1000, needed - offset)
+                                let page = reader.children(of: parent, offset: offset, limit: step, includeNonCurrent: includeNC)
+                                total = page.total
+                                if page.items.isEmpty { break }
+                                for item in page.items where seen.insert(item.id).inserted {
+                                    fetched.append(item)
+                                }
+                                offset += page.items.count
+                                if offset >= total { break }
+                            }
+                            updatedPages[parentKey] = UITermPage(items: fetched, total: total)
+                        }
+                    }
+                }
+
+                // Step 3: populate center pane (sibling LLTs when target is LLT)
+                if term.level == .llt, chain.count >= 2 {
+                    let parentPT = chain[chain.count - 2]
+                    let siblingIdx = reader.indexOfChild(term, under: parentPT, includeNonCurrent: includeNC) ?? 0
+                    let pageOffset = (siblingIdx / size) * size
+                    let page = reader.children(of: parentPT, offset: pageOffset, limit: size, includeNonCurrent: includeNC)
+                    return (chain, resolvedPath, updatedPages, UITermPage(page), pageOffset, parentPT)
+                } else {
+                    let page = reader.children(of: term, offset: 0, limit: size, includeNonCurrent: includeNC)
+                    return (chain, resolvedPath, updatedPages, UITermPage(page), 0, nil)
+                }
+            }.value
+
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.treeGeneration == gen,
+                      DictionaryIdentity(reader: reader) == expectedIdentity else { return }
+                let (chain, resolvedPath, updatedPages, centerPage, centerOffset, siblingParentPT) = payload
+                for (key, page) in updatedPages {
+                    self.childrenPages[key] = page
+                    if let parentNode = chain.first(where: { _ in true }), !page.items.isEmpty {
+                        _ = parentNode
+                    }
+                }
+                if chain.count >= 2 {
+                    for i in 0..<(chain.count - 1) {
+                        let ancestorKey = TreeNodeInstanceID.makePathKey(chain: Array(chain[0...i]))
+                        self.expandedPathKeys.insert(ancestorKey)
+                        if let page = self.childrenPages[ancestorKey] {
+                            self.childCountCache[chain[i].id] = page.total
+                        }
+                    }
+                }
+                let targetKey = TreeNodeInstanceID.makePathKey(chain: chain)
+                self.selectedTreePathKey = targetKey
+                self.selectedTreeTerm = term
+                self.activePathContext = resolvedPath
+                self.breadcrumb = chain
+                self.breadcrumbPathKeys = chain.indices.map { TreeNodeInstanceID.makePathKey(chain: Array(chain[0...$0])) }
+                self.rebuildFlattenedRows()
+                self.triggerTreeFlash(pathKey: targetKey)
+                self.treeScrollRequest = ScrollRequest(targetID: targetKey, flash: true)
+
+                self.showingLLTSiblingsParentPT = siblingParentPT
+                self.highlightedSiblingLLTID = siblingParentPT != nil ? term.id : nil
+                self.gridOffset = centerOffset
+                self.gridPage = centerPage
+                self.isLoadingGrid = false
+                if siblingParentPT != nil {
+                    self.centerScrollRequest = ScrollRequest(targetID: "center:\(term.id)", flash: true)
+                } else if let first = centerPage.items.first {
+                    self.centerScrollRequest = ScrollRequest(targetID: "center:\(first.id)", flash: false)
+                    self.prefetchChildCounts(for: centerPage.items, reader: reader)
+                }
+            }
+        }
+    }
+
+    private func triggerTreeFlash(pathKey: String) {
+        flashClearTask?.cancel()
+        flashingTreePathKey = pathKey
+        flashClearTask = Task {
+            try? await Task.sleep(for: .milliseconds(850))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if self.flashingTreePathKey == pathKey {
+                    self.flashingTreePathKey = nil
+                }
+            }
+        }
+    }
+
+    private func triggerSMQFlash(code: UInt32) {
+        smqFlashClearTask?.cancel()
+        flashingSMQCode = code
+        smqFlashClearTask = Task {
+            try? await Task.sleep(for: .milliseconds(850))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if self.flashingSMQCode == code {
+                    self.flashingSMQCode = nil
+                }
             }
         }
     }
 
     func loadGridPage(parent: MedDRATerm, offset: Int, reader: Mdx2Reader) {
+        gridTask?.cancel()
+        gridGeneration &+= 1
+        let gen = gridGeneration
+        let expectedIdentity = DictionaryIdentity(reader: reader)
         let includeNC = includeNonCurrent
         let size = pageSize
-        Task {
+        isLoadingGrid = true
+        gridTask = Task {
             let page = await Task.detached(priority: .userInitiated) {
                 reader.children(of: parent, offset: offset, limit: size, includeNonCurrent: includeNC)
             }.value
+            guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard self.gridGeneration == gen,
+                      DictionaryIdentity(reader: reader) == expectedIdentity else { return }
+                self.isLoadingGrid = false
+                self.showingLLTSiblingsParentPT = nil
+                self.highlightedSiblingLLTID = nil
                 self.gridOffset = offset
                 self.gridPage = UITermPage(page)
+                self.childCountCache[parent.id] = page.total
+                self.prefetchChildCounts(for: page.items, reader: reader)
+            }
+        }
+    }
+
+    func loadLLTSiblings(parentPT: MedDRATerm, highlightLLT: MedDRATerm, reader: Mdx2Reader) {
+        gridTask?.cancel()
+        gridGeneration &+= 1
+        let gen = gridGeneration
+        let expectedIdentity = DictionaryIdentity(reader: reader)
+        let includeNC = includeNonCurrent
+        let size = pageSize
+        isLoadingGrid = true
+        gridTask = Task {
+            let payload = await Task.detached(priority: .userInitiated) { () -> (TermPage, Int) in
+                let idx = reader.indexOfChild(highlightLLT, under: parentPT, includeNonCurrent: includeNC) ?? 0
+                let offset = (idx / size) * size
+                return (reader.children(of: parentPT, offset: offset, limit: size, includeNonCurrent: includeNC), offset)
+            }.value
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.gridGeneration == gen,
+                      DictionaryIdentity(reader: reader) == expectedIdentity else { return }
+                self.isLoadingGrid = false
+                self.showingLLTSiblingsParentPT = parentPT
+                self.highlightedSiblingLLTID = highlightLLT.id
+                self.gridOffset = payload.1
+                self.gridPage = UITermPage(payload.0)
+                self.centerScrollRequest = ScrollRequest(targetID: "center:\(highlightLLT.id)", flash: true)
+            }
+        }
+    }
+
+    private func prefetchChildCounts(for items: [MedDRATerm], reader: Mdx2Reader) {
+        let missing = items.filter { $0.level != .llt && childCountCache[$0.id] == nil }
+        guard !missing.isEmpty else { return }
+        let includeNC = includeNonCurrent
+        let expectedIdentity = DictionaryIdentity(reader: reader)
+        countTask?.cancel()
+        countTask = Task {
+            let counts = await Task.detached(priority: .utility) { () -> [String: Int] in
+                var map = [String: Int]()
+                for item in missing {
+                    if Task.isCancelled { break }
+                    map[item.id] = reader.children(of: item, offset: 0, limit: 0, includeNonCurrent: includeNC).total
+                }
+                return map
+            }.value
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard DictionaryIdentity(reader: reader) == expectedIdentity else { return }
+                for (id, total) in counts {
+                    self.childCountCache[id] = total
+                }
             }
         }
     }
 
     func refreshAfterNonCurrentToggle(reader: Mdx2Reader) {
+        childCountCache.removeAll()
         childrenPages.removeAll()
-        for nodeID in expandedNodeIDs {
-            if let node = findLoadedTerm(id: nodeID, reader: reader) {
-                loadChildren(of: node, offset: 0, reader: reader)
+        let activeRows = flattenedRows.filter {
+            if case .node(_, _, let expanded, _, _, _) = $0.kind { return expanded }
+            return false
+        }
+        for row in activeRows {
+            if let term = row.term {
+                loadChildren(pathKey: row.id, of: term, offset: 0, reader: reader)
             }
         }
-        if let parent = breadcrumb.last {
+        if let siblingParent = showingLLTSiblingsParentPT, let llt = selectedTreeTerm, llt.level == .llt {
+            loadLLTSiblings(parentPT: siblingParent, highlightLLT: llt, reader: reader)
+        } else if let parent = breadcrumb.last {
             loadGridPage(parent: parent, offset: 0, reader: reader)
+        } else {
+            let rootPage = UITermPage(items: Array(roots.prefix(pageSize)), total: roots.count)
+            gridPage = rootPage
+            prefetchChildCounts(for: rootPage.items, reader: reader)
         }
         reloadSMQList(reader: reader)
         if let smq = selectedSMQ {
@@ -221,34 +639,28 @@ final class BrowseState {
         }
     }
 
-    private func findLoadedTerm(id: String, reader: Mdx2Reader) -> MedDRATerm? {
-        if let r = roots.first(where: { $0.id == id }) { return r }
-        for page in childrenPages.values {
-            if let hit = page.items.first(where: { $0.id == id }) { return hit }
-        }
-        let parts = id.split(separator: ":")
-        if parts.count == 2, let lvl = UInt32(parts[0]), let code = UInt32(parts[1]), let level = TermLevel(rawValue: lvl) {
-            return reader.term(code: code, level: level)
-        }
-        return nil
-    }
-
-    func reloadSMQList(reader: Mdx2Reader) {
+    func reloadSMQList(reader: Mdx2Reader, preserveSelection: Bool = true) {
         smqTask?.cancel()
+        smqListGeneration &+= 1
+        let gen = smqListGeneration
+        let expectedIdentity = DictionaryIdentity(reader: reader)
         let query = smqQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         let includeNC = includeNonCurrent
         isLoadingSMQ = true
         smqTask = Task {
-            let list = await Task.detached(priority: .userInitiated) {
-                reader.searchSMQ(query, includeNonCurrent: includeNC)
+            let hits = await Task.detached(priority: .userInitiated) {
+                reader.searchSMQRanked(query, includeNonCurrent: includeNC)
             }.value
             guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard self.smqListGeneration == gen,
+                      DictionaryIdentity(reader: reader) == expectedIdentity else { return }
                 self.isLoadingSMQ = false
-                self.smqList = list
-                if let current = self.selectedSMQ, let updated = list.first(where: { $0.code == current.code }) {
+                self.smqHits = hits
+                if preserveSelection, let current = self.selectedSMQ,
+                   let updated = hits.first(where: { $0.smq.code == current.code })?.smq {
                     self.selectedSMQ = updated
-                } else if self.selectedSMQ == nil, let first = list.first {
+                } else if self.selectedSMQ == nil, let first = hits.first?.smq {
                     self.selectedSMQ = first
                     self.loadSMQMembers(code: first.code, offset: 0, reader: reader)
                 }
@@ -256,22 +668,108 @@ final class BrowseState {
         }
     }
 
-    func selectSMQ(_ smq: SMQ, reader: Mdx2Reader) {
+    func selectSMQ(_ smq: SMQ, reader: Mdx2Reader, scroll: Bool = false) {
         selectedSMQ = smq
+        selectedSMQMemberKey = nil
         smqMembersOffset = 0
+        if scroll {
+            smqScrollRequest = ScrollRequest(targetID: "smq:\(smq.code)", flash: true)
+            triggerSMQFlash(code: smq.code)
+        }
         loadSMQMembers(code: smq.code, offset: 0, reader: reader)
     }
 
+    func revealSMQ(
+        code: UInt32,
+        reader: Mdx2Reader,
+        originTerm: MedDRATerm? = nil,
+        onNotice: ((String) -> Void)? = nil
+    ) {
+        subMode = .smq
+        if let originTerm {
+            smqOriginTerm = originTerm
+        }
+        smqTask?.cancel()
+        smqListGeneration &+= 1
+        let gen = smqListGeneration
+        let expectedIdentity = DictionaryIdentity(reader: reader)
+        let currentQuery = smqQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentIncludeNC = includeNonCurrent
+
+        isLoadingSMQ = true
+        smqTask = Task {
+            let outcome = await Task.detached(priority: .userInitiated) { () -> (SMQ?, [SMQSearchHit], Bool, Bool) in
+                var includeNC = currentIncludeNC
+                var target = reader.smq(code: code, includeNonCurrent: includeNC)
+                var enabledNC = false
+                if target == nil {
+                    target = reader.smq(code: code, includeNonCurrent: true)
+                    if target != nil {
+                        includeNC = true
+                        enabledNC = true
+                    }
+                }
+                var hits = reader.searchSMQRanked(currentQuery, includeNonCurrent: includeNC)
+                var clearedFilter = false
+                if !currentQuery.isEmpty && !hits.contains(where: { $0.smq.code == code }) {
+                    hits = reader.searchSMQRanked("", includeNonCurrent: includeNC)
+                    clearedFilter = true
+                }
+                return (target, hits, clearedFilter, enabledNC)
+            }.value
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.smqListGeneration == gen,
+                      DictionaryIdentity(reader: reader) == expectedIdentity else { return }
+                self.isLoadingSMQ = false
+                let (target, hits, clearedFilter, enabledNC) = outcome
+                if enabledNC {
+                    self.includeNonCurrent = true
+                }
+                if clearedFilter {
+                    self.smqQuery = ""
+                }
+                self.smqHits = hits
+                if let target {
+                    self.selectedSMQ = target
+                    self.selectedSMQMemberKey = nil
+                    self.smqScopeFilter = nil
+                    self.smqCategoryFilter = nil
+                    self.smqMembersOffset = 0
+                    self.smqScrollRequest = ScrollRequest(targetID: "smq:\(target.code)", flash: true)
+                    self.triggerSMQFlash(code: target.code)
+                    self.loadSMQMembers(code: target.code, offset: 0, reader: reader)
+                }
+                if clearedFilter && enabledNC {
+                    onNotice?("已重置 SMQ 筛选并显示非活动 SMQ 以定位 \(code)")
+                } else if clearedFilter {
+                    onNotice?("已重置 SMQ 筛选以定位 SMQ \(code)")
+                } else if enabledNC {
+                    onNotice?("已自动显示非活动 SMQ 以定位 SMQ \(code)")
+                }
+            }
+        }
+    }
+
     func loadSMQMembers(code: UInt32, offset: Int, reader: Mdx2Reader) {
+        smqMembersTask?.cancel()
+        smqMembersGeneration &+= 1
+        let gen = smqMembersGeneration
+        let expectedIdentity = DictionaryIdentity(reader: reader)
         let scope = smqScopeFilter
         let category = smqCategoryFilter
         let includeNC = includeNonCurrent
         let size = pageSize
-        Task {
+        isLoadingSMQMembers = true
+        smqMembersTask = Task {
             let page = await Task.detached(priority: .userInitiated) {
                 reader.smqMembers(code: code, offset: offset, limit: size, scope: scope, category: category, includeNonCurrent: includeNC)
             }.value
+            guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard self.smqMembersGeneration == gen,
+                      DictionaryIdentity(reader: reader) == expectedIdentity else { return }
+                self.isLoadingSMQMembers = false
                 self.smqMembersOffset = offset
                 self.smqMembersPage = page
             }
@@ -279,78 +777,457 @@ final class BrowseState {
     }
 }
 
-// MARK: - Batch Coding Workspace State
+// MARK: - Batch Coding Workspace State (Sprint V2-1 streaming, paging & atomic bundle APIs)
 @MainActor
 @Observable
 final class CodingState {
     var document: ListingDocument?
+    var lastListingURL: URL?
     var session: CodingSession?
-    var snapshot: CodingSnapshot?
+    var summary: CodingSummary?
+    var sourceFilename: String = ""
+    var boundDictionary: DictionaryIdentity?
+    var sessionStatus: CodingSessionStatus = .ready
+    var columnOverrides: [ColumnOverride] = []
+    var selectedMetaColumns: [ColumnReference] = []
+
     var hasUnsavedHumanEdits: Bool = false
     var humanEditRevision: UInt64 = 0
 
     var isImporting: Bool = false
+    var isPreparingSelection: Bool = false
     var isSuggesting: Bool = false
+    var isLoadingPage: Bool = false
     var suggestionProgress: UISuggestionProgress?
 
-    var filter: CodingFilter = .all
+    // Paging & multi-dimensional filtering
+    var statusFilter: CodingStatusFilter = .all
+    var codingTypeFilter: CodingType? = nil
+    var riskFilter: CodingRiskFilter = .all
+    var socFilter: UInt32? = nil
     var tableSearch: String = ""
-    var selectedTermID: String?
-    var expandedOccurrenceIDs: Set<String> = []
+    var sortColumn: CodingSortColumn = .source
+    var sortAscending: Bool = true
+    var currentPage: Int = 0
+    var pageSize: Int = 50
+    var totalFilteredRows: Int = 0
+    var pagedRows: [CodingRowDisplayModel] = []
+    var availableSOCCodes: [UInt32] = []
 
+    // Multi-selection & inline expansion
+    var selectedTermID: String?
+    var selectedRowIDs: Set<String> = []
+    var lastClickedRowID: String?
+    var expandedOccurrenceIDs: Set<String> = []
+    var occurrencesPages: [String: UIOccurrencePage] = [:]
+    var loadingOccurrenceIDs: Set<String> = []
+    var scrollRequest: ScrollRequest?
+
+    // Embedded inspector & sheets
+    var showEmbeddedInspector: Bool = false
     var showColumnMapper: Bool = false
-    var recodeTarget: CodingItem?
+    var recodeTarget: RecodeTarget?
     var showBatchAcceptSheet: Bool = false
+    var showBatchNoteSheet: Bool = false
+    var showExportSummarySheet: Bool = false
     var draftMismatch: (mismatch: DraftMismatch, isVersionMismatch: Bool)?
     var lastBatchResult: BatchAcceptanceResult?
-    var importError: String?
+    var diagnosticBanner: (title: String, detail: String, severity: SeverityLevel)?
+    var columnWidths: CodingColumnWidths = CodingColumnWidths()
 
     @ObservationIgnored var suggestTask: Task<Void, Never>?
+    @ObservationIgnored var pageTask: Task<Void, Never>?
+    @ObservationIgnored private var pageGeneration: UInt64 = 0
+    @ObservationIgnored private var suggestionMap: [String: SearchResponse] = [:]
+    @ObservationIgnored private var allRowModels: [CodingRowDisplayModel] = []
 
-    var filteredItems: [CodingItem] {
-        guard let items = snapshot?.items else { return [] }
-        let q = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return items.filter { item in
-            let matchesFilter: Bool
-            switch filter {
-            case .all: matchesFilter = true
-            case .pending: matchesFilter = item.decision.state == .pending
-            case .accepted: matchesFilter = item.decision.state == .accepted
-            case .modified: matchesFilter = item.decision.state == .modified
-            case .rejected: matchesFilter = item.decision.state == .rejected
-            case .querySplit: matchesFilter = item.decision.state == .querySplit
-            case .warningsOrCompound:
-                matchesFilter = item.suggestion?.compoundAlert != nil ||
-                    item.suggestion?.hits.contains(where: { $0.clinicalWarning != nil }) == true
-            }
-            guard matchesFilter else { return false }
-            guard !q.isEmpty else { return true }
-            if item.term.rawTerm.lowercased().contains(q) { return true }
-            if item.term.codingType.rawValue.lowercased().contains(q) { return true }
-            if let llt = item.decision.lltCode, String(llt).contains(q) { return true }
-            if let hit = item.suggestion?.hits.first {
-                if String(hit.term.code).contains(q) || hit.term.zh.lowercased().contains(q) || hit.term.en.lowercased().contains(q) {
-                    return true
-                }
-            }
-            return false
-        }
+    var hasActiveSession: Bool { session != nil && summary != nil }
+
+    var activeExtraFilterCount: Int {
+        var count = 0
+        if statusFilter != .all { count += 1 }
+        if codingTypeFilter != nil { count += 1 }
+        if riskFilter != .all { count += 1 }
+        if socFilter != nil { count += 1 }
+        if !tableSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { count += 1 }
+        return count
     }
 
-    var selectedItem: CodingItem? {
+    var selectedModel: CodingRowDisplayModel? {
         guard let id = selectedTermID else { return nil }
-        return snapshot?.items.first(where: { $0.term.id == id })
+        return pagedRows.first(where: { $0.id == id }) ?? allRowModels.first(where: { $0.id == id })
     }
 
     var hasExportableCodedRows: Bool {
-        guard let summary = snapshot?.summary else { return false }
+        guard let summary else { return false }
         return (summary.accepted + summary.modified) > 0
+    }
+
+    func suggestion(for termID: String) -> SearchResponse? {
+        suggestionMap[termID]
     }
 
     func cancelSuggestion() {
         suggestTask?.cancel()
         suggestTask = nil
     }
+
+    func clearDocumentIfNoSession() {
+        if session == nil {
+            document = nil
+        }
+    }
+
+    func clearExtraFilters() {
+        statusFilter = .all
+        codingTypeFilter = nil
+        riskFilter = .all
+        socFilter = nil
+        tableSearch = ""
+        currentPage = 0
+    }
+
+    func toggleSort(column: CodingSortColumn) {
+        if sortColumn == column {
+            sortAscending.toggle()
+        } else {
+            sortColumn = column
+            sortAscending = true
+        }
+        currentPage = 0
+    }
+
+    func resetSessionUI() {
+        cancelSuggestion()
+        pageTask?.cancel()
+        pageGeneration &+= 1
+        session = nil
+        summary = nil
+        sourceFilename = ""
+        boundDictionary = nil
+        sessionStatus = .ready
+        columnOverrides = []
+        selectedMetaColumns = []
+        pagedRows = []
+        allRowModels = []
+        suggestionMap.removeAll()
+        totalFilteredRows = 0
+        currentPage = 0
+        availableSOCCodes = []
+        selectedTermID = nil
+        selectedRowIDs.removeAll()
+        lastClickedRowID = nil
+        expandedOccurrenceIDs.removeAll()
+        occurrencesPages.removeAll()
+        loadingOccurrenceIDs.removeAll()
+        hasUnsavedHumanEdits = false
+        lastBatchResult = nil
+    }
+
+    /// Synchronizes summary, metadata, and precomputed display models from the session actor.
+    func refreshFromSession(reader: Mdx2Reader, rebuildSuggestionsCache: Bool = true) async {
+        guard let session else { return }
+        let expectedIdentity = DictionaryIdentity(reader: reader)
+        let snap = await session.snapshot()
+        let isDirty = await session.isDirty
+        guard DictionaryIdentity(reader: reader) == expectedIdentity else { return }
+
+        summary = snap.summary
+        sourceFilename = snap.sourceFilename
+        boundDictionary = snap.dictionary
+        sessionStatus = snap.status
+        columnOverrides = snap.columnOverrides
+        selectedMetaColumns = snap.selectedMetaColumns
+        hasUnsavedHumanEdits = isDirty
+
+        if rebuildSuggestionsCache {
+            var sMap = [String: SearchResponse]()
+            sMap.reserveCapacity(snap.items.count)
+            for item in snap.items {
+                if let resp = item.suggestion {
+                    sMap[item.term.id] = resp
+                }
+            }
+            suggestionMap = sMap
+        }
+
+        let currentSuggestions = suggestionMap
+        let models = Task.detached(priority: .userInitiated) { () -> ([CodingRowDisplayModel], [UInt32]) in
+            var socSet = Set<UInt32>()
+            var result: [CodingRowDisplayModel] = []
+            result.reserveCapacity(snap.items.count)
+            for (idx, item) in snap.items.enumerated() {
+                let sug = currentSuggestions[item.term.id] ?? item.suggestion
+                let isCompound = sug?.compoundAlert != nil
+                let topHit = sug?.hits.first
+                let llt = item.decision.lltCode.flatMap { reader.term(code: $0, level: .llt) } ?? topHit?.term
+                let pt = llt.flatMap { reader.term(code: $0.parentPT, level: .pt) }
+                let soc = llt.flatMap { reader.primarySOC(for: $0) } ?? topHit?.primarySOC
+                if let soc { socSet.insert(soc.code) }
+                let warnings = sug?.hits.compactMap { $0.clinicalWarning?.type } ?? []
+                let uniqueWarnings = warnings.reduce(into: [ClinicalWarningType]()) { acc, w in
+                    if !acc.contains(w) { acc.append(w) }
+                }
+                let isEligible = item.decision.state == .pending && !isCompound && (sug?.hits.contains(where: \.isEligibleForExactBatchAccept) == true)
+                result.append(
+                    CodingRowDisplayModel(
+                        id: item.term.id,
+                        rawTerm: item.term.rawTerm,
+                        codingType: item.term.codingType,
+                        occurrenceCount: item.term.occurrences.count,
+                        decision: item.decision,
+                        displayLLT: llt,
+                        displayPT: pt,
+                        displaySOC: soc,
+                        suggestion: sug,
+                        isCompound: isCompound,
+                        topHit: topHit,
+                        warningTypes: uniqueWarnings,
+                        score: topHit?.score ?? -1,
+                        isEligibleForExact: isEligible,
+                        removedModifiers: sug?.plan.removedModifiers ?? [],
+                        coreQuery: sug?.plan.core ?? "",
+                        sourceOrder: idx
+                    )
+                )
+            }
+            return (result, socSet.sorted())
+        }
+        let computed = await models.value
+
+        allRowModels = computed.0
+        availableSOCCodes = computed.1
+        await loadCurrentPage()
+    }
+
+    /// Loads current page via session.itemsPage when standard filter/sort is active, or slices the
+    /// precomputed row models when multi-column sort or risk/type/SOC filters are active.
+    func loadCurrentPage() async {
+        guard let session else {
+            pagedRows = []
+            totalFilteredRows = 0
+            return
+        }
+        pageTask?.cancel()
+        pageGeneration &+= 1
+        let gen = pageGeneration
+
+        let usesCorePaging = (statusFilter != .warningsOrCompound) &&
+            codingTypeFilter == nil &&
+            riskFilter == .all &&
+            socFilter == nil &&
+            sortAscending &&
+            (sortColumn == .source || sortColumn == .rawTerm)
+
+        let queryText = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let offset = max(0, currentPage * pageSize)
+        let size = pageSize
+
+        if usesCorePaging {
+            let coreFilter = MedDRACore.CodingFilter(state: statusFilter.coreState, text: queryText)
+            let coreSort: CodingSort = sortColumn == .rawTerm ? .rawTerm : .source
+            isLoadingPage = true
+            let page = await session.itemsPage(filter: coreFilter, sort: coreSort, offset: offset, limit: size)
+            guard pageGeneration == gen else { return }
+            isLoadingPage = false
+            let lookup = Dictionary(uniqueKeysWithValues: allRowModels.map { ($0.id, $0) })
+            pagedRows = page.items.map { row in
+                if let cached = lookup[row.id] {
+                    return CodingRowDisplayModel(
+                        id: row.id,
+                        rawTerm: row.rawTerm,
+                        codingType: row.codingType,
+                        occurrenceCount: row.occurrenceCount,
+                        decision: row.decision,
+                        displayLLT: row.llt,
+                        displayPT: row.pt,
+                        displaySOC: row.primarySOC,
+                        suggestion: cached.suggestion,
+                        isCompound: cached.isCompound,
+                        topHit: cached.topHit,
+                        warningTypes: cached.warningTypes,
+                        score: cached.score,
+                        isEligibleForExact: row.decision.state == .pending && !cached.isCompound && (cached.suggestion?.hits.contains(where: \.isEligibleForExactBatchAccept) == true),
+                        removedModifiers: cached.removedModifiers,
+                        coreQuery: cached.coreQuery,
+                        sourceOrder: cached.sourceOrder
+                    )
+                }
+                return CodingRowDisplayModel(
+                    id: row.id,
+                    rawTerm: row.rawTerm,
+                    codingType: row.codingType,
+                    occurrenceCount: row.occurrenceCount,
+                    decision: row.decision,
+                    displayLLT: row.llt,
+                    displayPT: row.pt,
+                    displaySOC: row.primarySOC,
+                    suggestion: suggestionMap[row.id],
+                    isCompound: suggestionMap[row.id]?.compoundAlert != nil,
+                    topHit: suggestionMap[row.id]?.hits.first,
+                    warningTypes: [],
+                    score: suggestionMap[row.id]?.hits.first?.score ?? -1,
+                    isEligibleForExact: false,
+                    removedModifiers: [],
+                    coreQuery: "",
+                    sourceOrder: 0
+                )
+            }
+            totalFilteredRows = page.total
+        } else {
+            let qLower = queryText.lowercased()
+            let sf = statusFilter
+            let tf = codingTypeFilter
+            let rf = riskFilter
+            let socf = socFilter
+            let col = sortColumn
+            let asc = sortAscending
+            let source = allRowModels
+
+            let filtered = source.filter { m in
+                switch sf {
+                case .all: break
+                case .pending: if m.decision.state != .pending { return false }
+                case .accepted: if m.decision.state != .accepted { return false }
+                case .modified: if m.decision.state != .modified { return false }
+                case .rejected: if m.decision.state != .rejected { return false }
+                case .querySplit: if m.decision.state != .querySplit { return false }
+                case .warningsOrCompound: if !m.hasWarnings { return false }
+                }
+                if let tf, m.codingType != tf { return false }
+                if let socf, m.displaySOC?.code != socf { return false }
+                switch rf {
+                case .all: break
+                case .compound: if !m.isCompound { return false }
+                case .crossSOC: if !m.warningTypes.contains(.crossSOC) { return false }
+                case .nonCurrent: if !m.isNonCurrent { return false }
+                case .ambiguous:
+                    if !m.warningTypes.contains(.ambiguous) && !m.warningTypes.contains(.upcodingRisk) && !m.warningTypes.contains(.distinctPT) { return false }
+                case .eligibleExact: if !m.isEligibleForExact { return false }
+                }
+                if !qLower.isEmpty {
+                    let hitRaw = m.rawTerm.lowercased().contains(qLower)
+                    let hitType = m.codingType.rawValue.lowercased().contains(qLower)
+                    let hitCode = m.decision.lltCode.map { String($0).contains(qLower) } ?? false
+                    let hitLLT = m.displayLLT.map { String($0.code).contains(qLower) || $0.zh.lowercased().contains(qLower) || $0.en.lowercased().contains(qLower) } ?? false
+                    if !(hitRaw || hitType || hitCode || hitLLT) { return false }
+                }
+                return true
+            }
+
+            let sorted = filtered.sorted { a, b in
+                let less: Bool
+                switch col {
+                case .source: less = a.sourceOrder < b.sourceOrder
+                case .state: less = a.decision.state.shortLabelZh < b.decision.state.shortLabelZh
+                case .rawTerm: less = a.rawTerm < b.rawTerm
+                case .codingType: less = a.codingType.rawValue < b.codingType.rawValue
+                case .occurrenceCount: less = a.occurrenceCount < b.occurrenceCount
+                case .score: less = a.score < b.score
+                case .primarySOC: less = (a.displaySOC?.shortDisplayZh ?? "") < (b.displaySOC?.shortDisplayZh ?? "")
+                }
+                if less == (a.sourceOrder == b.sourceOrder) { return a.sourceOrder < b.sourceOrder }
+                return asc ? less : !less
+            }
+            guard pageGeneration == gen else { return }
+            totalFilteredRows = sorted.count
+            let clampedOffset = min(offset, max(0, ((max(1, sorted.count) - 1) / size) * size))
+            if clampedOffset != offset { currentPage = clampedOffset / size }
+            pagedRows = Array(sorted.dropFirst(clampedOffset).prefix(size))
+        }
+
+        if let sel = selectedTermID, !pagedRows.contains(where: { $0.id == sel }),
+           !allRowModels.contains(where: { $0.id == sel }) {
+            selectedTermID = pagedRows.first?.id
+        }
+    }
+
+    func toggleOccurrenceExpansion(termID: String) {
+        if expandedOccurrenceIDs.contains(termID) {
+            expandedOccurrenceIDs.remove(termID)
+        } else {
+            expandedOccurrenceIDs.insert(termID)
+            if occurrencesPages[termID] == nil {
+                Task { await loadOccurrences(termID: termID, offset: 0) }
+            }
+        }
+    }
+
+    func loadOccurrences(termID: String, offset: Int, limit: Int = 50) async {
+        guard let session else { return }
+        loadingOccurrenceIDs.insert(termID)
+        let page = await session.occurrencesPage(termID: termID, offset: offset, limit: limit)
+        loadingOccurrenceIDs.remove(termID)
+        if offset == 0 {
+            occurrencesPages[termID] = UIOccurrencePage(items: page.items, total: page.total)
+        } else if let existing = occurrencesPages[termID] {
+            occurrencesPages[termID] = UIOccurrencePage(items: existing.items + page.items, total: page.total)
+        } else {
+            occurrencesPages[termID] = UIOccurrencePage(items: page.items, total: page.total)
+        }
+    }
+
+    func handleRowMultiSelect(rowID: String, modifiers: NSEvent.ModifierFlags) {
+        if modifiers.contains(.shift), let anchor = lastClickedRowID,
+           let aIdx = pagedRows.firstIndex(where: { $0.id == anchor }),
+           let bIdx = pagedRows.firstIndex(where: { $0.id == rowID }) {
+            let range = min(aIdx, bIdx)...max(aIdx, bIdx)
+            for idx in range { selectedRowIDs.insert(pagedRows[idx].id) }
+        } else if modifiers.contains(.command) {
+            if selectedRowIDs.contains(rowID) {
+                selectedRowIDs.remove(rowID)
+            } else {
+                selectedRowIDs.insert(rowID)
+            }
+        } else {
+            selectedRowIDs = [rowID]
+        }
+        lastClickedRowID = rowID
+        selectedTermID = rowID
+    }
+
+    func toggleCheckbox(rowID: String) {
+        if selectedRowIDs.contains(rowID) {
+            selectedRowIDs.remove(rowID)
+        } else {
+            selectedRowIDs.insert(rowID)
+        }
+        lastClickedRowID = rowID
+    }
+
+    func toggleSelectAllOnPage() {
+        let pageIDs = Set(pagedRows.map(\.id))
+        if !pageIDs.isEmpty && pageIDs.isSubset(of: selectedRowIDs) {
+            selectedRowIDs.subtract(pageIDs)
+        } else {
+            selectedRowIDs.formUnion(pageIDs)
+        }
+    }
+
+    func allFilteredRowIDs() -> [String] {
+        let qLower = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return allRowModels.filter { m in
+            switch statusFilter {
+            case .all: break
+            case .pending: if m.decision.state != .pending { return false }
+            case .accepted: if m.decision.state != .accepted { return false }
+            case .modified: if m.decision.state != .modified { return false }
+            case .rejected: if m.decision.state != .rejected { return false }
+            case .querySplit: if m.decision.state != .querySplit { return false }
+            case .warningsOrCompound: if !m.hasWarnings { return false }
+            }
+            if let tf = codingTypeFilter, m.codingType != tf { return false }
+            if let socf = socFilter, m.displaySOC?.code != socf { return false }
+            if !qLower.isEmpty {
+                let hitRaw = m.rawTerm.lowercased().contains(qLower)
+                let hitLLT = m.displayLLT.map { String($0.code).contains(qLower) || $0.zh.lowercased().contains(qLower) } ?? false
+                if !(hitRaw || hitLLT) { return false }
+            }
+            return true
+        }.map(\.id)
+    }
+
+    func allCachedModels() -> [CodingRowDisplayModel] { allRowModels }
 }
 
 // MARK: - Root Application State
@@ -381,8 +1258,14 @@ final class AppState {
     var language: TermLanguage = .bilingual
     var inspectorWidth: Double = 380
     var browseSidebarWidth: Double = 276
+    var showBrowseSidebar: Bool = true
+    var showInspector: Bool = true
     var inspectorSelection: InspectorSelection?
     var inspectorReloadToken: Int = 0
+
+    // Navigation history stack (⌘[ / ⌘] + cross-workspace return pill)
+    var navigationBackStack: [NavigationContext] = []
+    var navigationForwardStack: [NavigationContext] = []
 
     var showCommandPalette: Bool = false
     var showBinAndHistory: Bool = false
@@ -391,7 +1274,7 @@ final class AppState {
     var focusSearchToken: Int = 0
     var toast: ToastMessage?
 
-    // Non-sensitive bookmarks & history
+    // Bookmarks (persisted, dictionary metadata only) & session history (in-memory only!)
     var pinnedItems: [PinnedItem] = []
     var historyItems: [HistoryItem] = []
 
@@ -401,13 +1284,17 @@ final class AppState {
     var coding = CodingState()
 
     @ObservationIgnored private var buildTask: Task<Void, Never>?
+    @ObservationIgnored private var buildGeneration: UInt64 = 0
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var didBootstrap = false
 
+    var activeIdentity: DictionaryIdentity? { activeReader.map(DictionaryIdentity.init(reader:)) }
     var preferredColorScheme: ColorScheme? { appearance.colorScheme }
 
     var hasAnyOverlayOpen: Bool {
-        showCommandPalette || showBinAndHistory || showSettings || coding.showColumnMapper || coding.recodeTarget != nil || coding.showBatchAcceptSheet || coding.draftMismatch != nil
+        showCommandPalette || showBinAndHistory || showSettings || coding.showColumnMapper ||
+        coding.recodeTarget != nil || coding.showBatchAcceptSheet || coding.showBatchNoteSheet ||
+        coding.showExportSummarySheet || coding.draftMismatch != nil
     }
 
     init() {
@@ -426,9 +1313,13 @@ final class AppState {
         self.appearance = stored.appearance
         self.language = stored.language
         self.inspectorWidth = min(max(stored.inspectorWidth, 300), 620)
-        self.browseSidebarWidth = min(max(stored.browseSidebarWidth, 220), 420)
+        self.browseSidebarWidth = min(max(stored.browseSidebarWidth, 220), 460)
+        self.browse.gridViewMode = stored.browseGridViewMode
+        self.showBrowseSidebar = stored.showBrowseSidebar
+        self.showInspector = stored.showInspector
+        self.coding.columnWidths = stored.codingColumnWidths
         self.pinnedItems = stored.pinnedItems
-        self.historyItems = stored.historyItems
+        self.historyItems = [] // Privacy hardening: never load free-text search history from disk.
 
         if let envApp = ProcessInfo.processInfo.environment["MEDDRA_APPEARANCE"],
            let parsed = AppAppearance(rawValue: envApp.lowercased()) {
@@ -437,7 +1328,7 @@ final class AppState {
         refreshCacheMetrics()
     }
 
-    // MARK: Persistence (non-sensitive only)
+    // MARK: Persistence (non-sensitive UI preferences & dictionary bookmarks only)
     func savePreferences() {
         let prefs = StoredPreferences(
             rootPaths: roots.map(\.path),
@@ -446,10 +1337,46 @@ final class AppState {
             language: language,
             inspectorWidth: inspectorWidth,
             browseSidebarWidth: browseSidebarWidth,
+            browseGridViewMode: browse.gridViewMode,
+            showBrowseSidebar: showBrowseSidebar,
+            showInspector: showInspector,
+            codingColumnWidths: coding.columnWidths,
             pinnedItems: pinnedItems,
-            historyItems: historyItems
+            historyItems: [] // Never persist free-text search history.
         )
         prefsStore.save(prefs)
+    }
+
+    func setAppearance(_ next: AppAppearance) {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            appearance = next
+        }
+        applyNSAppearance(next)
+        savePreferences()
+    }
+
+    func toggleLightDarkAppearance(currentResolvedScheme: ColorScheme) {
+        let next: AppAppearance
+        switch appearance {
+        case .light: next = .dark
+        case .dark: next = .light
+        case .system: next = currentResolvedScheme == .dark ? .light : .dark
+        }
+        setAppearance(next)
+    }
+
+    func applyNSAppearance(_ next: AppAppearance) {
+        let nsAppearance: NSAppearance? = {
+            switch next {
+            case .system: return nil
+            case .light: return NSAppearance(named: .aqua)
+            case .dark: return NSAppearance(named: .darkAqua)
+            }
+        }()
+        NSApp.appearance = nsAppearance
+        for win in NSApp.windows {
+            win.appearance = nsAppearance
+        }
     }
 
     // MARK: Toast Feedback
@@ -476,19 +1403,20 @@ final class AppState {
     }
 
     func copyActiveCode() {
-        if let selection = inspectorSelection {
+        if activeTab == .coding, let model = coding.selectedModel,
+           let code = model.decision.lltCode ?? model.displayLLT?.code {
+            copyToPasteboard(String(code), toastMessage: "已复制 LLT 代码 \(code)")
+        } else if let selection = inspectorSelection {
             switch selection {
             case .term(let term):
                 copyToPasteboard(term.codeText, toastMessage: "已复制代码 \(term.codeText)")
             case .smq(let code):
                 copyToPasteboard(String(code), toastMessage: "已复制 SMQ 代码 \(code)")
             }
-        } else if activeTab == .coding, let item = coding.selectedItem, let code = item.decision.lltCode ?? item.suggestion?.hits.first?.term.code {
-            copyToPasteboard(String(code), toastMessage: "已复制 LLT 代码 \(code)")
         }
     }
 
-    // MARK: Bookmarks & History (dictionary metadata only)
+    // MARK: Bookmarks (dictionary metadata only) & Session History (in-memory only)
     func isPinned(_ term: MedDRATerm) -> Bool {
         pinnedItems.contains(where: { $0.id == "term:\(term.id)" })
     }
@@ -521,6 +1449,13 @@ final class AppState {
         savePreferences()
     }
 
+    func updatePinnedGroup(id: String, tag: String?) {
+        guard let idx = pinnedItems.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = tag?.trimmingCharacters(in: .whitespacesAndNewlines)
+        pinnedItems[idx].groupTag = (trimmed?.isEmpty == true) ? nil : trimmed
+        savePreferences()
+    }
+
     func removePinned(id: String) {
         pinnedItems.removeAll(where: { $0.id == id })
         savePreferences()
@@ -541,15 +1476,13 @@ final class AppState {
         if historyItems.count > 100 {
             historyItems = Array(historyItems.prefix(100))
         }
-        savePreferences()
     }
 
     func clearHistory() {
         historyItems.removeAll()
-        savePreferences()
     }
 
-    // MARK: Inspection Helpers
+    // MARK: Inspection & Unified Navigation State Machine
     func inspect(term: MedDRATerm, recordHistoryEntry: Bool = true) {
         inspectorSelection = .term(term)
         inspectorReloadToken += 1
@@ -566,22 +1499,152 @@ final class AppState {
         }
     }
 
-    func openTermInBrowse(_ term: MedDRATerm) {
+    func captureCurrentContext() -> NavigationContext {
+        let label: String
+        switch activeTab {
+        case .search:
+            let q = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            label = q.isEmpty ? "返回临床检索" : "返回临床检索（\(String(q.prefix(12)))）"
+        case .coding:
+            label = "返回批量编码"
+        case .browse:
+            if browse.subMode == .smq, let smq = browse.selectedSMQ {
+                label = "返回 SMQ \(smq.codeText)"
+            } else if let t = browse.selectedTreeTerm {
+                label = "返回 \(t.level.shortCode) \(t.codeText)"
+            } else {
+                label = "返回层级浏览"
+            }
+        }
+        return NavigationContext(
+            tab: activeTab,
+            labelZh: label,
+            searchQuery: search.query,
+            searchSelection: search.activeSelection,
+            codingTermID: coding.selectedTermID,
+            browseSubMode: browse.subMode,
+            treePathKey: browse.selectedTreePathKey,
+            smqCode: browse.selectedSMQ?.code,
+            inspectorSelection: inspectorSelection
+        )
+    }
+
+    private func pushBackContext() {
+        let ctx = captureCurrentContext()
+        navigationBackStack.append(ctx)
+        if navigationBackStack.count > 30 {
+            navigationBackStack.removeFirst(navigationBackStack.count - 30)
+        }
+        navigationForwardStack.removeAll()
+    }
+
+    func navigate(to target: NavigationTarget, from source: NavigationSource) {
         guard let reader = activeReader else { return }
-        activeTab = .browse
-        browse.subMode = .tree
-        browse.selectFromTree(term, reader: reader)
-        inspect(term: term)
+        if source != .browseTree {
+            pushBackContext()
+        }
+        switch target {
+        case .term(let term, let preferredPath):
+            activeTab = .browse
+            browse.subMode = .tree
+            showInspector = true
+            browse.revealInTree(term: term, preferredPath: preferredPath, reader: reader) { [weak self] msg in
+                self?.showToast(msg, severity: .p3)
+            }
+            inspect(term: term)
+        case .smq(let code):
+            let origin: MedDRATerm? = {
+                if case .term(let t) = inspectorSelection { return t }
+                return nil
+            }()
+            activeTab = .browse
+            browse.subMode = .smq
+            showInspector = true
+            browse.revealSMQ(code: code, reader: reader, originTerm: origin) { [weak self] msg in
+                self?.showToast(msg, severity: .p3)
+            }
+            if let smq = reader.smq(code: code, includeNonCurrent: browse.includeNonCurrent) ?? reader.smq(code: code, includeNonCurrent: true) {
+                inspect(smq: smq)
+            } else {
+                inspectorSelection = .smq(code)
+                inspectorReloadToken += 1
+            }
+        }
+    }
+
+    func navigateBack() {
+        guard let target = navigationBackStack.popLast() else { return }
+        navigationForwardStack.append(captureCurrentContext())
+        restoreContext(target)
+    }
+
+    func navigateForward() {
+        guard let target = navigationForwardStack.popLast() else { return }
+        navigationBackStack.append(captureCurrentContext())
+        restoreContext(target)
+    }
+
+    private func restoreContext(_ ctx: NavigationContext) {
+        guard let reader = activeReader else { return }
+        activeTab = ctx.tab
+        switch ctx.tab {
+        case .search:
+            if let q = ctx.searchQuery, q != search.query {
+                search.query = q
+                Task { await performSearchImmediate(query: q) }
+            }
+            search.activeSelection = ctx.searchSelection
+            search.selectedTermID = ctx.searchSelection?.hitTermID
+            if let sel = ctx.inspectorSelection {
+                inspectorSelection = sel
+                inspectorReloadToken += 1
+            }
+        case .coding:
+            if let id = ctx.codingTermID {
+                coding.selectedTermID = id
+                coding.scrollRequest = ScrollRequest(targetID: "coding:\(id)")
+            }
+            if let sel = ctx.inspectorSelection {
+                inspectorSelection = sel
+                inspectorReloadToken += 1
+            }
+        case .browse:
+            browse.subMode = ctx.browseSubMode
+            if ctx.browseSubMode == .smq, let code = ctx.smqCode {
+                browse.revealSMQ(code: code, reader: reader)
+            } else if case .term(let term)? = ctx.inspectorSelection {
+                browse.revealInTree(term: term, reader: reader)
+            }
+            if let sel = ctx.inspectorSelection {
+                inspectorSelection = sel
+                inspectorReloadToken += 1
+            }
+        }
+    }
+
+    func openTermInBrowse(_ term: MedDRATerm, preferredPath: HierarchyPath? = nil) {
+        navigate(to: .term(term, preferredPath: preferredPath), from: .locateInTree)
     }
 
     func openSMQInBrowse(code: UInt32) {
-        guard let reader = activeReader else { return }
-        activeTab = .browse
-        browse.subMode = .smq
-        if let smq = reader.smq(code: code, includeNonCurrent: browse.includeNonCurrent) ?? reader.smq(code: code, includeNonCurrent: true) {
-            browse.selectSMQ(smq, reader: reader)
-            inspect(smq: smq)
+        navigate(to: .smq(code), from: .inspectorSMQ)
+    }
+
+    func bringTermIntoRecode(_ term: MedDRATerm) {
+        guard coding.hasActiveSession, let model = coding.selectedModel, term.level == .llt, term.current else {
+            showToast("请先在批量编码中选中一条待处理记录，且仅可带入当前有效 LLT", severity: .p2)
+            return
         }
+        coding.recodeTarget = RecodeTarget(
+            termID: model.id,
+            rawTerm: model.rawTerm,
+            codingType: model.codingType,
+            decision: model.decision,
+            suggestion: model.suggestion,
+            preselectedLLT: term,
+            defaultNotePrefix: nil
+        )
+        activeTab = .coding
     }
 
     // MARK: Bootstrap & Environment Hooks
@@ -624,7 +1687,7 @@ final class AppState {
             search.query = query
             await performSearchImmediate(query: query)
             if let first = search.response?.hits.first?.term {
-                search.selectedTermID = first.id
+                search.selectHit(termID: first.id)
                 inspect(term: first, recordHistoryEntry: false)
             }
         }
@@ -632,29 +1695,21 @@ final class AppState {
             browse.subMode = mode
         }
         if env["MEDDRA_INITIAL_EXPAND_FIRST_SOC"] == "1", let firstSOC = browse.roots.first {
-            browse.toggleExpand(firstSOC, reader: reader)
-            browse.drillInto(firstSOC, reader: reader)
+            browse.revealInTree(term: firstSOC, reader: reader)
             inspect(term: firstSOC, recordHistoryEntry: false)
-            // Wait briefly for detached child loading
-            try? await Task.sleep(for: .milliseconds(350))
-            if let firstHLGT = browse.childrenPages[firstSOC.id]?.items.first {
-                browse.toggleExpand(firstHLGT, reader: reader)
-            }
         }
         if let smqQ = env["MEDDRA_INITIAL_SMQ_QUERY"], !smqQ.isEmpty {
             browse.smqQuery = smqQ
             browse.reloadSMQList(reader: reader)
-            try? await Task.sleep(for: .milliseconds(350))
+            try? await Task.sleep(for: .milliseconds(300))
             if let target = browse.smqList.first {
                 browse.selectSMQ(target, reader: reader)
-                if let firstMemberTerm = reader.smqMembers(code: target.code, offset: 0, limit: 10, includeNonCurrent: false).items.compactMap(\.term).first {
-                    inspect(term: firstMemberTerm, recordHistoryEntry: false)
-                }
+                inspect(smq: target, recordHistoryEntry: false)
             }
         }
         if let listingPath = env["MEDDRA_INITIAL_LISTING"], !listingPath.isEmpty {
             let url = URL(fileURLWithPath: listingPath)
-            await importListing(url: url, openMapperIfNeeded: false)
+            await importListing(url: url, openMapperIfNeeded: false, autoExtractDemo: true)
             if coding.session != nil {
                 await runBatchSuggestions()
                 if env["MEDDRA_DEMO_CODING_STATES"] == "1" {
@@ -665,28 +1720,25 @@ final class AppState {
     }
 
     private func applyDemoCodingStates() async {
-        guard let session = coding.session, let snap = coding.snapshot else { return }
+        guard let session = coding.session, let reader = activeReader else { return }
         _ = try? await session.acceptExactMatches()
-        if let modifiedItem = snap.items.first(where: { $0.suggestion?.compoundAlert == nil && $0.suggestion?.hits.first?.isEligibleForExactBatchAccept == false && $0.suggestion?.hits.first?.term.current == true }),
-           let hit = modifiedItem.suggestion?.hits.first {
+        await coding.refreshFromSession(reader: reader)
+        let models = coding.allCachedModels()
+        if let mod = models.first(where: { !$0.isCompound && $0.isEligibleForExact == false && $0.topHit?.term.current == true }),
+           let hit = mod.topHit {
             try? await session.applyDecision(
-                termID: modifiedItem.term.id,
+                termID: mod.id,
                 input: DecisionInput(state: .modified, lltCode: hit.term.code, ptCode: hit.term.parentPT, note: "经临床医学核对口语表述，确认编码至此 LLT。")
             )
         }
-        if let compoundItem = snap.items.first(where: { $0.suggestion?.compoundAlert != nil }) {
+        if let compoundModel = models.first(where: \.isCompound) {
             try? await session.applyDecision(
-                termID: compoundItem.term.id,
+                termID: compoundModel.id,
                 input: DecisionInput(state: .querySplit, note: "按 MedDRA PTC 建议向研究者发起质疑并拆分记录。")
             )
-            coding.expandedOccurrenceIDs.insert(compoundItem.term.id)
-            coding.selectedTermID = compoundItem.term.id
-        } else if let first = snap.items.first {
-            coding.selectedTermID = first.term.id
-            coding.expandedOccurrenceIDs.insert(first.term.id)
+            coding.selectedTermID = compoundModel.id
         }
-        coding.snapshot = await session.snapshot()
-        coding.hasUnsavedHumanEdits = true; coding.humanEditRevision += 1
+        await coding.refreshFromSession(reader: reader)
     }
 
     // MARK: Dictionary Discovery & Selection
@@ -759,6 +1811,8 @@ final class AppState {
 
     func selectRelease(_ release: MedDRARelease) {
         buildTask?.cancel()
+        buildGeneration &+= 1
+        let gen = buildGeneration
         search.cancel()
         coding.cancelSuggestion()
         buildError = nil
@@ -771,19 +1825,22 @@ final class AppState {
             do {
                 let reader = try await self.library.release(release) { [weak self] progress in
                     Task { @MainActor in
+                        guard self?.buildGeneration == gen else { return }
                         self?.buildProgress = UIBuildProgress(stage: progress.stage, fraction: progress.fraction)
                     }
                 }
-                guard !Task.isCancelled else { return }
-                await self.finishActivating(release: release, reader: reader)
+                guard !Task.isCancelled, self.buildGeneration == gen else { return }
+                await self.finishActivating(release: release, reader: reader, generation: gen)
             } catch is CancellationError {
                 await MainActor.run {
+                    guard self.buildGeneration == gen else { return }
                     self.isBuildingIndex = false
                     self.buildProgress = nil
                     self.showToast("已取消构建索引", severity: .p2)
                 }
             } catch {
                 await MainActor.run {
+                    guard self.buildGeneration == gen else { return }
                     self.isBuildingIndex = false
                     self.buildProgress = nil
                     self.buildError = self.friendlyCoreError(error)
@@ -795,27 +1852,29 @@ final class AppState {
 
     func cancelBuild() {
         buildTask?.cancel()
+        buildGeneration &+= 1
         buildTask = nil
     }
 
-    private func finishActivating(release: MedDRARelease, reader: Mdx2Reader) async {
+    private func finishActivating(release: MedDRARelease, reader: Mdx2Reader, generation: UInt64) async {
+        guard buildGeneration == generation else { return }
         activeReader = reader
         searchEngine = SearchEngine(reader: reader)
         isBuildingIndex = false
         buildProgress = nil
         buildError = nil
-        search.socChoices = reader.roots()
 
-        // Mandatory contract: notify active CodingSession whenever reader changes
-        if let session = coding.session {
-            await session.updateActiveDictionary(reader)
-            coding.snapshot = await session.snapshot()
-        }
-
-        // Mandatory contract: wipe Browse tree cache & breadcrumb stack on version switch
+        navigationBackStack.removeAll()
+        navigationForwardStack.removeAll()
+        search.resetForDictionaryChange(reader: reader)
         browse.resetForDictionaryChange(reader: reader)
         inspectorSelection = nil
         inspectorReloadToken += 1
+
+        if let session = coding.session {
+            await session.updateActiveDictionary(reader)
+            await coding.refreshFromSession(reader: reader)
+        }
 
         cachedVersions = await library.cachedVersions
         refreshCacheMetrics()
@@ -837,9 +1896,12 @@ final class AppState {
 
     func rebuildCurrentIndex() {
         guard let release = selectedRelease else { return }
-        let key = "v2-\(release.version)-\(release.sourceSignature).mdx2"
-        let file = cacheDirectory.appendingPathComponent(key)
-        try? FileManager.default.removeItem(at: file)
+        let suffix = "-\(release.version)-\(release.sourceSignature).mdx2"
+        if let files = try? FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) {
+            for f in files where f.lastPathComponent.hasSuffix(suffix) {
+                try? FileManager.default.removeItem(at: f)
+            }
+        }
         Task {
             await library.clearMemoryCache()
             refreshCacheMetrics()
@@ -877,13 +1939,15 @@ final class AppState {
         cacheDiskBytes = total
     }
 
-    // MARK: Search Execution (150ms debounce + cancel previous Task)
+    // MARK: Search Execution (generation + DictionaryIdentity guarded)
     func scheduleClinicalSearch() {
         search.cancel()
-        let raw = search.query
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        search.searchGeneration &+= 1
+        let trimmed = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             search.response = nil
+            search.activeSelection = nil
+            search.selectedTermID = nil
             search.isSearching = false
             search.elapsedMs = 0
             return
@@ -896,12 +1960,14 @@ final class AppState {
     }
 
     func performSearchImmediate(query: String) async {
-        guard let engine = searchEngine else { return }
+        guard let engine = searchEngine, let expectedIdentity = activeIdentity else { return }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             search.response = nil
             return
         }
+        search.searchGeneration &+= 1
+        let gen = search.searchGeneration
         let opts = search.options
         search.isSearching = true
         let start = CFAbsoluteTimeGetCurrent()
@@ -909,17 +1975,18 @@ final class AppState {
             engine.search(trimmed, options: opts)
         }.value
         let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, search.searchGeneration == gen, activeIdentity == expectedIdentity else { return }
         search.response = resp
         search.elapsedMs = ms
         search.isSearching = false
 
-        // 8-digit direct code jump selects the exact term cleanly in inspector
-        if trimmed.count == 8, trimmed.allSatisfy(\.isNumber), let exact = resp.hits.first(where: { $0.term.codeText == trimmed }) {
-            search.selectedTermID = exact.term.id
+        if trimmed.count == 8, trimmed.allSatisfy(\.isNumber),
+           let exact = resp.hits.first(where: { $0.term.codeText == trimmed }) {
+            search.selectHit(termID: exact.term.id)
             inspect(term: exact.term)
-        } else if let first = resp.hits.first, search.selectedTermID == nil || !resp.hits.contains(where: { $0.term.id == search.selectedTermID }) {
-            search.selectedTermID = first.term.id
+        } else if let first = resp.hits.first,
+                  search.selectedTermID == nil || !resp.hits.contains(where: { $0.term.id == search.selectedTermID }) {
+            search.selectHit(termID: first.term.id)
             inspect(term: first.term, recordHistoryEntry: false)
         }
         if trimmed.count >= 2 {
@@ -929,13 +1996,15 @@ final class AppState {
 
     func runAdvancedSearch() {
         search.cancel()
-        guard let engine = searchEngine else { return }
+        guard let engine = searchEngine, let expectedIdentity = activeIdentity else { return }
         let first = SearchCondition(search.advFirstText.trimmingCharacters(in: .whitespacesAndNewlines), operation: search.advFirstOp)
         let second = SearchCondition(search.advSecondText.trimmingCharacters(in: .whitespacesAndNewlines), operation: search.advSecondOp)
         guard !first.text.isEmpty || !second.text.isEmpty else {
             showToast("请至少输入一个检索条件", severity: .p2)
             return
         }
+        search.searchGeneration &+= 1
+        let gen = search.searchGeneration
         let boolOp = search.advBoolOp
         let opts = search.options
         search.isSearching = true
@@ -945,12 +2014,12 @@ final class AppState {
                 engine.advanced(first, second, operation: boolOp, options: opts)
             }.value
             let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, self.search.searchGeneration == gen, self.activeIdentity == expectedIdentity else { return }
             self.search.advancedHits = terms
             self.search.elapsedMs = ms
             self.search.isSearching = false
             if let firstTerm = terms.first {
-                self.search.selectedTermID = firstTerm.id
+                self.search.selectHit(termID: firstTerm.id)
                 self.inspect(term: firstTerm, recordHistoryEntry: false)
             }
             self.recordHistory(kind: .search, title: "\(first.text) \(boolOp.shortZh) \(second.text)", subtitle: "高级搜索 · \(terms.count) 条")
@@ -959,8 +2028,7 @@ final class AppState {
 
     func rerunActiveSearch() {
         switch search.mode {
-        case .clinical:
-            scheduleClinicalSearch()
+        case .clinical: scheduleClinicalSearch()
         case .advanced:
             if !search.advFirstText.isEmpty || !search.advSecondText.isEmpty {
                 runAdvancedSearch()
@@ -968,7 +2036,9 @@ final class AppState {
         }
     }
 
+    // MARK: Keyboard Navigation Across All Workspaces
     func moveSelection(delta: Int) {
+        guard let reader = activeReader else { return }
         switch activeTab {
         case .search:
             let list = search.displayedTerms
@@ -976,21 +2046,94 @@ final class AppState {
             let currentIdx = list.firstIndex(where: { $0.id == search.selectedTermID }) ?? (delta > 0 ? -1 : 0)
             let nextIdx = min(max(0, currentIdx + delta), list.count - 1)
             let term = list[nextIdx]
-            search.selectedTermID = term.id
+            search.selectHit(termID: term.id, scroll: true)
             inspect(term: term, recordHistoryEntry: false)
-        case .coding:
-            let list = coding.filteredItems
-            guard !list.isEmpty else { return }
-            let currentIdx = list.firstIndex(where: { $0.term.id == coding.selectedTermID }) ?? (delta > 0 ? -1 : 0)
-            let nextIdx = min(max(0, currentIdx + delta), list.count - 1)
-            coding.selectedTermID = list[nextIdx].term.id
+
         case .browse:
-            break
+            if browse.subMode == .tree {
+                let selectable = browse.flattenedRows.filter { $0.term != nil }
+                guard !selectable.isEmpty else { return }
+                let currentIdx = selectable.firstIndex(where: { $0.id == browse.selectedTreePathKey }) ?? (delta > 0 ? -1 : 0)
+                let nextIdx = min(max(0, currentIdx + delta), selectable.count - 1)
+                let row = selectable[nextIdx]
+                if let term = row.term {
+                    browse.selectTreeRow(chain: row.chain, reader: reader)
+                    browse.treeScrollRequest = ScrollRequest(targetID: row.id, flash: false)
+                    inspect(term: term, recordHistoryEntry: false)
+                }
+            } else {
+                let list = browse.smqList
+                guard !list.isEmpty else { return }
+                let currentIdx = list.firstIndex(where: { $0.code == browse.selectedSMQ?.code }) ?? (delta > 0 ? -1 : 0)
+                let nextIdx = min(max(0, currentIdx + delta), list.count - 1)
+                let smq = list[nextIdx]
+                browse.selectSMQ(smq, reader: reader, scroll: false)
+                browse.smqScrollRequest = ScrollRequest(targetID: "smq:\(smq.code)", flash: false)
+                inspect(smq: smq, recordHistoryEntry: false)
+            }
+
+        case .coding:
+            let list = coding.pagedRows
+            guard !list.isEmpty else { return }
+            let currentIdx = list.firstIndex(where: { $0.id == coding.selectedTermID }) ?? (delta > 0 ? -1 : 0)
+            let nextIdx = min(max(0, currentIdx + delta), list.count - 1)
+            let model = list[nextIdx]
+            coding.selectedTermID = model.id
+            coding.scrollRequest = ScrollRequest(targetID: "coding:\(model.id)")
+            if coding.showEmbeddedInspector, let llt = model.displayLLT {
+                inspect(term: llt, recordHistoryEntry: false)
+            }
         }
     }
 
-    // MARK: Batch Coding Operations
+    func handleBrowseArrowHorizontal(expand: Bool) {
+        guard activeTab == .browse, browse.subMode == .tree, let reader = activeReader,
+              let key = browse.selectedTreePathKey,
+              let idx = browse.flattenedRows.firstIndex(where: { $0.id == key }) else { return }
+        let row = browse.flattenedRows[idx]
+        guard let term = row.term else { return }
+        if expand {
+            guard term.level != .llt else { return }
+            if !browse.expandedPathKeys.contains(key) {
+                browse.toggleExpand(pathKey: key, node: term, reader: reader)
+            } else if idx + 1 < browse.flattenedRows.count,
+                      browse.flattenedRows[idx + 1].depth == row.depth + 1,
+                      let child = browse.flattenedRows[idx + 1].term {
+                let childRow = browse.flattenedRows[idx + 1]
+                browse.selectTreeRow(chain: childRow.chain, reader: reader)
+                browse.treeScrollRequest = ScrollRequest(targetID: childRow.id, flash: false)
+                inspect(term: child, recordHistoryEntry: false)
+            }
+        } else {
+            if browse.expandedPathKeys.contains(key) {
+                browse.toggleExpand(pathKey: key, node: term, reader: reader)
+            } else if row.chain.count >= 2 {
+                let parentChain = Array(row.chain.dropLast())
+                let parentKey = TreeNodeInstanceID.makePathKey(chain: parentChain)
+                browse.selectTreeRow(chain: parentChain, reader: reader)
+                browse.treeScrollRequest = ScrollRequest(targetID: parentKey, flash: false)
+                if let parent = parentChain.last {
+                    inspect(term: parent, recordHistoryEntry: false)
+                }
+            }
+        }
+    }
+
+    // MARK: Unsaved Edit Protection
+    func confirmDiscardUnsavedCodingIfNeeded(actionTitle: String) -> Bool {
+        guard coding.hasUnsavedHumanEdits else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "当前批量编码有未保存的人工修改"
+        alert.informativeText = "执行「\(actionTitle)」将替换当前审阅会话，未导出或未保存草稿的人工决定会丢失。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "放弃未保存修改并继续")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    // MARK: Batch Coding Operations (Sprint V2-1 Two-Stage Import + Streaming Draft + Bundle Export)
     func importListingFile() {
+        guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "导入新 Data Listing") else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -1012,20 +2155,22 @@ final class AppState {
     func handleDroppedFile(url: URL) {
         let lower = url.lastPathComponent.lowercased()
         if lower.hasSuffix(".meddra-draft.json") || lower.hasSuffix(".json") {
+            guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "载入审阅草稿包") else { return }
             Task { await loadDraftPack(url: url) }
         } else {
+            guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "导入新 Data Listing") else { return }
             activeTab = .coding
             Task { await importListing(url: url, openMapperIfNeeded: false) }
         }
     }
 
-    func importListing(url: URL, openMapperIfNeeded: Bool = false) async {
+    func importListing(url: URL, openMapperIfNeeded: Bool = false, autoExtractDemo: Bool = false) async {
         guard let reader = activeReader else {
             showToast("请先载入 MedDRA 词典版本", severity: .p2)
             return
         }
         coding.isImporting = true
-        coding.importError = nil
+        coding.diagnosticBanner = nil
         coding.cancelSuggestion()
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
@@ -1034,7 +2179,15 @@ final class AppState {
                 try ListingParser.parse(url: url)
             }.value
             coding.document = doc
-            if openMapperIfNeeded || doc.suggestedColumns.isEmpty {
+            coding.lastListingURL = url
+
+            let needsMapper = !autoExtractDemo && (
+                openMapperIfNeeded ||
+                doc.suggestedColumns.isEmpty ||
+                doc.summaries.contains(where: \.requiresHeaderConfirmation) ||
+                doc.summaries.contains(where: { !$0.headersVerified })
+            )
+            if needsMapper {
                 coding.isImporting = false
                 coding.showColumnMapper = true
                 if doc.suggestedColumns.isEmpty {
@@ -1042,22 +2195,78 @@ final class AppState {
                 }
                 return
             }
+
+            let targetSheets = Set(doc.suggestedColumns.map(\.sheetName).isEmpty ? doc.summaries.prefix(1).map(\.name) : doc.suggestedColumns.map(\.sheetName))
+            let prepared = try await Task.detached(priority: .userInitiated) {
+                try ListingParser.prepareSelection(doc, sheetNames: targetSheets)
+            }.value
             let extraction = try await Task.detached(priority: .userInitiated) {
-                try ListingParser.extract(doc, columnOverrides: doc.suggestedColumns, selectedMetaColumns: doc.suggestedMetaColumns)
+                try ListingParser.extract(prepared, columnOverrides: prepared.suggestedColumns, selectedMetaColumns: prepared.suggestedMetaColumns)
             }.value
             let session = try CodingSession(listing: extraction, reader: reader)
+            coding.resetSessionUI()
             coding.session = session
-            coding.snapshot = await session.snapshot()
-            coding.expandedOccurrenceIDs.removeAll()
-            coding.selectedTermID = coding.snapshot?.items.first?.term.id
-            coding.hasUnsavedHumanEdits = false
-            coding.lastBatchResult = nil
+            coding.document = nil // Release workbook memory promptly after extraction.
             coding.isImporting = false
+            await coding.refreshFromSession(reader: reader)
+            coding.selectedTermID = coding.pagedRows.first?.id
             showToast("已导入 \(extraction.terms.count) 条唯一术语（共 \(extraction.occurrenceCount) 处出现）", severity: .ok)
         } catch {
             coding.isImporting = false
-            coding.importError = error.localizedDescription
-            showToast("导入失败：\(error.localizedDescription)", severity: .p0)
+            coding.diagnosticBanner = (
+                title: "导入 Data Listing 失败",
+                detail: "\(error.localizedDescription)\n请确认文件未加密、未损坏且编码列不包含 Excel 错误值（如 #N/A、#REF!）。",
+                severity: .p0
+            )
+            showToast("导入失败", severity: .p0)
+        }
+    }
+
+    func reopenColumnMapperFromFile() async {
+        guard let url = coding.lastListingURL else {
+            showToast("当前会话来自草稿包，请重新导入源表格以调整列映射", severity: .p2)
+            return
+        }
+        guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "重配列映射") else { return }
+        coding.isImporting = true
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let doc = try await Task.detached(priority: .userInitiated) {
+                try ListingParser.parse(url: url)
+            }.value
+            coding.document = doc
+            coding.isImporting = false
+            coding.showColumnMapper = true
+        } catch {
+            coding.isImporting = false
+            coding.diagnosticBanner = (
+                title: "重新读取源表格失败",
+                detail: error.localizedDescription,
+                severity: .p0
+            )
+        }
+    }
+
+    func prepareSelectedSheets(_ sheetNames: Set<String>) async -> ListingDocument? {
+        guard let doc = coding.document else { return nil }
+        coding.isPreparingSelection = true
+        defer { coding.isPreparingSelection = false }
+        do {
+            let prepared = try await Task.detached(priority: .userInitiated) {
+                try ListingParser.prepareSelection(doc, sheetNames: sheetNames)
+            }.value
+            coding.document = prepared
+            showToast("已完成 \(sheetNames.count) 个工作表的完整表头与隐私复核", severity: .ok)
+            return prepared
+        } catch {
+            coding.diagnosticBanner = (
+                title: "表头校验失败",
+                detail: "\(error.localizedDescription)\n请检查所选工作表是否超过解压上限或包含不安全内容。",
+                severity: .p0
+            )
+            showToast("表头校验失败", severity: .p0)
+            return nil
         }
     }
 
@@ -1070,26 +2279,32 @@ final class AppState {
                 try ListingParser.extract(doc, columnOverrides: overrides, selectedMetaColumns: metaColumns)
             }.value
             let session = try CodingSession(listing: extraction, reader: reader)
+            coding.resetSessionUI()
             coding.session = session
-            coding.snapshot = await session.snapshot()
-            coding.expandedOccurrenceIDs.removeAll()
-            coding.selectedTermID = coding.snapshot?.items.first?.term.id
-            coding.hasUnsavedHumanEdits = false
-            coding.lastBatchResult = nil
+            coding.document = nil // Release workbook once extraction succeeds.
             coding.showColumnMapper = false
             coding.isImporting = false
-            showToast("列映射已更新：共提取 \(extraction.terms.count) 条唯一术语", severity: .ok)
+            coding.diagnosticBanner = nil
+            await coding.refreshFromSession(reader: reader)
+            coding.selectedTermID = coding.pagedRows.first?.id
+            showToast("列映射已应用：共提取 \(extraction.terms.count) 条唯一术语", severity: .ok)
         } catch {
             coding.isImporting = false
-            showToast("重提列映射失败：\(error.localizedDescription)", severity: .p0)
+            coding.diagnosticBanner = (
+                title: "提取术语失败",
+                detail: error.localizedDescription,
+                severity: .p0
+            )
+            showToast("提取失败", severity: .p0)
         }
     }
 
     func runBatchSuggestions() async {
-        guard let session = coding.session else { return }
+        guard let session = coding.session, let reader = activeReader else { return }
+        let expectedIdentity = DictionaryIdentity(reader: reader)
         coding.cancelSuggestion()
         coding.isSuggesting = true
-        coding.suggestionProgress = UISuggestionProgress(completed: 0, total: coding.snapshot?.summary.totalTerms ?? 0)
+        coding.suggestionProgress = UISuggestionProgress(completed: 0, total: coding.summary?.totalTerms ?? 0)
         let task = Task { [weak self] in
             guard let self else { return }
             do {
@@ -1098,17 +2313,18 @@ final class AppState {
                         self?.coding.suggestionProgress = UISuggestionProgress(completed: prog.completed, total: prog.total)
                     }
                 }
-                let snap = await session.snapshot()
+                guard self.coding.session === session, self.activeIdentity == expectedIdentity else { return }
+                await self.coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: true)
                 await MainActor.run {
-                    self.coding.snapshot = snap
                     self.coding.isSuggesting = false
                     self.coding.suggestionProgress = nil
                     self.showToast("批量编码建议生成完成，请人工核验后决定", severity: .ok)
                 }
             } catch is CancellationError {
-                let snap = await session.snapshot()
+                if self.coding.session === session {
+                    await self.coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: true)
+                }
                 await MainActor.run {
-                    self.coding.snapshot = snap
                     self.coding.isSuggesting = false
                     self.coding.suggestionProgress = nil
                     self.showToast("已取消建议生成，已完成部分已保留", severity: .p2)
@@ -1122,7 +2338,7 @@ final class AppState {
                 await MainActor.run {
                     self.coding.isSuggesting = false
                     self.coding.suggestionProgress = nil
-                    self.showToast(error.localizedDescription, severity: .p0)
+                    self.coding.diagnosticBanner = (title: "批量建议生成失败", detail: error.localizedDescription, severity: .p0)
                 }
             }
         }
@@ -1131,37 +2347,57 @@ final class AppState {
     }
 
     func applyCodingDecision(termID: String, input: DecisionInput, toastMessage: String? = nil) async -> Bool {
-        guard let session = coding.session else { return false }
+        guard let session = coding.session, let reader = activeReader else { return false }
         do {
             try await session.applyDecision(termID: termID, input: input)
-            coding.snapshot = await session.snapshot()
-            coding.hasUnsavedHumanEdits = true; coding.humanEditRevision += 1
+            coding.humanEditRevision += 1
+            await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false)
             if let toastMessage { showToast(toastMessage, severity: .ok) }
             return true
         } catch {
+            coding.diagnosticBanner = (title: "审阅决定未保存", detail: error.localizedDescription, severity: .p1)
             showToast(error.localizedDescription, severity: .p0)
             return false
         }
     }
 
-    func executeBatchAcceptExact() async {
-        guard let session = coding.session else { return }
+    func applyBatchDecisionToSelected(state: ReviewState, note: String = "") async {
+        guard let session = coding.session, let reader = activeReader else { return }
+        let ids = Array(coding.selectedRowIDs)
+        guard !ids.isEmpty else { return }
         do {
-            let result = try await session.acceptExactMatches()
+            try await session.applyBatchDecision(termIDs: ids, input: DecisionInput(state: state, note: note))
+            coding.humanEditRevision += 1
+            coding.selectedRowIDs.removeAll()
+            await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false)
+            showToast("已批量更新 \(ids.count) 条记录为「\(state.shortLabelZh)」", severity: .ok)
+        } catch {
+            coding.diagnosticBanner = (title: "批量操作失败（整批未变更）", detail: error.localizedDescription, severity: .p1)
+            showToast(error.localizedDescription, severity: .p0)
+        }
+    }
+
+    func executeBatchAcceptExact(termIDs: [String]? = nil) async {
+        guard let session = coding.session, let reader = activeReader else { return }
+        do {
+            let result = try await session.acceptExactMatches(termIDs: termIDs)
             coding.lastBatchResult = result
-            coding.snapshot = await session.snapshot()
-            if result.acceptedCount > 0 { coding.hasUnsavedHumanEdits = true; coding.humanEditRevision += 1 }
+            if result.acceptedCount > 0 { coding.humanEditRevision += 1 }
+            if termIDs != nil { coding.selectedRowIDs.removeAll() }
+            await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false)
             showToast("批量接受完成：已接受 \(result.acceptedCount) 条，跳过 \(result.skipped.count) 条", severity: result.acceptedCount > 0 ? .ok : .p2)
         } catch {
+            coding.diagnosticBanner = (title: "批量接受失败", detail: error.localizedDescription, severity: .p0)
             showToast(error.localizedDescription, severity: .p0)
         }
     }
 
     func saveDraftPack() {
-        guard let session = coding.session, let snap = coding.snapshot else { return }
+        guard let session = coding.session else { return }
         let panel = NSSavePanel()
-        let baseName = (snap.sourceFilename as NSString).deletingPathExtension
-        panel.nameFieldStringValue = "\(baseName)-MedDRA-\(snap.dictionary.version).meddra-draft.json"
+        let baseName = (coding.sourceFilename as NSString).deletingPathExtension
+        let ver = coding.boundDictionary?.version ?? ""
+        panel.nameFieldStringValue = "\(baseName)-MedDRA-\(ver).meddra-draft.json"
         panel.allowedContentTypes = [.json]
         panel.title = "保存受控编码审阅草稿包"
         panel.message = "草稿包不包含未勾选元数据与隐私列；请勿在备注中混入受试者个人信息。"
@@ -1169,7 +2405,7 @@ final class AppState {
             let uiRevision = coding.humanEditRevision
             Task {
                 do {
-                    _ = try await session.saveDraftPack(to:url)
+                    _ = try await session.saveDraftPack(to: url)
                     let dirty = await session.isDirty
                     await MainActor.run {
                         guard self.coding.session === session else { return }
@@ -1178,7 +2414,8 @@ final class AppState {
                     }
                 } catch {
                     await MainActor.run {
-                        self.showToast("保存草稿失败：\(error.localizedDescription)", severity: .p0)
+                        self.coding.diagnosticBanner = (title: "保存草稿失败", detail: error.localizedDescription, severity: .p0)
+                        self.showToast("保存草稿失败", severity: .p0)
                     }
                 }
             }
@@ -1186,6 +2423,7 @@ final class AppState {
     }
 
     func openDraftPack() {
+        guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "载入审阅草稿包") else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -1205,16 +2443,21 @@ final class AppState {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         do {
-            let data = try Data(contentsOf: url)
-            let result = try DraftPack.decodeDraftPack(data, currentRelease: reader.dictionaryVersion, currentSignature: reader.sourceSignature)
+            let result = try await DraftPack.decodeDraftPack(
+                url: url,
+                currentRelease: reader.dictionaryVersion,
+                currentSignature: reader.sourceSignature
+            )
             switch result {
             case .ready(let pack):
                 let restored = try CodingSession(draft: pack, reader: reader)
+                coding.resetSessionUI()
                 coding.session = restored
                 coding.document = nil
-                coding.snapshot = await restored.snapshot()
-                coding.selectedTermID = coding.snapshot?.items.first?.term.id
-                coding.hasUnsavedHumanEdits = false
+                coding.lastListingURL = nil
+                coding.diagnosticBanner = nil
+                await coding.refreshFromSession(reader: reader)
+                coding.selectedTermID = coding.pagedRows.first?.id
                 activeTab = .coding
                 showToast("草稿包已恢复（绑定 MedDRA \(pack.dictionaryVersion)）", severity: .ok)
             case .versionMismatch(let info):
@@ -1225,7 +2468,12 @@ final class AppState {
                 activeTab = .coding
             }
         } catch {
-            showToast("载入草稿失败：\(error.localizedDescription)", severity: .p0)
+            coding.diagnosticBanner = (
+                title: "载入审阅草稿失败",
+                detail: "\(error.localizedDescription)\n请检查 JSON 文件是否完整且符合 Schema 1 规范。",
+                severity: .p0
+            )
+            showToast("载入草稿失败", severity: .p0)
         }
     }
 
@@ -1233,24 +2481,51 @@ final class AppState {
         guard let reader = activeReader else { return }
         do {
             let session = try CodingSession.restarting(draft: pack, reader: reader)
+            coding.resetSessionUI()
             coding.session = session
             coding.document = nil
-            coding.snapshot = await session.snapshot()
             coding.draftMismatch = nil
-            coding.expandedOccurrenceIDs.removeAll()
-            coding.selectedTermID = coding.snapshot?.items.first?.term.id
-            coding.hasUnsavedHumanEdits = false
+            await coding.refreshFromSession(reader: reader)
+            coding.selectedTermID = coding.pagedRows.first?.id
             showToast("已保留原话并重置为待审，绑定当前 MedDRA \(reader.dictionaryVersion)", severity: .p3)
         } catch {
-            showToast(error.localizedDescription, severity: .p0)
+            coding.diagnosticBanner = (title: "重建会话失败", detail: error.localizedDescription, severity: .p0)
+        }
+    }
+
+    func exportBundle() {
+        guard let session = coding.session else { return }
+        let panel = NSSavePanel()
+        let baseName = (coding.sourceFilename as NSString).deletingPathExtension
+        let ver = coding.boundDictionary?.version ?? ""
+        panel.nameFieldStringValue = "\(baseName)-MedDRA-\(ver)-导出包"
+        panel.title = "选择原子导出目录（生成同版本双 CSV 与清单）"
+        panel.message = "将在指定位置创建新文件夹，包含 coded.csv、exceptions.csv 与 manifest.json，不会覆盖已有目录。"
+        panel.prompt = "导出包"
+        if panel.runModal() == .OK, let url = panel.url {
+            Task {
+                do {
+                    let bundle = try await session.exportBundle(to: url)
+                    await MainActor.run {
+                        self.coding.showExportSummarySheet = false
+                        self.showToast("已原子导出双清单包：\(bundle.directory.lastPathComponent)", severity: .ok)
+                    }
+                } catch {
+                    await MainActor.run {
+                        self.coding.diagnosticBanner = (title: "原子导出失败", detail: error.localizedDescription, severity: .p0)
+                        self.showToast("导出失败", severity: .p0)
+                    }
+                }
+            }
         }
     }
 
     func exportCodedCSV() {
-        guard let session = coding.session, let snap = coding.snapshot else { return }
+        guard let session = coding.session else { return }
         let panel = NSSavePanel()
-        let baseName = (snap.sourceFilename as NSString).deletingPathExtension
-        panel.nameFieldStringValue = "\(baseName)-正式编码清单-MedDRA-\(snap.dictionary.version).csv"
+        let baseName = (coding.sourceFilename as NSString).deletingPathExtension
+        let ver = coding.boundDictionary?.version ?? ""
+        panel.nameFieldStringValue = "\(baseName)-正式编码清单-MedDRA-\(ver).csv"
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.title = "导出正式编码清单 CSV"
         if panel.runModal() == .OK, let url = panel.url {
@@ -1259,11 +2534,13 @@ final class AppState {
                     let data = try await session.exportCodedCSV()
                     try data.write(to: url, options: .atomic)
                     await MainActor.run {
+                        self.coding.showExportSummarySheet = false
                         self.showToast("已导出正式编码清单：\(url.lastPathComponent)", severity: .ok)
                     }
                 } catch {
                     await MainActor.run {
-                        self.showToast("导出失败：\(error.localizedDescription)", severity: .p0)
+                        self.coding.diagnosticBanner = (title: "导出正式编码 CSV 失败", detail: error.localizedDescription, severity: .p0)
+                        self.showToast("导出失败", severity: .p0)
                     }
                 }
             }
@@ -1271,10 +2548,11 @@ final class AppState {
     }
 
     func exportExceptionsCSV() {
-        guard let session = coding.session, let snap = coding.snapshot else { return }
+        guard let session = coding.session else { return }
         let panel = NSSavePanel()
-        let baseName = (snap.sourceFilename as NSString).deletingPathExtension
-        panel.nameFieldStringValue = "\(baseName)-异常与拆分清单-MedDRA-\(snap.dictionary.version).csv"
+        let baseName = (coding.sourceFilename as NSString).deletingPathExtension
+        let ver = coding.boundDictionary?.version ?? ""
+        panel.nameFieldStringValue = "\(baseName)-异常与拆分清单-MedDRA-\(ver).csv"
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.title = "导出异常与复合拆分清单 CSV"
         if panel.runModal() == .OK, let url = panel.url {
@@ -1283,11 +2561,13 @@ final class AppState {
                     let data = try await session.exportExceptionsCSV()
                     try data.write(to: url, options: .atomic)
                     await MainActor.run {
+                        self.coding.showExportSummarySheet = false
                         self.showToast("已导出异常清单：\(url.lastPathComponent)", severity: .ok)
                     }
                 } catch {
                     await MainActor.run {
-                        self.showToast("导出失败：\(error.localizedDescription)", severity: .p0)
+                        self.coding.diagnosticBanner = (title: "导出异常 CSV 失败", detail: error.localizedDescription, severity: .p0)
+                        self.showToast("导出失败", severity: .p0)
                     }
                 }
             }
@@ -1328,51 +2608,56 @@ final class AppState {
         }
     }
 
-    // MARK: Coding Single-Key Review
+    // MARK: Coding Single-Key Review (D expands embedded inspector WITHOUT leaving Coding tab!)
     func handleCodingShortcut(_ char: String) {
-        guard activeTab == .coding, !hasAnyOverlayOpen, let item = coding.selectedItem else { return }
+        guard activeTab == .coding, !hasAnyOverlayOpen, let model = coding.selectedModel else { return }
         switch char.lowercased() {
         case "o":
-            if coding.expandedOccurrenceIDs.contains(item.term.id) {
-                coding.expandedOccurrenceIDs.remove(item.term.id)
-            } else {
-                coding.expandedOccurrenceIDs.insert(item.term.id)
-            }
+            coding.toggleOccurrenceExpansion(termID: model.id)
         case "a":
-            guard item.suggestion?.compoundAlert == nil, let top = item.suggestion?.hits.first(where: { $0.term.level == .llt && $0.term.current }) else {
+            guard !model.isCompound, let top = model.topHit, top.term.level == .llt && top.term.current else {
                 showToast("复合事件或无有效 LLT 建议，不能一键接受", severity: .p1)
                 return
             }
             Task {
                 await applyCodingDecision(
-                    termID: item.term.id,
-                    input: DecisionInput(state: .accepted, lltCode: top.term.code, ptCode: top.term.parentPT, note: item.decision.note),
+                    termID: model.id,
+                    input: DecisionInput(state: .accepted, lltCode: top.term.code, ptCode: top.term.parentPT, note: model.decision.note),
                     toastMessage: "已接受 LLT \(top.term.code)"
                 )
             }
         case "e":
-            coding.recodeTarget = item
+            coding.recodeTarget = RecodeTarget(
+                termID: model.id,
+                rawTerm: model.rawTerm,
+                codingType: model.codingType,
+                decision: model.decision,
+                suggestion: model.suggestion
+            )
         case "r":
             Task {
                 await applyCodingDecision(
-                    termID: item.term.id,
-                    input: DecisionInput(state: .rejected, note: item.decision.note),
+                    termID: model.id,
+                    input: DecisionInput(state: .rejected, note: model.decision.note),
                     toastMessage: "已标记人工拒绝"
                 )
             }
         case "u":
             Task {
                 await applyCodingDecision(
-                    termID: item.term.id,
-                    input: DecisionInput(state: .pending, note: item.decision.note),
+                    termID: model.id,
+                    input: DecisionInput(state: .pending, note: model.decision.note),
                     toastMessage: "已重置为待人工确认"
                 )
             }
         case "d":
-            if let code = item.decision.lltCode ?? item.suggestion?.hits.first?.term.code,
-               let term = activeReader?.term(code: code, level: .llt) {
-                activeTab = .search
-                inspect(term: term)
+            if coding.showEmbeddedInspector {
+                withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = false }
+            } else if let llt = model.displayLLT {
+                inspect(term: llt)
+                withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = true }
+            } else {
+                showToast("当前行暂无可检视的 LLT 术语", severity: .p2)
             }
         default:
             break

@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingFiles.removeAll()
         }
     }
+
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
         if let appState {
             for file in filenames { appState.handleDroppedFile(url: URL(fileURLWithPath: file)) }
@@ -65,22 +66,25 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
         alert.addButton(withTitle: "放弃修改并关闭")
         return alert.runModal() == .alertSecondButtonReturn
     }
+}
 
-    func windowDidResize(_ notification: Notification) {
-        guard let window = notification.object as? NSWindow else { return }
-        MainWindowDelegate.alignTrafficLights(in: window)
+/// Transparent titlebar drag & double-click zoom layer placed behind non-control toolbar space.
+struct WindowDragView: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView {
+        DraggableTitlebarView()
     }
 
-    static func alignTrafficLights(in window: NSWindow) {
-        let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-        let targetMidY = AppPalette.toolbarHeight * 0.5
-        for type in buttons {
-            guard let btn = window.standardWindowButton(type), let parent = btn.superview else { continue }
-            var frame = btn.frame
-            let windowPoint = NSPoint(x: frame.midX, y: window.frame.height - targetMidY)
-            let localMidY = parent.convert(windowPoint, from: nil).y
-            frame.origin.y = round(localMidY - frame.height * 0.5)
-            btn.setFrameOrigin(frame.origin)
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class DraggableTitlebarView: NSView {
+        override var mouseDownCanMoveWindow: Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            if event.clickCount == 2 {
+                window?.performZoom(nil)
+            } else {
+                window?.performDrag(with: event)
+            }
         }
     }
 }
@@ -137,7 +141,13 @@ struct WindowConfigurator: NSViewRepresentable {
             window.titleVisibility = .hidden
             window.isMovableByWindowBackground = false
             window.minSize = NSSize(width: 1080, height: 680)
-            window.toolbarStyle = .unifiedCompact
+
+            // Native unified toolbar handles traffic-light alignment, fullscreen transitions & Liquid Glass chrome.
+            let toolbar = NSToolbar(identifier: "MedDRAMainUnifiedToolbar")
+            toolbar.showsBaselineSeparator = false
+            toolbar.displayMode = .iconOnly
+            window.toolbar = toolbar
+            window.toolbarStyle = .unified
 
             let initialSize = Self.parseWindowSize()
             var frame = window.frame
@@ -151,25 +161,266 @@ struct WindowConfigurator: NSViewRepresentable {
                 frame.origin.y = max(visible.minY + 16, min(frame.origin.y, visible.maxY - frame.height - 16))
             }
             window.setFrame(frame, display: true)
-            MainWindowDelegate.alignTrafficLights(in: window)
             applyAppearance(to: window)
             installKeyMonitor()
+            startGUIVerifyRunnerIfConfigured(window: window)
+        }
+
+        private func startGUIVerifyRunnerIfConfigured(window: NSWindow) {
+            guard let scriptPath = ProcessInfo.processInfo.environment["MEDDRA_GUI_VERIFY_SCRIPT"],
+                  !scriptPath.isEmpty,
+                  let data = try? Data(contentsOf: URL(fileURLWithPath: scriptPath)),
+                  let steps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+
+            let state = appState
+            Task { @MainActor in
+                // Wait until dictionary reader is active and initial layout renders
+                for _ in 0..<240 {
+                    if state.activeReader != nil && !state.isBuildingIndex { break }
+                    try? await Task.sleep(for: .milliseconds(250))
+                }
+                try? await Task.sleep(for: .milliseconds(600))
+
+                @MainActor
+                func capture(to path: String, captureSheet: Bool = false) {
+                    let targetWin: NSWindow = (captureSheet ? (window.attachedSheet ?? window) : window)
+                    let proc = Process()
+                    proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                    proc.arguments = ["-x", "-o", "-l", String(targetWin.windowNumber), path]
+                    try? proc.run()
+                    proc.waitUntilExit()
+                    print("VERIFY_CAPTURE status=\(proc.terminationStatus) win=\(targetWin.windowNumber) path=\(path)")
+                    fflush(stdout)
+                }
+
+                @MainActor
+                func findElement(in root: AnyObject, id: String, prefix: Bool = false) -> AnyObject? {
+                    if let acc = root as? NSAccessibilityProtocol {
+                        if let aid = acc.accessibilityIdentifier(), !aid.isEmpty && (prefix ? aid.hasPrefix(id) : aid == id) { return root }
+                        if let children = acc.accessibilityChildren() {
+                            for child in children {
+                                if let found = findElement(in: child as AnyObject, id: id, prefix: prefix) { return found }
+                            }
+                        }
+                    }
+                    if let view = root as? NSView {
+                        let aid = view.accessibilityIdentifier()
+                        if !aid.isEmpty && (prefix ? aid.hasPrefix(id) : aid == id) {
+                            return view
+                        }
+                        for sub in view.subviews {
+                            if let found = findElement(in: sub, id: id, prefix: prefix) { return found }
+                        }
+                    }
+                    return nil
+                }
+
+                @MainActor
+                func pressByID(_ id: String, prefix: Bool = false) -> Bool {
+                    let roots: [AnyObject] = [window.attachedSheet?.contentView, window.contentView, window].compactMap { $0 }
+                    for root in roots {
+                        if let el = findElement(in: root, id: id, prefix: prefix) {
+                            if let acc = el as? NSAccessibilityProtocol, acc.accessibilityPerformPress() {
+                                return true
+                            }
+                            if let btn = el as? NSControl {
+                                btn.performClick(nil)
+                                return true
+                            }
+                        }
+                    }
+                    return false
+                }
+
+                @MainActor
+                func sendSyntheticClick(x: Double, y: Double, targetWin: NSWindow) {
+                    let appKitY = targetWin.frame.height - y
+                    let pt = NSPoint(x: x, y: appKitY)
+                    if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: pt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: targetWin.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1),
+                       let up = NSEvent.mouseEvent(with: .leftMouseUp, location: pt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime + 0.03, windowNumber: targetWin.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0) {
+                        targetWin.sendEvent(down)
+                        targetWin.sendEvent(up)
+                    }
+                }
+
+                @MainActor
+                func logState(_ label: String) {
+                    let crumb = state.browse.breadcrumb.map { "\($0.level.shortCode):\($0.codeText)" }.joined(separator: ">")
+                    let selSMQ = state.browse.selectedSMQ.map { "\($0.codeText)" } ?? "nil"
+                    let pathKey = state.browse.selectedTreePathKey ?? "nil"
+                    print("VERIFY_STATE [\(label)] appearance=\(state.appearance.rawValue) tab=\(state.activeTab.rawValue) subMode=\(state.browse.subMode.rawValue) pathKey=\(pathKey) crumb=\(crumb) smq=\(selSMQ) smqQuery='\(state.browse.smqQuery)' backStack=\(state.navigationBackStack.count) embeddedInsp=\(state.coding.showEmbeddedInspector) checked=\(state.coding.selectedRowIDs.count) hasSheet=\(window.attachedSheet != nil) rows=\(state.coding.pagedRows.count)")
+                    fflush(stdout)
+                }
+
+                for step in steps {
+                    let action = step["action"] as? String ?? ""
+                    let label = step["label"] as? String ?? action
+                    switch action {
+                    case "wait":
+                        let ms = step["ms"] as? Int ?? 400
+                        try? await Task.sleep(for: .milliseconds(ms))
+                    case "search":
+                        let q = step["query"] as? String ?? ""
+                        state.activeTab = .search
+                        state.search.mode = .clinical
+                        state.search.query = q
+                        await state.performSearchImmediate(query: q)
+                        try? await Task.sleep(for: .milliseconds(500))
+                        logState(label)
+                    case "press":
+                        let id = step["id"] as? String ?? ""
+                        let prefix = step["prefix"] as? Bool ?? false
+                        let ok = pressByID(id, prefix: prefix)
+                        print("VERIFY_PRESS [\(label)] id=\(id) ok=\(ok)")
+                        fflush(stdout)
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
+                        logState(label)
+                    case "click_xy":
+                        let x = step["x"] as? Double ?? 0
+                        let y = step["y"] as? Double ?? 0
+                        sendSyntheticClick(x: x, y: y, targetWin: window.attachedSheet ?? window)
+                        print("VERIFY_CLICK_XY [\(label)] x=\(x) y=\(y)")
+                        fflush(stdout)
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
+                        logState(label)
+                    case "key":
+                        let ch = step["char"] as? String ?? ""
+                        let keyCode = UInt16(step["keyCode"] as? Int ?? 0)
+                        var mods: NSEvent.ModifierFlags = []
+                        if step["cmd"] as? Bool == true { mods.insert(.command) }
+                        if step["shift"] as? Bool == true { mods.insert(.shift) }
+                        if let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: ch, charactersIgnoringModifiers: ch, isARepeat: false, keyCode: keyCode) {
+                            _ = self.handleKeyDown(ev)
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 450))
+                        logState(label)
+                    case "set_appearance":
+                        let mode = (step["mode"] as? String ?? "light") == "dark" ? AppAppearance.dark : .light
+                        state.setAppearance(mode)
+                        self.applyAppearance(to: window)
+                        try? await Task.sleep(for: .milliseconds(450))
+                        logState(label)
+                    case "expand_paths":
+                        NotificationCenter.default.post(name: Notification.Name("MedDRAVerifyExpandPaths"), object: nil)
+                        try? await Task.sleep(for: .milliseconds(700))
+                        logState(label)
+                    case "toggle_appearance":
+                        let eff: ColorScheme = state.appearance == .dark ? .dark : .light
+                        state.toggleLightDarkAppearance(currentResolvedScheme: eff)
+                        self.applyAppearance(to: window)
+                        try? await Task.sleep(for: .milliseconds(450))
+                        logState(label)
+                    case "set_tab":
+                        if let raw = step["tab"] as? String, let t = WorkspaceTab(rawValue: raw) {
+                            state.activeTab = t
+                        }
+                        try? await Task.sleep(for: .milliseconds(400))
+                        logState(label)
+                    case "locate_large_soc":
+                        if let reader = state.activeReader {
+                            let targetName = step["nameContains"] as? String ?? "胃肠"
+                            if let soc = reader.roots().first(where: { $0.zh.contains(targetName) || $0.en.localizedCaseInsensitiveContains(targetName) }) {
+                                state.navigate(to: .term(soc), from: .browseTree)
+                                try? await Task.sleep(for: .milliseconds(700))
+                            }
+                        }
+                        logState(label)
+                    case "locate_llt":
+                        if let reader = state.activeReader,
+                           let code = step["code"] as? UInt32,
+                           let term = reader.term(code: code, level: .llt) {
+                            state.navigate(to: .term(term), from: .locateInTree)
+                            try? await Task.sleep(for: .milliseconds(800))
+                        }
+                        logState(label)
+                    case "import_listing":
+                        if let path = step["path"] as? String {
+                            let openMapper = step["openMapper"] as? Bool ?? false
+                            let autoExtract = step["autoExtract"] as? Bool ?? false
+                            state.activeTab = .coding
+                            await state.importListing(url: URL(fileURLWithPath: path), openMapperIfNeeded: openMapper, autoExtractDemo: autoExtract)
+                            if autoExtract && state.coding.session != nil {
+                                await state.runBatchSuggestions()
+                            }
+                            try? await Task.sleep(for: .milliseconds(600))
+                        }
+                        logState(label)
+                    case "check_first_rows":
+                        let n = step["count"] as? Int ?? 3
+                        state.coding.selectedRowIDs = Set(state.coding.pagedRows.prefix(n).map(\.id))
+                        try? await Task.sleep(for: .milliseconds(350))
+                        logState(label)
+                    case "select_coding_row":
+                        let contains = step["contains"] as? String ?? ""
+                        if let m = state.coding.pagedRows.first(where: { $0.rawTerm.contains(contains) }) {
+                            state.coding.selectedTermID = m.id
+                        }
+                        try? await Task.sleep(for: .milliseconds(250))
+                        logState(label)
+                    case "set_sheet":
+                        let name = step["sheet"] as? String ?? ""
+                        if name == "settings" { state.showSettings = true }
+                        else if name == "close_all" { state.showSettings = false; state.coding.showColumnMapper = false; state.coding.showExportSummarySheet = false }
+                        try? await Task.sleep(for: .milliseconds(500))
+                        logState(label)
+                    case "set_smq_query":
+                        state.browse.smqQuery = step["query"] as? String ?? ""
+                        if let reader = state.activeReader {
+                            state.browse.reloadSMQList(reader: reader)
+                        }
+                        try? await Task.sleep(for: .milliseconds(400))
+                        logState(label)
+                    case "inspect_smq_from_current":
+                        if case .term(let t)? = state.inspectorSelection, let reader = state.activeReader {
+                            if let s = reader.smqMembershipSummaries(for: t, includeNonCurrent: false).first {
+                                state.navigate(to: .smq(s.smq.code), from: .inspectorSMQ)
+                                try? await Task.sleep(for: .milliseconds(700))
+                            }
+                        }
+                        logState(label)
+                    case "navigate_back":
+                        state.navigateBack()
+                        try? await Task.sleep(for: .milliseconds(600))
+                        logState(label)
+                    case "click_secondary_soc_node":
+                        if case .term(let t)? = state.inspectorSelection, let reader = state.activeReader {
+                            let paths = reader.pathsPage(for: t, offset: 0, limit: 10).items
+                            if let sec = paths.first(where: { !$0.isPrimary }) ?? paths.first {
+                                print("VERIFY_SECONDARY_SOC found primary=\(paths.contains(where: \.isPrimary)) pickedIsPrimary=\(sec.isPrimary) soc=\(sec.soc.codeText) \(sec.soc.zh) hlt=\(sec.hlt.codeText) \(sec.hlt.zh)")
+                                fflush(stdout)
+                                state.navigate(to: .term(sec.hlt, preferredPath: sec), from: .inspectorPath)
+                                try? await Task.sleep(for: .milliseconds(900))
+                            }
+                        }
+                        logState(label)
+                    case "capture":
+                        let outPath = step["path"] as? String ?? ""
+                        let sheet = step["sheet"] as? Bool ?? false
+                        if !outPath.isEmpty { capture(to: outPath, captureSheet: sheet) }
+                    case "exit":
+                        print("VERIFY_DONE")
+                        fflush(stdout)
+                        exit(0)
+                    default:
+                        break
+                    }
+                }
+            }
         }
 
         func applyAppearance(to window: NSWindow) {
             let appearance = MainActor.assumeIsolated { appState.appearance }
+            let target: NSAppearance?
             switch appearance {
-            case .system:
-                window.appearance = nil
-                NSApp.appearance = nil
-            case .light:
-                let aq = NSAppearance(named: .aqua)
-                window.appearance = aq
-                NSApp.appearance = aq
-            case .dark:
-                let da = NSAppearance(named: .darkAqua)
-                window.appearance = da
-                NSApp.appearance = da
+            case .system: target = nil
+            case .light: target = NSAppearance(named: .aqua)
+            case .dark: target = NSAppearance(named: .darkAqua)
+            }
+            if window.appearance?.name != target?.name {
+                window.appearance = target
+            }
+            if NSApp.appearance?.name != target?.name {
+                NSApp.appearance = target
             }
         }
 
@@ -181,32 +432,90 @@ struct WindowConfigurator: NSViewRepresentable {
             }
         }
 
+        private func hasActiveMarkedText() -> Bool {
+            guard let responder = NSApp.keyWindow?.firstResponder else { return false }
+            if let client = responder as? NSTextInputClient, client.hasMarkedText() {
+                return true
+            }
+            if let tv = responder as? NSTextView, tv.hasMarkedText() {
+                return true
+            }
+            return false
+        }
+
+        private func hasActiveTextSelection() -> Bool {
+            guard let responder = NSApp.keyWindow?.firstResponder else { return false }
+            if let tv = responder as? NSTextView, tv.selectedRange().length > 0 {
+                return true
+            }
+            if let client = responder as? NSTextInputClient {
+                let range = client.selectedRange()
+                if range.location != NSNotFound && range.length > 0 {
+                    return true
+                }
+            }
+            // SwiftUI Text(.textSelection(.enabled)) exposes selection via Edit > Copy responder validation.
+            let copySel = NSSelectorFromString("copy:")
+            if let target = NSApp.target(forAction: copySel), !(responder is NSTextView), !(responder is NSTextField) {
+                let dummy = NSMenuItem(title: "Copy", action: copySel, keyEquivalent: "c")
+                if let validator = target as? NSMenuItemValidation, validator.validateMenuItem(dummy) {
+                    return true
+                }
+                if (target as AnyObject).responds(to: NSSelectorFromString("validateUserInterfaceItem:")) {
+                    return true
+                }
+            }
+            return false
+        }
+
         private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+            // P0 Chinese IME safety: never swallow keys while composing pinyin/candidates.
+            if hasActiveMarkedText() {
+                return event
+            }
+
             let flags = event.modifierFlags.intersection([.command, .control, .option])
             let isEditingText = (NSApp.keyWindow?.firstResponder is NSTextView) || (NSApp.keyWindow?.firstResponder is NSTextField)
 
-            // Esc closes top overlay first
+            // Esc closes top overlay first; otherwise clears non-empty clinical search query.
             if event.keyCode == 53 {
                 let handled = MainActor.assumeIsolated { () -> Bool in
                     if appState.showCommandPalette { appState.showCommandPalette = false; return true }
                     if appState.coding.recodeTarget != nil { appState.coding.recodeTarget = nil; return true }
                     if appState.coding.showBatchAcceptSheet { appState.coding.showBatchAcceptSheet = false; return true }
-                    if appState.coding.showColumnMapper { appState.coding.showColumnMapper = false; return true }
+                    if appState.coding.showBatchNoteSheet { appState.coding.showBatchNoteSheet = false; return true }
+                    if appState.coding.showExportSummarySheet { appState.coding.showExportSummarySheet = false; return true }
+                    if appState.coding.showColumnMapper { appState.coding.showColumnMapper = false; appState.coding.clearDocumentIfNoSession(); return true }
                     if appState.coding.draftMismatch != nil { appState.coding.draftMismatch = nil; return true }
                     if appState.showBinAndHistory { appState.showBinAndHistory = false; return true }
                     if appState.showSettings { appState.showSettings = false; return true }
+                    if appState.activeTab == .search, appState.search.mode == .clinical, !appState.search.query.isEmpty {
+                        appState.search.query = ""
+                        appState.scheduleClinicalSearch()
+                        return true
+                    }
                     return false
                 }
                 return handled ? nil : event
             }
 
-            // Cmd+C copies selected term 8-digit code when not selecting text in an editor
+            // Cmd+C: always let native text copy win whenever ANY text is selected.
             if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "c" {
-                if let tv = NSApp.keyWindow?.firstResponder as? NSTextView, tv.selectedRange().length > 0 {
+                if hasActiveTextSelection() || isEditingText {
                     return event
                 }
-                if !isEditingText {
-                    MainActor.assumeIsolated { appState.copyActiveCode() }
+                MainActor.assumeIsolated { appState.copyActiveCode() }
+                return nil
+            }
+
+            // Search box ArrowDown/Up directly walks clinical results without stealing IME.
+            if flags.isEmpty && (event.keyCode == 125 || event.keyCode == 126) {
+                let canStepSearchFromInput = MainActor.assumeIsolated {
+                    appState.activeTab == .search && !appState.hasAnyOverlayOpen && !appState.search.displayedTerms.isEmpty
+                }
+                if isEditingText && canStepSearchFromInput {
+                    let delta = event.keyCode == 125 ? 1 : -1
+                    MainActor.assumeIsolated { appState.moveSelection(delta: delta) }
                     return nil
                 }
             }
@@ -223,6 +532,18 @@ struct WindowConfigurator: NSViewRepresentable {
             case 125: // Down Arrow
                 MainActor.assumeIsolated { appState.moveSelection(delta: 1) }
                 return nil
+            case 124: // Right Arrow (expand/enter in Browse tree)
+                let inBrowseTree = MainActor.assumeIsolated { appState.activeTab == .browse && appState.browse.subMode == .tree }
+                if inBrowseTree {
+                    MainActor.assumeIsolated { appState.handleBrowseArrowHorizontal(expand: true) }
+                    return nil
+                }
+            case 123: // Left Arrow (collapse/parent in Browse tree)
+                let inBrowseTree = MainActor.assumeIsolated { appState.activeTab == .browse && appState.browse.subMode == .tree }
+                if inBrowseTree {
+                    MainActor.assumeIsolated { appState.handleBrowseArrowHorizontal(expand: false) }
+                    return nil
+                }
             default:
                 break
             }
@@ -242,7 +563,7 @@ struct WindowConfigurator: NSViewRepresentable {
                 MainActor.assumeIsolated { appState.moveSelection(delta: -1) }
                 return nil
             case "a", "e", "r", "u", "d", "o":
-                let inCoding = MainActor.assumeIsolated { appState.activeTab == .coding && appState.coding.selectedItem != nil }
+                let inCoding = MainActor.assumeIsolated { appState.activeTab == .coding && appState.coding.selectedModel != nil }
                 if inCoding {
                     MainActor.assumeIsolated { appState.handleCodingShortcut(chars) }
                     return nil
