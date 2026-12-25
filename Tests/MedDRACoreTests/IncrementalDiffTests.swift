@@ -190,3 +190,165 @@ extension IncrementalDiffTests {
         XCTAssertEqual(ClinicalLinguistics.compoundSegments("ALT／AST升高"), ["ALT升高","AST升高"])
     }
 }
+
+extension IncrementalDiffTests {
+    private func decodedRows(_ data: Data) throws -> [[String:String]] {
+        var header = [Int:String](), rows = [[String:String]]()
+        try ListingParser.readDelimited(data, delimiter: ",", limits: .init()) { row in
+            if header.isEmpty { header = row.cells }
+            else { rows.append(Dictionary(uniqueKeysWithValues: header.map { ($0.value, row.cells[$0.key] ?? "") })) }
+        }
+        return rows
+    }
+
+    private func signed(_ listing: ListingExtraction, note: String = "已核实") async throws -> CodingSession {
+        let session = try CodingSession(listing: listing, reader: reader)
+        for term in listing.terms {
+            try await session.applyDecision(termID: term.id, input: .init(state: .modified, lltCode: 10000100, note: note))
+        }
+        return session
+    }
+
+    // Exercise the two real serializers and parsers, then reconcile both exports by physical position.
+    private func verify(_ previous: CodingSession, _ current: ListingExtraction, blocked: [String:CodingDiffCategory],
+                        replaceNote: String? = nil, check: (String,CodingDiff) -> Void = { _,_ in }) async throws {
+        let csv = try await previous.exportCodedCSV(), draft = try await previous.encodeDraftPack()
+        for (ext, data) in [("csv",csv),("json",draft)] {
+            let url = dir.appendingPathComponent("prior." + ext)
+            if let replaceNote {
+                let text = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "已核实", with: replaceNote)
+                try Data(text.utf8).write(to: url)
+            } else { try data.write(to: url) }
+            let session = try CodingSession(listing: current, reader: reader)
+            let summary = try await session.compareBaseline(CodingBaseline.load(from: url))
+            XCTAssertEqual(summary.eligible, current.terms.count - blocked.count, ext)
+            let items = await session.snapshot().items
+            let good = try XCTUnwrap(items.first { blocked[$0.term.rawTerm] == nil })
+            for item in items {
+                let diff = try XCTUnwrap(item.diff)
+                XCTAssertEqual(diff.category, blocked[item.term.rawTerm] ?? .unchangedInherited, ext + item.term.rawTerm)
+                check(item.term.rawTerm, diff)
+                if blocked[item.term.rawTerm] != nil {
+                    await helper.mustThrow { try await session.applyInheritedDecisions(termIDs: [good.term.id,item.term.id]) }
+                }
+            }
+            let before = await session.summary
+            XCTAssertEqual(before.pending, items.count)
+            let count = try await session.applyInheritedDecisions()
+            XCTAssertEqual(count, items.count - blocked.count)
+            let pending = await session.itemsPage(filter: .init(diff: .changesOnly))
+            XCTAssertEqual(Set(pending.items.map(\.rawTerm)), Set(blocked.keys))
+            let coded = try decodedRows(await session.exportCodedCSV())
+            let exceptions = try decodedRows(await session.exportExceptionsCSV())
+            XCTAssertTrue(coded.allSatisfy { $0["AUDIT_PROVENANCE"] == "沿用上轮签核" })
+            for (rows, rejected) in [(coded,false),(exceptions,true)] {
+                let terms = current.terms.filter { (blocked[$0.rawTerm] != nil) == rejected }
+                let positions = terms.flatMap { term in term.occurrences.map {
+                    [$0.sheet, String($0.column+1), String($0.row), CSVExporter.neutralized(term.rawTerm)]
+                }}
+                XCTAssertEqual(rows.map { row in ["来源Sheet","来源列","原始行号","原词"].map { row[$0] ?? "" } }, positions)
+            }
+        }
+    }
+
+    func testTermOnlyConsumesEachSignedPositionOnce() async throws {
+        let previous = try await signed(helper.listing("AETERM\n头痛\n呕吐"))
+        for (listing, excess) in [("AETERM\n头痛\n头痛\n呕吐",1),("AETERM,SUBJID\n头痛,A\n头痛,B\n头痛,C\n呕吐,D",2)] {
+            try await verify(previous, helper.listing(listing), blocked: ["头痛":.added]) { term, diff in
+                XCTAssertEqual(diff.matchMode, .termMatched)
+                XCTAssertEqual(diff.addedOccurrenceCount, term == "头痛" ? excess : 0)
+                XCTAssertEqual(diff.inheritedOccurrenceCount, 1)
+            }
+        }
+        let events = try await signed(helper.listing("AETERM,AESPID\n头痛,1\n呕吐,2\n呕吐,4"))
+        try await verify(events, helper.listing("AETERM,AESPID\n呕吐,4\n头痛,3\n呕吐,2"), blocked: ["头痛":.added])
+    }
+
+    func testEachDomainUsesItsOwnContextAndDates() async throws {
+        let listing = """
+        SUBJID,AETERM,MHTERM,AESPID,MHSPID,AESTDAT,AEENDAT,MHSTDAT,MHENDAT,AESER,AESEV,AEREL,SHTERM,SHSTDTC,PRTERM,PRSTDAT,ALRTERM,ALRSTDAT
+        S,头痛,呕吐,1,2,2026-01,2026-03,2021-01,2021-03,Y,3,相关,手术甲,2018,治疗乙,2019,过敏丙,2020
+        """
+        let previous = try await signed(helper.listing(listing))
+        let rows = try decodedRows(await previous.exportCodedCSV())
+        XCTAssertEqual(rows.compactMap { $0["TERM_TYPE"] }, ["AE","MH","SH","PR","ALR"])
+        XCTAssertEqual(rows.compactMap { $0["START_DATE"] }, ["2026-01","2021-01","2018","2019","2020"])
+        XCTAssertEqual(rows.compactMap { $0["END_DATE"] }, ["2026-03","2021-03","","",""])
+        XCTAssertEqual(rows.compactMap { $0["AESPID"] }, ["1","2","","",""])
+        for key in ["SERIOUS","SEVERITY","RELATIONSHIP"] {
+            XCTAssertTrue(rows.dropFirst().allSatisfy { $0[key] == "" })
+        }
+        try await verify(previous, helper.listing(listing.replacingOccurrences(of: "2021-01", with: "2021-02")),
+                         blocked: ["呕吐":.modifiedVerbatim]) { term,diff in
+            if term == "呕吐" { XCTAssertTrue(diff.changedFields.contains("START_DATE")) }
+        }
+    }
+
+    func testSecondaryClinicalAliasesAndColumnOrder() async throws {
+        let headers = ["AETERM","SUBJID","USUBJID","AESPID","AESEQ","SERIOUS","AESER","AESEV","AETOXGR","VISIT"]
+        let old = ["头痛","S","U","1","2","N","N","MILD","1","V1"]
+        func listing(_ values: [String], reversed: Bool) throws -> ListingExtraction {
+            let lines = [headers, values, ["呕吐","B","C","3","4","N","Y","MILD","1","V1"]]
+            return try helper.listing(lines.map { (reversed ? Array($0.reversed()) : $0).joined(separator: ",") }.joined(separator: "\n"))
+        }
+        for reverse in [false,true] {
+            let prior = try await signed(listing(old, reversed: reverse))
+            let rows = try decodedRows(await prior.exportCodedCSV())
+            XCTAssertEqual(rows.compactMap { $0["SERIOUS"] }, ["N","Y"])
+            XCTAssertEqual(rows.compactMap { $0["SEVERITY"] }, ["MILD","MILD"])
+            for (index,value) in [(2,"U2"),(4,"6"),(5,"Y"),(6,"Y"),(8,"3"),(9,"V2")] {
+                var next = old
+                next[index] = value
+                try await verify(prior, listing(next, reversed: !reverse), blocked: ["头痛":.modifiedVerbatim]) { term,diff in
+                    if term == "头痛" { XCTAssertTrue(diff.changedFields.contains(headers[index]), headers[index]) }
+                }
+            }
+        }
+    }
+
+    func testCSVPrefixRoundtripAndAmbiguousLegacyIdentity() async throws {
+        for prefix in ["=","+","-","@","  =","\t","\r","\n"," \t=","\r\n"] {
+            XCTAssertEqual(CSVExporter.neutralized(prefix+"A"), "'"+prefix+"A")
+            XCTAssertEqual(CSVExporter.neutralized("'"+prefix+"A"), "''"+prefix+"A")
+        }
+        XCTAssertEqual(CSVExporter.neutralized("''A"), "'''A")
+        let old = "SUBJID,AETERM\n'=A,头痛\nB,'=1\n'=C,呕吐\n=D,=2\n''E,''Z"
+        let next = old.replacingOccurrences(of: "'=A", with: "=A").replacingOccurrences(of: "'=1", with: "=1")
+        let previous = try await signed(helper.listing(old))
+        try await verify(previous, helper.listing(next), blocked: ["头痛":.added,"=1":.modifiedVerbatim])
+        // A native-looking pre-version export also lacks proof of escaping.
+        let legacy = "词典版本,索引签名,审阅状态,原词,编码类型,SUBJID,LLT代码\n29.1,x,人工接受,头痛,AE,'=A,10000100"
+        for subject in ["'=A","=A"] {
+            let session = try await compare("SUBJID,AETERM\n" + subject + ",头痛", legacy)
+            let count = try await session.applyInheritedDecisions()
+            XCTAssertEqual(count, 0)
+        }
+        let session = try await compare(old, "SUBJID,VERBATIM,LLT_CODE\n'=A,头痛,10000100\nB,'=1,10000100")
+        let count = try await session.applyInheritedDecisions()
+        XCTAssertEqual(count, 0)
+    }
+
+    func testSystemMarkerCannotJustifyCompoundDecision() async throws {
+        let listing = try helper.listing("AETERM\n恶心呕吐\n头痛")
+        let previous = try await signed(listing)
+        for note in [" 沿用上轮签核 ", "沿用上轮签核｜ ", " ；沿用上轮签核 | 沿 用上轮签核；;·:：- "] {
+            await helper.mustThrow {
+                try await previous.applyDecision(termID: listing.terms[0].id, input: .init(state: .modified, lltCode: 10000100, note: note))
+            }
+            try await verify(previous, listing, blocked: ["恶心呕吐":.modifiedVerbatim], replaceNote: note) { term,diff in
+                if term == "恶心呕吐" { XCTAssertEqual(diff.changedFields, ["NOTE"]) }
+            }
+        }
+        let signedTwice = try await signed(listing, note: " 沿用上轮签核｜沿用上轮签核；另项已记录")
+        for data in [try await signedTwice.exportCodedCSV(), try await signedTwice.encodeDraftPack()] {
+            let ext = data.first == 0xef ? "csv" : "json"
+            let url = dir.appendingPathComponent("twice." + ext)
+            try data.write(to: url)
+            let session = try CodingSession(listing: listing, reader: reader)
+            try await session.compareBaseline(CodingBaseline.load(from: url))
+            try await session.applyInheritedDecisions()
+            let items = await session.snapshot().items
+            XCTAssertEqual(items.first?.decision.note, "沿用上轮签核｜另项已记录")
+        }
+    }
+}

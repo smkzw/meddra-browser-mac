@@ -265,7 +265,9 @@ extension UserLifelineTests {
             return "+S\(i),\(i),\(quoted),2026-01-01,2026-01-02,Y,3,@q,PRIVATE"
         }.joined(separator: "\n")
         await app.importListing(url: try csv(header + body, dir))
-        let baseline = "VERBATIM,LLT_CODE,START_DATE,END_DATE,SERIOUS,SEVERITY,RELATIONSHIP\n头痛,10019211,2026-01-01,2026-01-02,Y,3,@q"
+        // Both exported occurrences require their own signed source position.
+        let baseline = "VERBATIM,LLT_CODE,AESPID,START_DATE,END_DATE,SERIOUS,SEVERITY,RELATIONSHIP\n" +
+            ["0","1"].map { "头痛,10019211,\($0),2026-01-01,2026-01-02,Y,3,@q" }.joined(separator: "\n")
         try await app.compareBaseline(url: csv(baseline, dir, "prior.csv"))
         let applied = try await app.applyInheritedDecisions()
         XCTAssertEqual(applied, 1)
@@ -315,5 +317,61 @@ extension UserLifelineTests {
         XCTAssertEqual(try Data(contentsOf: bundle.exceptionsCSV), exceptions)
         let roundtrip = try await app.compareBaseline(url: bundle.codedCSV)
         XCTAssertEqual(roundtrip.unchangedInherited, 3)
+    }
+}
+
+extension UserLifelineTests {
+    func testDefaultTargetSheetsAndClearingBothBaselineFormats() async throws {
+        let (app, dir) = try start()
+        try await activate(app)
+        func sheet(_ field: String, _ value: String) -> String {
+            let header = XLSXFixture.inline("A1","SUBJID") + XLSXFixture.inline("B1",field) + XLSXFixture.inline("C1","姓名")
+            let data = XLSXFixture.inline("A2","S") + XLSXFixture.inline("B2",value) + XLSXFixture.inline("C2","PRIVATE")
+            return XLSXFixture.sheet("<row r=\"1\">\(header)</row><row r=\"2\">\(data)</row>")
+        }
+        let book = dir.appendingPathComponent("book.xlsx")
+        try XLSXFixture.zip(XLSXFixture.files(sheets: [
+            ("AE",sheet("AETERM","头痛")), ("Lab",sheet("TEST","未选择"))
+        ])).write(to: book)
+        await app.importListing(url: book, openMapperIfNeeded: true)
+        let preview = try XCTUnwrap(app.coding.document)
+        let targets = preview.suggestedColumns
+        let metas = preview.suggestedMetaColumns
+        XCTAssertEqual(metas, [.init(sheetName: "AE", columnIndex: 0)])
+        let prepared = await app.prepareSelectedSheets(Set(targets.map(\.sheetName)))
+        let doc = try XCTUnwrap(prepared)
+        XCTAssertTrue(doc.summaries.last!.columns.contains(where: \.suggestedMetadata))
+        let stale = metas + [ColumnReference(sheetName: "Lab", columnIndex: 0)]
+        XCTAssertEqual(try ListingParser.extract(doc, columnOverrides: targets, selectedMetaColumns: stale).selectedMetaColumns, metas)
+        await app.applyColumnMapping(overrides: targets, metaColumns: metas)
+        let previous = try XCTUnwrap(app.coding.session)
+        try await previous.applyDecision(termID: row(app,"头痛").id, input: .init(state: .accepted, lltCode: 10019211))
+        let coded = dir.appendingPathComponent("signed.csv"), draft = dir.appendingPathComponent("signed.json")
+        try await previous.exportCodedCSV().write(to: coded)
+        _ = try await previous.saveDraftPack(to: draft)
+        await app.importListing(url: book, openMapperIfNeeded: true)
+        _ = await app.prepareSelectedSheets(["AE"])
+        await app.applyColumnMapping(overrides: targets, metaColumns: metas)
+        let session = try XCTUnwrap(app.coding.session)
+        XCTAssertFalse(session === previous)
+        for url in [coded,draft] {
+            XCTAssertFalse(String(decoding: try Data(contentsOf: url), as: UTF8.self).contains("PRIVATE"))
+            let summary = try await app.compareBaseline(url: url)
+            XCTAssertEqual(summary.eligible, 1)
+            let cached = await session.itemsPage()
+            XCTAssertNotNil(cached.items.first?.diff)
+            app.clearBaselineComparison()
+            let count = try await app.applyInheritedDecisions()
+            XCTAssertEqual(count, 0)
+            XCTAssertNil(app.coding.diffSummary)
+            XCTAssertTrue(app.coding.diffs.isEmpty)
+            let snap = await session.snapshot()
+            XCTAssertNil(snap.diffSummary)
+            XCTAssertEqual(snap.summary.pending, 1)
+            let refreshed = await session.itemsPage()
+            XCTAssertNil(refreshed.items.first?.diff)
+            do { try await session.applyInheritedDecisions(); XCTFail("已清除的基线不可沿用") }
+            catch CodingError.invalidDecision { }
+        }
     }
 }

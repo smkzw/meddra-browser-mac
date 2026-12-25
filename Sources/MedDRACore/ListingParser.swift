@@ -80,7 +80,15 @@ public struct ListingDocument: Sendable {
         } }
     }
     public var suggestedMetaColumns: [ColumnReference] {
-        sheets.flatMap { sheet in sheet.summary.columns.filter(\.suggestedMetadata).map { ColumnReference(sheetName: sheet.summary.name, columnIndex: $0.index) } }
+        suggestedMetaColumns(for: suggestedColumns)
+    }
+    func suggestedMetaColumns(for targets: [ColumnOverride]) -> [ColumnReference] {
+        let names = Set(targets.map(\.sheetName))
+        return sheets.filter { names.contains($0.summary.name) }.flatMap { sheet in
+            sheet.summary.columns.filter(\.suggestedMetadata).map {
+                ColumnReference(sheetName: sheet.summary.name, columnIndex: $0.index)
+            }
+        }
     }
 }
 public struct MetadataValue: Codable, Equatable, Sendable {
@@ -148,18 +156,20 @@ public enum ListingParser {
         ]
         return Dictionary(uniqueKeysWithValues: groups.flatMap { group in group.map { (key($0), group[0]) } })
     }()
+    static let domains = ["ALR", "AE", "MH", "PR", "SH", "AH", "DS", "CM"]
+    static let domainFields = ["SPID":"AESPID", "SEQ":"AESPID", "STDAT":"START_DATE", "STDTC":"START_DATE",
+                               "ENDAT":"END_DATE", "ENDTC":"END_DATE", "SER":"SERIOUS", "SERYN":"SERIOUS",
+                               "SEV":"SEVERITY", "TOXGR":"SEVERITY", "REL":"RELATIONSHIP"]
+    static func domainField(_ oid: String) -> (domain: String, suffix: String, field: String)? {
+        guard let domain = domains.first(where: oid.hasPrefix) else { return nil }
+        // Accept numbered forms (MH1STDAT), never follow-up flags (AESEV2).
+        let suffix = String(oid.dropFirst(domain.count).drop(while: { $0.isNumber }))
+        guard let field = domainFields[suffix] else { return nil }
+        return (domain, suffix, field)
+    }
     static func clinicalColumn(_ name: String) -> String? {
         let normalized = key(name)
-        if let field = clinicalAliases[normalized] { return field }
-        // Numbered forms such as MH1STDAT use the same date roles as MHSTDAT.
-        // Never strip a trailing number from AESEV2 or SAEYN2 (follow-up or a different flag).
-        let domain = normalized.prefix(2)
-        if domain == "MH" || domain == "AE" {
-            let suffix = normalized.dropFirst(2).drop(while: { $0.isNumber })
-            if ["STDAT","STDTC","ENDAT","ENDTC"].contains(suffix) {
-                return clinicalAliases[String(domain) + suffix]
-            }
-        }
+        if let field = clinicalAliases[normalized] ?? domainField(normalized)?.field { return field }
         guard name.contains(where: { "（([/".contains($0) }) else { return nil }
         if ["首次筛选", "原筛选", "旧编号", "重筛", "DSSUBJID", "PREVIOUS", "PRIOR", "ORIGINAL"].contains(where: normalized.contains) { return nil }
         if let oid = extractOID(name), let field = clinicalColumn(oid) { return field }
@@ -228,13 +238,15 @@ public enum ListingParser {
     public static func extract(_ document: ListingDocument, columnOverrides: [ColumnOverride]? = nil,
                                selectedMetaColumns: [ColumnReference]? = nil) throws -> ListingExtraction {
         let targets = columnOverrides ?? document.suggestedColumns
-        let metas = selectedMetaColumns ?? document.suggestedMetaColumns
+        let requested = selectedMetaColumns ?? document.suggestedMetaColumns(for: targets)
         var allColumns = Dictionary(uniqueKeysWithValues: document.sheets.flatMap { s in s.summary.columns.map { (ColumnReference(sheetName: s.summary.name, columnIndex: $0.index), $0) } })
-        guard Set(targets.map(\.reference)).count == targets.count, Set(metas).count == metas.count else { throw ListingError.invalidColumn("列映射存在重复项") }
-        for ref in targets.map(\.reference) + metas {
+        guard Set(targets.map(\.reference)).count == targets.count, Set(requested).count == requested.count else { throw ListingError.invalidColumn("列映射存在重复项") }
+        for ref in targets.map(\.reference) + requested {
             guard let column = allColumns[ref] else { throw ListingError.invalidColumn("所选 Sheet 或列不存在") }
             guard !column.isSensitive else { throw ListingError.unsafeContent("姓名、身份证、电话等隐私列不能用于编码或溯源") }
         }
+        let targetSheets = Set(targets.map(\.sheetName))
+        let metas = requested.filter { targetSheets.contains($0.sheetName) }
         var order = [String](), raws = [String: (String, CodingType)](), occurrences = [String: [ListingOccurrence]](), count = 0
         let projected: [ParsedSheet]
         if let data = document.workbookData {
@@ -266,6 +278,7 @@ public enum ListingParser {
                     guard count <= document.limits.maxOccurrences else { throw ListingError.limitExceeded("待编码术语出现次数超过 100,000 次或指定上限") }
                     let values = metadata.map { MetadataValue(column: $0, name: allColumns[$0]!.displayName, value: row.cells[$0.columnIndex] ?? "") }
                     var occurrence = ListingOccurrence(sheet: sheet.summary.name, column: target.columnIndex, row: row.number, metadata: values)
+                    occurrence.sourceDomain = target.codingType.rawValue
                     if target.codingType == .procedure, let column = allColumns[target.reference] {
                         let oid = (column.oid ?? column.name).uppercased()
                         if oidType(oid) == .procedure { occurrence.sourceDomain = String(oid.prefix(2)) }
@@ -476,7 +489,7 @@ final class SheetCollector {
             let meta = !directory && !sensitive && labels.contains {
                 let key = ListingParser.key($0)
                 return ListingParser.metaNames.contains(key) ||
-                    ((key.hasPrefix("MH") || key.hasPrefix("AE") || $0.contains(where: { "（([".contains($0) }))
+                    ((ListingParser.domains.contains(where: key.hasPrefix) || $0.contains(where: { "（([".contains($0) }))
                         && ListingParser.clinicalColumn($0) != nil)
             }
             return ListingColumn(index: index, name: name, oid: oid, isSensitive: sensitive, suggestedCodingType: type, suggestedMetadata: meta)
@@ -523,18 +536,62 @@ final class SheetCollector {
     }
 }
 
-extension ListingOccurrence {
-    var clinicalFields: [String:String] {
-        var fields = [String:String](), priorities = [String:Int]()
-        for entry in metadata where !entry.value.isEmpty {
-            guard let field = ListingParser.clinicalColumn(entry.name) else { continue }
-            let oid = ListingParser.key(ListingParser.extractOID(entry.name) ?? entry.name)
-            let priority = oid == ListingParser.key(field) ? 3 : oid == "USUBJID" ? 2 : 1
-            if priority > priorities[field, default: 0] {
-                fields[field] = entry.value
-                priorities[field] = priority
+// Derived from the original selected metadata in both exchange formats. Keep
+// every nonempty source alongside the single value projected for interchange.
+struct ClinicalProjection: Sendable {
+    var fields = [String:String]()
+    var sources = [String:[String]]()
+    var concepts = [String:String]()
+    var multiple = Set<String>()
+
+    init(_ entries: [(String,String)], domain: String?) {
+        var ranks = [String:(Int,String,String)]()
+        for (name, value) in entries where !value.isEmpty {
+            let oid = ListingParser.key(ListingParser.extractOID(name) ?? name)
+            let scoped = ListingParser.domainField(oid)
+            if let scoped, let domain, scoped.domain != domain { continue }
+            sources[oid, default: []].append(value)
+            guard let field = scoped?.field ?? ListingParser.clinicalColumn(name) else { continue }
+            concepts[oid] = field
+            let rank: Int
+            if let scoped {
+                rank = ["SPID","STDAT","ENDAT","SER","SEV","REL"].contains(scoped.suffix) ? 4 : 3
+            } else {
+                rank = oid == ListingParser.key(field) ? 2 : oid == "USUBJID" ? 1 : 0
             }
+            // Equal-priority aliases use the OID, never the sheet's column order.
+            let candidate = (-rank, oid, value)
+            if let previous = ranks[field] {
+                multiple.insert(field)
+                if candidate >= previous { continue }
+            }
+            fields[field] = value
+            ranks[field] = candidate
         }
-        return fields
+    }
+
+    func changes(from old: ClinicalProjection, termOnly: Bool, complete: Bool) -> Set<String> {
+        var changed = Set<String>()
+        for key in Set(sources.keys).union(old.sources.keys) where sources[key] != old.sources[key] {
+            let concept = concepts[key] ?? old.concepts[key]
+            if termOnly && concept == "SUBJID" { continue }
+            // Native metadata records the whole selection. Older/external
+            // CSVs can use a different single alias for the same concept.
+            if let concept {
+                if !multiple.contains(concept) && !old.multiple.contains(concept) &&
+                    (!complete || fields[concept] != old.fields[concept]) { continue }
+            } else if !complete { continue }
+            changed.insert(key)
+        }
+        return changed
+    }
+}
+
+extension ListingOccurrence {
+    func projection(for type: CodingType) -> ClinicalProjection {
+        ClinicalProjection(metadata.map { ($0.name, $0.value) }, domain: sourceDomain ?? type.rawValue)
+    }
+    var clinicalFields: [String:String] {
+        ClinicalProjection(metadata.map { ($0.name, $0.value) }, domain: sourceDomain).fields
     }
 }

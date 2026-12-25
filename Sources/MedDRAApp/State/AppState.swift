@@ -892,6 +892,7 @@ final class CodingState {
     @ObservationIgnored var pageTask: Task<Void, Never>?
     @ObservationIgnored var activeImportTask: Task<Void, Never>?
     @ObservationIgnored var baselineTask: Task<Void, Never>?
+    @ObservationIgnored var baselineClearTask: Task<Void, Never>?
     @ObservationIgnored var baselineGeneration: UInt64 = 0
     @ObservationIgnored var importGeneration: UInt64 = 0
     @ObservationIgnored private var refreshGeneration: UInt64 = 0
@@ -3204,6 +3205,7 @@ final class AppState {
         let loadTask = Task.detached(priority: .userInitiated) {
             try CodingBaseline.load(from: url)
         }
+        await coding.baselineClearTask?.value
         let baseline = try await withTaskCancellationHandler(
             operation: { try await loadTask.value },
             onCancel: { loadTask.cancel() }
@@ -3234,6 +3236,9 @@ final class AppState {
         guard let session = coding.session, let reader = activeReader, !isCodingLocked else {
             throw CodingError.invalidDecision("请先载入本轮数据并切回绑定词典。")
         }
+        await coding.baselineClearTask?.value
+        guard coding.session === session, !coding.baselineDismissed,
+              !coding.isComparingBaseline, coding.diffSummary != nil else { return 0 }
         coding.isApplyingInherited = true
         defer { coding.isApplyingInherited = false }
         let count = try await session.applyInheritedDecisions(termIDs: termIDs)
@@ -3300,7 +3305,13 @@ final class AppState {
         coding.baselineMatchMode = nil
         coding.diffFilter = .all
         coding.currentPage = 0
-        Task { await coding.loadCurrentPage(language: language) }
+        let previous = coding.baselineClearTask
+        coding.baselineClearTask = Task { [session = coding.session] in
+            await previous?.value
+            await session?.clearBaselineComparison()
+            guard coding.session === session, coding.baselineDismissed else { return }
+            await coding.loadCurrentPage(language: language)
+        }
         showToast("已清除基线比对视图，恢复常规审阅", severity: .p3)
     }
 

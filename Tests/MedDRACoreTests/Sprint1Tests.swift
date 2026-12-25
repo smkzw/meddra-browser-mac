@@ -88,11 +88,15 @@ extension Sprint1Tests {
     func testPreviewSkipsLargeIrrelevantSheetAndSelectedCRC() throws {
         let header="<row r=\"1\">"+XLSXFixture.inline("A1","AETERM")+"</row>"
         let business=XLSXFixture.sheet(header+"<row r=\"2\">"+XLSXFixture.inline("A2","Nausea")+"</row>")
-        let noise=(1...2000).map { "<row r=\"\($0)\">"+XLSXFixture.inline("A\($0)",String(repeating:"x",count:1000))+"</row>" }.joined()
+        let labHeader = "<row r=\"1\">" + XLSXFixture.inline("A1","SUBJID") + "</row>"
+        let noise=labHeader + (2...2000).map { "<row r=\"\($0)\">"+XLSXFixture.inline("A\($0)",String(repeating:"x",count:1000))+"</row>" }.joined()
         let data=try XLSXFixture.zip(XLSXFixture.files(sheets:[("AE",business),("LAB",XLSXFixture.sheet(noise))]),deflated:true)
         let document=try ListingParser.parse(data:data,filename:"x.xlsx",limits:ImportLimits(maxUncompressedBytes:300_000))
         XCTAssertEqual(document.summaries.count,2)
         XCTAssertEqual(try ListingParser.extract(document).occurrenceCount,1)
+        let stale = [ColumnReference(sheetName: "LAB", columnIndex: 0)]
+        XCTAssertTrue(document.suggestedMetaColumns.isEmpty)
+        XCTAssertTrue(try ListingParser.extract(document, selectedMetaColumns: stale).selectedMetaColumns.isEmpty)
         XCTAssertThrowsError(try ListingParser.extract(document,columnOverrides:[ColumnOverride(sheetName:"LAB",columnIndex:0,codingType:.other)]))
     }
     func testDateSystemsAndExplicitErrors() throws {

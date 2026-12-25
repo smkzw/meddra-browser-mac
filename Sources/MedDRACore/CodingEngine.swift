@@ -1,5 +1,13 @@
 import Foundation
 
+/// Remove system annotations without collapsing spaces inside the reviewer's text.
+public func substantiveRationale(from note: String) -> String {
+    let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "｜|；;·:：-"))
+    let text = note.replacingOccurrences(of: #"沿\s*用\s*上\s*轮\s*签\s*核"#, with: "", options: .regularExpression)
+    let content = text.trimmingCharacters(in: text == note ? .whitespacesAndNewlines : separators)
+    return content.rangeOfCharacter(from: .alphanumerics) == nil ? "" : content
+}
+
 public struct DictionaryIdentity: Codable, Equatable, Sendable {
     public let version: String
     public let sourceSignature: String
@@ -223,7 +231,7 @@ public actor CodingSession {
                 throw CodingError.invalidDecision("原词为非当前 LLT，不能直接接受，请核实后人工改码。")
             }
             if hasCompound(term, reader: reader) {
-                guard decision.state == .modified, !decision.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CodingError.invalidDecision("复合事件不能直接接受；请标记待质疑/拆分，或人工改码并填写依据。") }
+                guard decision.state == .modified, !substantiveRationale(from: decision.note).isEmpty else { throw CodingError.invalidDecision("复合事件不能直接接受；请标记待质疑/拆分，或人工改码并填写依据。") }
             }
         } else if decision.lltCode != nil || decision.ptCode != nil || decision.primarySOCCode != nil { throw CodingError.invalidDecision("待审、拒绝或待质疑状态不能携带正式编码。") }
     }
@@ -412,6 +420,13 @@ extension CodingSession {
         return diffSummary!
     }
 
+    public func clearBaselineComparison() {
+        baselineName = nil
+        baselineVersion = nil
+        diffs.removeAll()
+        pageCache.removeAll()
+    }
+
     /// nil selects all eligible pending rows. An explicit selection is atomic:
     /// even one ineligible ID invalidates the entire operation.
     @discardableResult
@@ -431,8 +446,8 @@ extension CodingSession {
                 throw CodingError.invalidDecision("只能沿用未变更且待审的上轮签核记录。")
             }
             let (llt, pt, soc) = try Self.validatedCodes(llt: diff.previousLLTCode, pt: diff.previousPTCode, reader: reader)
-            let original = diff.previousNote ?? ""
-            let note = original.hasPrefix("沿用上轮签核") ? original : "沿用上轮签核" + (original.isEmpty ? "" : "｜" + original)
+            let original = substantiveRationale(from: diff.previousNote ?? "")
+            let note = "沿用上轮签核" + (original.isEmpty ? "" : "｜" + original)
             let d = CodingDecision(termID: id, state: state, lltCode: llt.code, ptCode: pt.code, primarySOCCode: soc.code,
                                    note: note, updatedAt: Self.now(), baselineSourceName: name, baselineDictionaryVersion: baselineVersion)
             try Self.validateDecision(d, term: term, reader: reader)

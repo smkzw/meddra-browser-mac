@@ -80,7 +80,7 @@ public struct DraftPack: Codable, Sendable {
                 let reference = ColumnReference(sheetName: occurrence.sheet, columnIndex: occurrence.column)
                 sheets.insert(occurrence.sheet)
                 guard validReference(reference), (1...200_000).contains(occurrence.row),
-                      occurrence.sourceDomain == nil || (term.codingType == .procedure && ["SH","PR"].contains(occurrence.sourceDomain ?? "")),
+                      occurrence.sourceDomain == nil || occurrence.sourceDomain == term.codingType.rawValue || (term.codingType == .procedure && ["SH","PR"].contains(occurrence.sourceDomain ?? "")),
                       targets[reference] == term.codingType, positions.insert(Position(column: reference, row: occurrence.row)).inserted,
                       occurrence.metadata.count == (selected[occurrence.sheet]?.count ?? 0),
                       Set(occurrence.metadata.map(\.column)).count == occurrence.metadata.count else { throw CodingError.invalidDraft("草稿行号、编码列或出现位置重复/不一致。") }

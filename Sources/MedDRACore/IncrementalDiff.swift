@@ -44,7 +44,10 @@ private struct PriorRecord: Sendable {
     let raw: String
     let type: CodingType?
     let sheet: String
-    let fields: [String:String]
+    let projection: ClinicalProjection
+    var fields: [String:String] { projection.fields }
+    let completeMetadata: Bool
+    let ambiguousEscape: Bool
     let llt: UInt32
     let pt: UInt32?
     let state: ReviewState
@@ -84,10 +87,11 @@ public struct CodingBaseline: Sendable {
             for term in pack.terms {
                 guard let d = decisions[term.id], d.state == .accepted || d.state == .modified, let code = d.lltCode else { continue }
                 for o in term.occurrences {
-                    var fields = o.clinicalFields
-                    fields["DOMAIN"] = o.sourceDomain
+                    var projection = o.projection(for: term.codingType)
+                    if term.codingType == .procedure { projection.fields["DOMAIN"] = o.sourceDomain }
                     records.append(PriorRecord(raw: term.rawTerm, type: term.codingType, sheet: o.sheet,
-                        fields: fields, llt: code, pt: d.ptCode, state: d.state, note: d.note))
+                        projection: projection, completeMetadata: true, ambiguousEscape: false,
+                        llt: code, pt: d.ptCode, state: d.state, note: d.note))
                 }
             }
         } else {
@@ -109,6 +113,8 @@ private struct BaselineHeader {
     let width: Int
     var columns = [String:[Int]]()
     let native: Bool
+    var escapeColumn: Int?
+    var metadata = [(Int,String)]()
 
     init(_ row: ListingRow) throws {
         width = row.cells.count
@@ -118,27 +124,34 @@ private struct BaselineHeader {
             "SOCCODE":"SOC_CODE", "主SOC代码":"SOC_CODE", "DECISION":"DECISION", "审阅状态":"DECISION",
             "NOTE":"NOTE", "备注":"NOTE", "SOURCESHEET":"SOURCE_SHEET", "来源SHEET":"SOURCE_SHEET",
             "TERMTYPE":"TERM_TYPE", "编码类型":"TERM_TYPE", "DICTIONARYVERSION":"VERSION", "MEDDRAVERSION":"VERSION", "词典版本":"VERSION"]
-        var legacy = [String:[Int]]()
+
         var seen = Set<String>()
         for i in 0..<width {
             let label = row.cells[i] ?? ""
-            guard !ListingParser.isSensitiveHeader(label) else { continue }
+            if native && label == CSVExporter.escapeHeader {
+                guard escapeColumn == nil else { throw ListingError.invalidFile("重复的 CSV 转义版本列。") }
+                escapeColumn = i
+                continue
+            }
             // v2.0 stored metadata under “sheet · label [column]”. Never treat a
             // user-selected metadata column as a decision, a note or a code.
             if native, let range = label.range(of: " · "), let end = label.range(of: " [", options: .backwards),
                range.upperBound <= end.lowerBound {
                 let title = String(label[range.upperBound..<end.lowerBound])
-                if !ListingParser.isSensitiveHeader(title), let key = ListingParser.clinicalColumn(title) {
-                    legacy[key, default: []].append(i)
+                if !ListingParser.isSensitiveHeader(title) {
+                    metadata.append((i, title))
                 }
                 continue
             }
+            guard !ListingParser.isSensitiveHeader(label) else { continue }
             let key = ListingParser.key(label)
-            guard let field = aliases[key] ?? ListingParser.clinicalAliases[key] else { continue }
+            guard let field = aliases[key] ?? ListingParser.clinicalColumn(label) else { continue }
+            if !native && ListingParser.clinicalColumns.contains(field) {
+                metadata.append((i, label))
+            }
             guard seen.insert(key).inserted else { throw ListingError.invalidFile("基线存在重复列，请核对 \(field)。") }
-            columns[field, default: []].append(i)
+            if native || aliases[key] != nil { columns[field, default: []].append(i) }
         }
-        for (key, indices) in legacy where columns[key] == nil { columns[key] = indices }
         guard columns["VERBATIM"] != nil, columns["LLT_CODE"] != nil else {
             throw ListingError.invalidFile("基线须包含 VERBATIM（或 raw_term）和 LLT_CODE。")
         }
@@ -147,11 +160,23 @@ private struct BaselineHeader {
     func parse(_ row: ListingRow, version: inout String?) throws -> PriorRecord? {
         func invalid(_ field: String) -> ListingError { .invalidFile("基线第 \(row.number) 行 \(field) 缺失、冲突或无效。") }
         guard width == row.cells.count else { throw invalid("列数") }
+        if let escapeColumn, row.cells[escapeColumn] != CSVExporter.escapeVersion { throw invalid("CSV_ESCAPE") }
+        var ambiguousEscape = false
+        func decoded(_ i: Int) -> String {
+            let value = row.cells[i] ?? ""
+            guard value.hasPrefix("'") else { return value }
+            let original = String(value.dropFirst())
+            guard CSVExporter.neutralized(original) == value else { return value }
+            guard escapeColumn != nil else {
+                ambiguousEscape = true
+                return value
+            }
+            return original
+        }
         var values = [String:String]()
         for (field, indices) in columns {
             for i in indices {
-                var value = row.cells[i] ?? ""
-                if native && value.hasPrefix("'") && CSVExporter.neutralized(String(value.dropFirst())) == value { value.removeFirst() }
+                let value = decoded(i)
                 if value.isEmpty { continue }
                 if let other = values[field], other != value {
                     guard native && field == "TERM_TYPE" && other == "手术" && ["SH","PR","PROCEDURE"].contains(value)
@@ -184,9 +209,17 @@ private struct BaselineHeader {
             guard v.range(of: #"^[0-9]{1,3}\.[0-9]{1,2}$"#, options: .regularExpression) != nil, version == nil || version == v else { throw invalid("词典版本") }
             version = v
         }
-        var fields = values.filter { ListingParser.clinicalColumns.contains($0.key) }
-        if let domain = values["TERM_TYPE"]?.uppercased(), ["SH","PR"].contains(domain) { fields["DOMAIN"] = domain }
-        return PriorRecord(raw: raw, type: type, sheet: values["SOURCE_SHEET"] ?? "", fields: fields,
+        let domain = values["TERM_TYPE"]?.uppercased()
+        var projection = ClinicalProjection(metadata.map { ($0.1, decoded($0.0)) }, domain: domain)
+        for key in ListingParser.clinicalColumns where columns[key] != nil {
+            if projection.fields[key] != values[key] && (escapeColumn != nil || projection.fields[key] != nil) {
+                throw invalid(key)
+            }
+            projection.fields[key] = values[key]
+        }
+        if let domain, ["SH","PR"].contains(domain) { projection.fields["DOMAIN"] = domain }
+        return PriorRecord(raw: raw, type: type, sheet: values["SOURCE_SHEET"] ?? "",
+                           projection: projection, completeMetadata: escapeColumn != nil, ambiguousEscape: ambiguousEscape,
                            llt: llt, pt: try code("PT_CODE"), state: state, note: values["NOTE"] ?? "")
     }
 }
@@ -205,8 +238,8 @@ extension CodingBaseline {
         }
         let mode: DiffMatchMode = bySubject ? .recordMatched : .termMatched
         let useType = records.contains { $0.type != nil }
-        let useSheet = bySubject && records.contains { !$0.sheet.isEmpty }
-        let useEvent = bySubject && records.contains { !($0.fields["AESPID"] ?? "").isEmpty }
+        let useSheet = records.contains { !$0.sheet.isEmpty }
+        let useEvent = records.contains { !($0.fields["AESPID"] ?? "").isEmpty }
         let types = Set(listing.terms.map(\.codingType))
         func normalized(_ raw: String) -> String { ClinicalLinguistics.normalize(raw, ignoreDiacritics: false) }
         func anchor(_ type: CodingType?, _ sheet: String, _ fields: [String:String], _ raw: String) -> Anchor {
@@ -227,49 +260,57 @@ extension CodingBaseline {
         struct Position: Hashable { let sheet: String; let column, row: Int }
         func position(_ o: ListingOccurrence) -> Position { Position(sheet: o.sheet, column: o.column, row: o.row) }
         var matches = [Position:Int](), ambiguous = Set<Position>()
-        if bySubject {
-            var groups = [Anchor:[(ListingOccurrence,String)]]()
+        do {
+            typealias Current = (position: Position, raw: String, fields: [String:String])
+            var groups = [Anchor:[Current]]()
             for term in listing.terms {
                 for o in term.occurrences {
-                    let key = anchor(term.codingType, o.sheet, o.clinicalFields, term.rawTerm)
-                    if index[key] != nil { groups[key, default: []].append((o, term.rawTerm)) }
+                    let fields = o.projection(for: term.codingType).fields
+                    let key = anchor(term.codingType, o.sheet, fields, term.rawTerm)
+                    if index[key] != nil { groups[key, default: []].append((position(o), term.rawTerm, fields)) }
                 }
             }
             for (key, group) in groups {
                 try Task.checkCancellation()
                 let previous = index[key]!
                 var remaining = Set(previous), unmatched = group
-                // When no event ID exists, date and verbatim disambiguate
-                // repeated events within a subject. Never guess among ties.
-                if key.event.isEmpty && (previous.count > 1 || group.count > 1) {
+                // Resolve repeated events by date and verbatim before pairing any remaining positions.
+                if (!bySubject || key.event.isEmpty) && (previous.count > 1 || group.count > 1) {
                     for fields in [["START_DATE","VERBATIM"], ["START_DATE"], ["VERBATIM"]] {
                         func token(_ raw: String, _ meta: [String:String]) -> [String] {
                             fields.map { $0 == "VERBATIM" ? raw : meta[$0] ?? "" }
                         }
                         let buckets = Dictionary(grouping: remaining) { token(records[$0].raw, records[$0].fields) }
-                        let current = Dictionary(grouping: unmatched) { token($0.1, $0.0.clinicalFields) }
+                        let current = Dictionary(grouping: unmatched) { token($0.raw, $0.fields) }
                         for (k, rows) in current where rows.count == 1 && !k.contains("") {
                             guard let ids = buckets[k], ids.count == 1, let id = ids.first else { continue }
-                            matches[position(rows[0].0)] = id
+                            matches[rows[0].position] = id
                             remaining.remove(id)
                         }
-                        unmatched.removeAll { matches[position($0.0)] != nil }
+                        unmatched.removeAll { matches[$0.position] != nil }
                         if unmatched.isEmpty || remaining.isEmpty { break }
                     }
                 }
                 if let id = remaining.min() {
-                    // More identical occurrences than before, with no event ID:
-                    // report the excess as added and block the whole work item.
-                    if key.event.isEmpty && unmatched.count > remaining.count,
-                       let first = unmatched.first, first.1 == records[id].raw,
-                       unmatched.allSatisfy({ $0.1 == first.1 && $0.0.clinicalFields == first.0.clinicalFields }),
-                       remaining.allSatisfy({ records[$0].raw == first.1 }) {
-                        for (row, old) in zip(unmatched, remaining.sorted()) { matches[position(row.0)] = old }
-                        continue
+                    // Each signed position can cover at most one current row.
+                    // Indistinguishable term-only copies are safe only if the
+                    // source data and decision agree across the entire bucket.
+                    let first = records[id]
+                    let equivalent = remaining.allSatisfy {
+                        let old = records[$0]
+                        return old.raw == first.raw && old.fields == first.fields &&
+                            old.projection.sources == first.projection.sources &&
+                            old.state == first.state && old.note == first.note &&
+                            old.pt == first.pt && old.llt == first.llt && !old.ambiguousEscape
                     }
-                    for (o, _) in unmatched {
-                        matches[position(o)] = id
-                        if remaining.count != 1 || unmatched.count != 1 { ambiguous.insert(position(o)) }
+                    let tied = remaining.count > 1 || unmatched.count > 1
+                    let identicalExcess = key.event.isEmpty && unmatched.count > remaining.count &&
+                        unmatched.allSatisfy { $0.raw == first.raw && $0.fields == unmatched.first?.fields }
+                    for (row, old) in zip(unmatched, remaining.sorted()) {
+                        matches[row.position] = old
+                        if tied && !(equivalent && (!bySubject || identicalExcess)) {
+                            ambiguous.insert(row.position)
+                        }
                     }
                 }
             }
@@ -284,15 +325,11 @@ extension CodingBaseline {
             var reference: PriorRecord?, conflict: DictionaryConflictReason?
             let compound = CodingSession.hasCompound(term, reader: reader)
             let nonCurrent = CodingSession.nonCurrentSource(term.rawTerm, reader: reader) != nil
-            let termRecords = bySubject ? [] : index[anchor(term.codingType, "", [:], term.rawTerm)] ?? []
-            let multipleTerms = termRecords.dropFirst().contains { i in
-                let first = records[termRecords[0]], other = records[i]
-                return first.fields != other.fields || first.state != other.state || first.note != other.note || first.pt != other.pt
-            }
             for o in term.occurrences {
                 let p = position(o)
-                guard let i = bySubject ? matches[p] : termRecords.first else { added += 1; continue }
-                let old = records[i], fields = o.clinicalFields
+                guard let i = matches[p] else { added += 1; continue }
+                let old = records[i], projection = o.projection(for: term.codingType)
+                let fields = projection.fields
                 let llt = reader.term(code: old.llt, level: .llt)
                 var changed = Set<String>()
                 var reason: DictionaryConflictReason?
@@ -305,15 +342,16 @@ extension CodingBaseline {
                 } else { reason = .missingLLT }
                 if placeholder(term.rawTerm) { changed.insert("VERBATIM") }
                 let event = old.fields["AESPID"] ?? ""
-                if ambiguous.contains(p) || multipleTerms || (!event.isEmpty && placeholder(event)) { changed.insert("RECORD_ANCHOR") }
-                if let domain = old.fields["DOMAIN"], domain != o.sourceDomain { changed.insert("TERM_TYPE") }
+                if ambiguous.contains(p) || old.ambiguousEscape || (!event.isEmpty && placeholder(event)) { changed.insert("RECORD_ANCHOR") }
+                if let domain = old.fields["DOMAIN"], domain != (o.sourceDomain ?? term.codingType.rawValue) { changed.insert("TERM_TYPE") }
                 if !useType && types.count > 1 { changed.insert("TERM_TYPE") }
                 if priorCodes.count > 1 { changed.insert("LLT_CODE") }
                 if bySubject && !old.raw.utf8.elementsEqual(term.rawTerm.utf8) { changed.insert("VERBATIM") }
                 for key in ListingParser.clinicalColumns.dropFirst(2) where (old.fields[key] ?? "") != (fields[key] ?? "") {
                     changed.insert(key)
                 }
-                if compound && (old.state != .modified || placeholder(old.note) || old.note == "沿用上轮签核") {
+                changed.formUnion(projection.changes(from: old.projection, termOnly: !bySubject, complete: old.completeMetadata))
+                if compound && (old.state != .modified || placeholder(substantiveRationale(from: old.note))) {
                     changed.insert("NOTE")
                 }
                 if old.state == .accepted && nonCurrent {
@@ -329,6 +367,7 @@ extension CodingBaseline {
             }
             let category: CodingDiffCategory
             if conflict != nil { category = .dictionaryConflict }
+            else if !bySubject && added > 0 { category = .added }
             else if !changes.isEmpty { category = .modifiedVerbatim }
             else if added > 0 { category = .added }
             else { category = .unchangedInherited }
