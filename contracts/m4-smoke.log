@@ -1,0 +1,33 @@
+正在检查“Protective Master Boot Record（MBR：0）”的校验和…
+Protective Master Boot Record（MBR：0）：已验证CRC32 $6820911D
+正在检查“GPT Header（Primary GPT Header：1）”的校验和…
+    GPT Header（Primary GPT Header：1）：已验证CRC32 $B7797EC6
+正在检查“GPT Partition Data（Primary GPT Table：2）”的校验和…
+GPT Partition Data（Primary GPT Table：已验证CRC32 $06EE0FE4
+正在检查“（Apple_Free：3）”的校验和…
+                      （Apple_Free：3）：已验证CRC32 $00000000
+正在检查“disk image（Apple_APFS：4）”的校验和…
+            disk image（Apple_APFS：4）：已验证CRC32 $660969CE
+正在检查“（Apple_Free：5）”的校验和…
+                      （Apple_Free：5）：已验证CRC32 $00000000
+正在检查“GPT Partition Data（Backup GPT Table：6）”的校验和…
+GPT Partition Data（Backup GPT Table：：已验证CRC32 $06EE0FE4
+正在检查“GPT Header（Backup GPT Header：7）”的校验和…
+     GPT Header（Backup GPT Header：7）：已验证CRC32 $C777939C
+已验证CRC32 $8D41CAAA
+hdiutil: WARNING: 'hdiutil attach -mountpoint -nobrowse ...' is deprecated. Please use 'diskutil image attach --mountPoint --mountOptions nobrowse ...' instead.
+/dev/disk4          	GUID_partition_scheme
+/dev/disk4s1        	Apple_APFS
+/dev/disk5          	EF57347C-0000-11AA-AA11-0030654
+/dev/disk5s1        	41504653-0000-11AA-AA11-0030654	/private/var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-m4-verify-00slq43n/volume
+sandbox_extension_issue_file_to_process failed for /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-m4-verify-00slq43n/MedDRA Browser Mac.app: 1 (Operation not permitted)
+MEDDRA_RESOURCES_OK
+sandbox_extension_issue_file_to_process failed for /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-m4-verify-00slq43n/MedDRA Browser Mac.app: 1 (Operation not permitted)
+MEDDRA_SMOKE_READY version=29.1 terms=121106 hits=47
+
+ISOLATED_APP_ALIVE pid=79679
+ISOLATED_APP_EXITED -15
+hdiutil: WARNING: 'hdiutil detach ...' is deprecated. Please use 'diskutil eject ...' instead.
+"disk4" ejected.
+TEMP_CACHE_REMOVED True
+SOURCE_READONLY_VERIFIED 138 ASC hashes, size, mtime unchanged

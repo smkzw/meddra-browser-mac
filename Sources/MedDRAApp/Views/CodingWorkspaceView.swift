@@ -630,7 +630,7 @@ struct CodingWorkspaceView: View {
             // Expanded Occurrences List (Sheet / 1-based col / row / non-sensitive metadata)
             if isExpanded {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("原始出现位置溯源（共 \(item.term.occurrences.count) 处，列号为 1-based）：")
+                    Text("原始出现位置溯源（共 \(item.term.occurrences.count) 处，按源表行/列定位）：")
                         .font(AppPalette.microFont(weight: .semibold))
                         .foregroundStyle(palette.inkMuted)
                     ForEach(Array(item.term.occurrences.enumerated()), id: \.offset) { _, occ in

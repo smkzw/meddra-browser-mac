@@ -2,6 +2,15 @@
 
 本文件记录各版本的改动，格式参照 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。各版本的下载包和 SHA-256 见 [Releases](https://github.com/smkzw/meddra-browser-mac/releases)。
 
+## [1.0.0] - 2026-12-25（本地候选包，尚未发布）
+
+- 全面改为 SwiftUI + AppKit 原生 macOS 工作站，macOS 14+，支持 macOS 26+ Liquid Glass。
+- 采用只读映射 `.mdx2` 索引，提供双语临床检索、五级树、SMQ 及批量人工编码审阅。
+- 支持安全 Listing 导入、手动列映射、版本签名校验、受控草稿与双 CSV；复合事件保留原行并提示核查。
+- 清理临床规则说明中的内部设计术语，将出现位置说明改为“按源表行/列定位”。
+- 重建 Universal `.app`、图形化 DMG、ZIP 与 SHA-256 流水线；加入包内资源自检与真实挂载独立启动验证。
+- 本地 ad-hoc 签名，尚未 Apple 公证；未经过独立临床专家盲测。Windows 便携版保留在 v0.3.3 历史归档。
+
 ## [0.3.3] - 2026-12-11
 
 修正安装盘窗口和指引里的两处问题，应用功能没有变化。

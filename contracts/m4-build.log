@@ -1,0 +1,90 @@
++ python3 /Users/smkzw/orca/workspaces/meddra-browser-mac/meddra-swift-rebuild/scripts/sync_tokens.py --check
++ swift build -c release --product MedDRAApp -Xswiftc -gnone -Xswiftc -debug-prefix-map -Xswiftc /Users/smkzw/orca/workspaces/meddra-browser-mac/meddra-swift-rebuild=/src/MedDRA --arch arm64 --arch x86_64
+Building for production...
+[6 / 29]
+[8 / 31] MedDRACore
+[12 / 33] MedDRACore
+[14 / 31] MedDRACore
+[23 / 29] MedDRAApp-product
+[25 / 30] MedDRAApp-product
+[27 / 30] MedDRAApp-product
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/SwiftUI-CMRGMXQ7O68Q5ELTUXWPMTUDN.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/SwiftUI-CMRGMXQ7O68Q5ELTUXWPMTUDN.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/Foundation-4BSF6OA8IQW3BF04MK1ZHW25M.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/Foundation-4BSF6OA8IQW3BF04MK1ZHW25M.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/AppKit-14LB2VRQQZ3UKCRYFCCMIHHG8.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/AppKit-14LB2VRQQZ3UKCRYFCCMIHHG8.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/_SwiftConcurrencyShims-BE8PUV82II6KLHYGDOXG86D7V.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/_SwiftConcurrencyShims-BE8PUV82II6KLHYGDOXG86D7V.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/UniformTypeIdentifiers-8OHMUCM1K8QXJY0GFPZKO1Y2O.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/UniformTypeIdentifiers-8OHMUCM1K8QXJY0GFPZKO1Y2O.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/ObjectiveC-CPVHN5Y4YBA9Q9MF0ARWAOV5B.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/ObjectiveC-CPVHN5Y4YBA9Q9MF0ARWAOV5B.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/CoreGraphics-1A1VKR8HYIOFLTTQA17GG0355.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/CoreGraphics-1A1VKR8HYIOFLTTQA17GG0355.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/SwiftShims-5A2Y74077QC18KH4G1ZZRX9UL.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/SwiftShims-5A2Y74077QC18KH4G1ZZRX9UL.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/CoreFoundation-8JTVY891UHAG038VXW5H8MWJ7.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/CoreFoundation-8JTVY891UHAG038VXW5H8MWJ7.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/Dispatch-E36BQ9PQBR21FNNNCZ1YMQH3A.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/Dispatch-E36BQ9PQBR21FNNNCZ1YMQH3A.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/SwiftUI-8YGV8JACEWGSF48Z6T04BWURY.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/SwiftUI-8YGV8JACEWGSF48Z6T04BWURY.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/Foundation-4H9BRC60F7WCO43NUPVW1RM0B.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/Foundation-4H9BRC60F7WCO43NUPVW1RM0B.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/AppKit-11ICD8WFMH5KRKK3UXNZJ5XU4.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/AppKit-11ICD8WFMH5KRKK3UXNZJ5XU4.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/_SwiftConcurrencyShims-E7E8PP8IXD59M5GT6L6EVIVHJ.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/_SwiftConcurrencyShims-E7E8PP8IXD59M5GT6L6EVIVHJ.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/UniformTypeIdentifiers-6AL3F8JMU4QBJ948C7DIBMGDO.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/UniformTypeIdentifiers-6AL3F8JMU4QBJ948C7DIBMGDO.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/zlib-ZX62SF43ALQSZ3P4Y52DCX6U.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/zlib-ZX62SF43ALQSZ3P4Y52DCX6U.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/ObjectiveC-6JEZ0EULIF87B7HJXI1PRMZJX.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/ObjectiveC-6JEZ0EULIF87B7HJXI1PRMZJX.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/CoreGraphics-A63KAZC6C3BK63XXVWIISCGME.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/CoreGraphics-A63KAZC6C3BK63XXVWIISCGME.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/SwiftShims-8X922IQI494804S5Z0WTYAWP9.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/SwiftShims-8X922IQI494804S5Z0WTYAWP9.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/CoreFoundation-BMGPFWWM62XG9MYPS5RUL13GK.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/CoreFoundation-BMGPFWWM62XG9MYPS5RUL13GK.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/Dispatch-1VUO4Y6S2M5R9ZRVB0WEAAOX5.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/Dispatch-1VUO4Y6S2M5R9ZRVB0WEAAOX5.pcm
+warning: /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/zlib-EVZ2YCNZ0N9UZPGFK0LOQ9CXE.pcm: No such file or directory
+note: while processing /src/MedDRA/.build/out/SDKExplicitPrecompiledModules/zlib-EVZ2YCNZ0N9UZPGFK0LOQ9CXE.pcm
+[29 / 30] MedDRAApp-product
+Build complete! (19.20秒)
++ swift build -c release --show-bin-path --arch arm64 --arch x86_64
++ strip -S /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage/MedDRA Browser Mac.app/Contents/MacOS/MedDRAApp
++ /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --no-sandbox --disable-gpu --disable-background-networking --no-first-run --no-default-browser-check --user-data-dir=/var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/chrome --no-pdf-header-footer --window-size=1024,1024 --hide-scrollbars --screenshot=/var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.png file:///var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.html
++ sips -z 16 16 /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.png --out /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/AppIcon.iconset/icon_16x16.png
++ sips -z 32 32 /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.png --out /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/AppIcon.iconset/icon_16x16@2x.png
++ sips -z 32 32 /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.png --out /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/AppIcon.iconset/icon_32x32.png
++ sips -z 64 64 /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.png --out /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/AppIcon.iconset/icon_32x32@2x.png
++ sips -z 128 128 /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.png --out /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/AppIcon.iconset/icon_128x128.png
++ sips -z 256 256 /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.png --out /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/AppIcon.iconset/icon_128x128@2x.png
++ sips -z 256 256 /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.png --out /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/AppIcon.iconset/icon_256x256.png
++ sips -z 512 512 /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.png --out /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/AppIcon.iconset/icon_256x256@2x.png
++ sips -z 512 512 /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.png --out /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/AppIcon.iconset/icon_512x512.png
++ sips -z 1024 1024 /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/icon.png --out /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/AppIcon.iconset/icon_512x512@2x.png
++ iconutil -c icns /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/AppIcon.iconset -o /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage/MedDRA Browser Mac.app/Contents/Resources/AppIcon.icns
++ xattr -cr /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage/MedDRA Browser Mac.app
++ codesign --force --deep --sign - /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage/MedDRA Browser Mac.app
+/var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage/MedDRA Browser Mac.app: replacing existing signature
++ codesign --verify --deep --strict /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage/MedDRA Browser Mac.app
++ /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage/MedDRA Browser Mac.app/Contents/MacOS/MedDRAApp --verify-resources
+MEDDRA_RESOURCES_OK
+
++ /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --no-sandbox --disable-gpu --disable-background-networking --no-first-run --no-default-browser-check --user-data-dir=/var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/chrome --no-pdf-header-footer --window-size=800,560 --hide-scrollbars --screenshot=/var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage/.background/background.png file:///var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/background.html
++ /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --no-sandbox --disable-gpu --disable-background-networking --no-first-run --no-default-browser-check --user-data-dir=/var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/chrome --no-pdf-header-footer --window-size=800,560 --hide-scrollbars --print-to-pdf=/var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage/安装指引.pdf file:///var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/guide.html
++ hdiutil create -srcfolder /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage -volname MedDRA 智能编码 -format UDRW /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/install.dmg
+hdiutil: WARNING: 'hdiutil create -volname -format ...' is deprecated. Please use 'diskutil image create from/blank --volumeName --format ...' instead.
++ hdiutil convert /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/install.dmg -format UDZO -o /Users/smkzw/orca/workspaces/meddra-browser-mac/meddra-swift-rebuild/dist/meddra-browser-mac.dmg
+hdiutil: WARNING: 'hdiutil convert -format ...' is deprecated. Please use 'diskutil image create from --format ...' instead.
++ ditto -c -k --keepParent --norsrc /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage/MedDRA Browser Mac.app /Users/smkzw/orca/workspaces/meddra-browser-mac/meddra-swift-rebuild/dist/meddra-browser-mac-app.zip
++ ditto -x -k /Users/smkzw/orca/workspaces/meddra-browser-mac/meddra-swift-rebuild/dist/meddra-browser-mac-app.zip /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/unpack
++ codesign --verify --deep --strict /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/unpack/MedDRA Browser Mac.app
++ lipo -archs /var/folders/yb/31r9763x6_54mdxswxk36c4w0000gn/T/meddra-release-6s3wzete/stage/MedDRA Browser Mac.app/Contents/MacOS/MedDRAApp
+x86_64 arm64
+ARTIFACT meddra-browser-mac.dmg bytes=5170392
+ARTIFACT meddra-browser-mac-app.zip bytes=3720863

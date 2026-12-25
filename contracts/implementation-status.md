@@ -133,3 +133,29 @@
 - `WindowBridge.swift` 的交通灯居中辅助在 macOS 27 原生标题栏布局下仍由系统维持默认左上位置，界面无遮挡重叠。
 - 本阶段未执行最终 `.app` Bundle 打包、签名、DMG 构建与发布级端到端验收，留待 M4 完成。
 - 无 `git push`、无 Tag 变更、无 `/Applications` 写入。
+
+
+## M4 本地候选包与最终实机验证（2026-12-25）
+
+已完成两处临床文案调整：79 条内部 Phase 2 说明改为临床同义参考说明，未改变规则目标/分层；出现位置提示改为“按源表行/列定位”。新增原生打包及只读实机验证脚本，README/CHANGELOG 已更新。
+
+- `python3 scripts/sync_tokens.py --check` 通过；真实 29.1 环境 `swift test -c release` **26/26 通过，0 失败、0 跳过**。
+- 120 条开发回归查询：Recall@1 104/105=99.0476%、Recall@5 105/105=100%、MRR 0.992857；复合漏检 0/15、误放行 0/93。中位 1.174 ms、P95 7.653 ms；单条冷查询 Headache 20.154 ms。
+- 双语 121,106 条术语；索引 78,103,332 字节，建库 6.661 秒；独立 reader 加载 4.002 ms / 峰值 RSS 9,650,176 字节，完整查询 RSS 63,422,464 字节。原先建库/全查询内存目标的缺口依授权保留。
+- Universal 实际包含 **x86_64 + arm64**；两个切片的 LC_BUILD_VERSION 最低系统均为 14.0。Apple Silicon 本机真实启动，未声称 Intel 硬件实测。
+- 实际资源包名 `MedDRAWorkstation_MedDRACore.bundle`，放置 `Contents/Resources`，与当前 SwiftPM 生成访问器一致；`--verify-resources` 独立进程校验规则、英美拼写和 6,000+ 字拼音表，输出 MEDDRA_RESOURCES_OK。
+- `.app`、ZIP 解包 `.app`、挂载 DMG 内 `.app` 均通过 `codesign --verify --deep --strict`。逐文件扫描拒绝词典/索引/SQLite、__MACOSX、AppleDouble 和 UTF-8/UTF-16 构建机路径；ZIP 与 DMG 也复查通过。
+- DMG 真实挂载，包含应用、Applications 链接、3 页安装 PDF、放行入口与图形背景/布局；背景与 PDF 实际渲染目视检查，删除了过时网页设置截图。
+- 脱离 .build 的独立拷贝在临时目录真实运行，读取 29.1 后报告 `MEDDRA_SMOKE_READY version=29.1 terms=121106 hits=47`，当时进程存活；随后 SIGTERM 退出，卸载卷并删除临时缓存。资源包没有崩溃。系统出现非致命 sandbox_extension_issue_file_to_process 日志，不影响加载与检索。
+- 测试和最终挂载启动前后 **138 个 ASC 的 SHA-256/尺寸/纳秒 mtime 完全一致**。无词典写入、无 /Applications 写入、无 push/PR/Tag 操作。
+
+最终产物（`dist/`，以及已校验复制到协调者指定 scratch/release/）：
+
+| 产物 | 大小 |
+|---|---:|
+| MedDRA Browser Mac.app（文件大小合计） | 15,978,371 字节 |
+| meddra-browser-mac.dmg | 5,170,392 字节 |
+| meddra-browser-mac-app.zip | 3,720,863 字节 |
+| SHA256SUMS.txt | 两个分发包 SHA-256 |
+
+日志：`m4-build.log`、`m4-tests.log`、`m4-smoke.log`。图形安装盘使用与本机 Mac解霸同源的纯标准库 `.DS_Store` 写入器；最初 Finder Apple Events 返回 -1743 未授权，因此没有修改系统权限，改为直接写布局。Finder 窗口的最终交互目视检查未完成；背景/PDF 已检查，挂载与布局文件存在性已验证。本地 ad-hoc 签名未做 Apple Developer ID/公证；未在 macOS 14/26 或 Intel 实机重测，未实测浏览器下载后的 Gatekeeper 放行交互，也未做独立临床专家盲测。现为待主人审阅的本地候选包，不是已发布版本。

@@ -1,22 +1,32 @@
-# MedDRA 原生工作站
+# MedDRA 智能编码 · macOS 原生工作站
 
-SwiftPM、macOS 14+、无第三方 Swift 依赖。当前包含 MedDRACore 的本地索引、五级树、SMQ、临床检索以及 Listing 导入、批量审阅、JSON 草稿和双 CSV 导出；SwiftUI 仍为占位入口，尚不能作为完整临床编码应用使用。
+SwiftUI + AppKit，macOS 14 及以上；macOS 26 及以上使用 Liquid Glass，较早系统使用原生材质。版本 1.0.0 支持 Apple Silicon 与 Intel（Universal），无第三方 SwiftPM 依赖，运行时离线，不含 MedDRA 词典。
+
+支持中英文多版本只读词典发现、`mmap` 列式 `.mdx2` 索引、五级层级树与 SMQ；临床检索覆盖同义俗称、缩写及检验趋势、修饰语、拼音与音近字、英美拼写与词形、包含与拼写模糊，并提示复合事件。Data Listing 工作台支持 XLSX/XLSM/CSV/TSV、列映射、人工审阅、版本签名校验、显式 JSON 草稿保存及正式编码/异常双 CSV。
+
+Windows 便携版用户可继续使用历史 [v0.3.3 Release](https://github.com/smkzw/meddra-browser-mac/releases/tag/v0.3.3)，不再同步维护旧 Python/React/Windows 栈。
+
+安装与首次打开：
+
+1. 挂载 DMG，将 `MedDRA Browser Mac.app` 拖入“应用程序”。
+2. 双击应用；如系统提示无法验证开发者，点“完成”，不要点“移到废纸篓”。
+3. 双击安装盘的“放行入口”，或进入“系统设置 → 隐私与安全”，在核对来源后点“仍要打开”，按系统提示确认。
+4. 打开设置选择已获授权的本地词典目录。词典只读，索引另存系统缓存；编码建议均需人工审阅。
+
+产物仅本地 ad-hoc 签名，未做 Apple Developer ID 签名或公证。可在下载目录运行 `shasum -a 256 -c SHA256SUMS.txt` 校验包完整性；校验和不能替代来源可信度判断。
+
+开发与本地打包：
 
 ```sh
 python3 scripts/sync_tokens.py --check
 swift build
 swift test
-swift run MedDRAApp
-```
-
-带授权本地词典的完整基准与测试：
-
-```sh
+python3 scripts/build_release.py                  # Universal，失败即停止，不静默降级
+python3 scripts/build_release.py --arch arm64     # 指定 Apple Silicon
 python3 scripts/benchmark_m2a.py '/path/to/MedDRA' --test
+python3 scripts/verify_release.py '/path/to/MedDRA'
 ```
 
-源词典只读，缓存写入系统临时目录并在结束后删除。默认测试不需要用户词典，真实词典检查按环境跳过。
+打包使用 Python 标准库、macOS 工具及已安装 Chrome 渲染安装盘背景/PDF，无下载或第三方 Python 运行时依赖。输出在忽略提交的 `dist/`，包含 `.app`、`.dmg`、`.zip` 与校验和；脚本校验资源包、签名及逐文件卫生，不包含词典或索引。
 
-M2-B 后端与冻结接口已交付。查询质量和 P95 达标；此前建库时间与完整查询峰值内存缺口保留为已接受边界，详见 [实施状态](contracts/implementation-status.md)、[API](contracts/core-api.md)、[评测口径](contracts/golden-evaluation.md)。
-
-旧 Python/React/Windows 版保留在既有 v0.3.3 Release/Tag。scripts/dmg/ 的 HTML 是历史素材，尚未完成新版打包与视觉验收。
+开发回归集共 120 条（105 条排序项、15 条复合项）。此前实测 Recall@1 99.05%、Recall@5 100%、MRR 0.992857、复合漏检及不允许精确接受项误放行均为零；查询 P95 约 8 ms，建库约 6–8 秒，独立 reader 约 10 MB、完整查询工作负载约 64 MB。这些是本机开发回归结果，不是独立临床专家盲测，建库及全工作负载内存仍超过最初 3 秒/50 MB 目标。最终本轮数字、验证日志及未验证项见 [实施报告](contracts/implementation-status.md)，接口见 [core-api.md](contracts/core-api.md)。

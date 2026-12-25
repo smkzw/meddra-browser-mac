@@ -1,10 +1,31 @@
 import AppKit
+import MedDRACore
 import SwiftUI
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var appState: AppState?
+    private var pendingFiles = [String]()
+    weak var appState: AppState? {
+        didSet {
+            guard let appState else { return }
+            for file in pendingFiles { appState.handleDroppedFile(url: URL(fileURLWithPath: file)) }
+            pendingFiles.removeAll()
+        }
+    }
+    func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        if let appState {
+            for file in filenames { appState.handleDroppedFile(url: URL(fileURLWithPath: file)) }
+        } else { pendingFiles += filenames }
+        sender.reply(toOpenOrPrint: .success)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--verify-resources") {
+            guard ClinicalLinguistics.rules.count > 200,
+                  ClinicalLinguistics.englishKey("oedema") == ClinicalLinguistics.englishKey("edema"),
+                  PinyinIndex.coveredCharacterCount > 6000 else { exit(2) }
+            print("MEDDRA_RESOURCES_OK"); exit(0)
+        }
         NSApp.setActivationPolicy(.regular)
         if ProcessInfo.processInfo.environment["MEDDRA_NO_ACTIVATE"] != "1" {
             NSApp.activate(ignoringOtherApps: true)

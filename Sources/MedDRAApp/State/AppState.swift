@@ -598,6 +598,10 @@ final class AppState {
                 await scanRoots(autoSelectPreferredVersion: env["MEDDRA_INITIAL_VERSION"])
                 await buildTask?.value
                 await applyEnvironmentScenario(env)
+                if env["MEDDRA_SMOKE_TEST"] == "1", let reader = activeReader {
+                    print("MEDDRA_SMOKE_READY version=\(reader.dictionaryVersion) terms=\(reader.count) hits=\(SearchEngine(reader: reader).search("xmz").hits.count)")
+                    fflush(stdout)
+                }
             }
             return
         }

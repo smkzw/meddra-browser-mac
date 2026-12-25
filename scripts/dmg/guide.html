@@ -181,7 +181,7 @@ td code { white-space: nowrap; }
 
 <h3>可选命令行方式（核对 SHA-256 后使用）</h3>
 <pre>shasum -a 256 -c SHA256SUMS.txt
-xattr -dr com.apple.quarantine "/Applications/MedDRA 智能编码.app"</pre>
+xattr -dr com.apple.quarantine "/Applications/MedDRA Browser Mac.app"</pre>
 
 <h2>三、配置只读词典与缓存位置</h2>
 <ol>
@@ -189,10 +189,7 @@ xattr -dr com.apple.quarantine "/Applications/MedDRA 智能编码.app"</pre>
   <li>选择包含 <code>soc.asc</code>、<code>llt.asc</code>、<code>mdhier.asc</code> 等文件的目录，或包含中/英文及多版本的上级目录。</li>
   <li>同版本中英文目录会自动合并为双语版本；索引构建完成后可随时通过顶栏下拉菜单切换版本。</li>
 </ol>
-<figure>
-  <div class="preview-frame"><img src="{{settings}}" alt="工作站界面预览"></div>
-  <figcaption>原生 macOS 工作站「设置」面板（示意截图）。</figcaption>
-</figure>
+
 <ul>
   <li><b>只读保护</b>：应用只读取词典目录，绝不向原词典目录写入任何文件。</li>
   <li><b>独立缓存</b>：<code>.mdx2</code> 映射索引保存在 <code>~/Library/Caches/MedDRABrowser/</code>，可在设置内查看占用、重建或清空。</li>
