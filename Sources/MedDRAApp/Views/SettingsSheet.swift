@@ -6,28 +6,6 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var appState: AppState
 
-    enum SectionTab: String, CaseIterable, Identifiable {
-        case dictionary, appearance, rules, privacy
-        var id: String { rawValue }
-        var labelZh: String {
-            switch self {
-            case .dictionary: return "词典与缓存"
-            case .appearance: return "外观与快捷键"
-            case .rules: return "临床规则检视"
-            case .privacy: return "隐私与关于"
-            }
-        }
-        var icon: String {
-            switch self {
-            case .dictionary: return "books.vertical"
-            case .appearance: return "paintbrush"
-            case .rules: return "checklist"
-            case .privacy: return "lock.shield"
-            }
-        }
-    }
-
-    @State private var selectedSection: SectionTab = .dictionary
     @State private var ruleTierFilter: String = "ALL"
     @State private var ruleSearch: String = ""
 
@@ -44,10 +22,10 @@ struct SettingsSheet: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 12)
 
-                ForEach(SectionTab.allCases) { tab in
-                    let active = selectedSection == tab
+                ForEach(SettingsSectionTab.allCases) { tab in
+                    let active = appState.settingsSection == tab
                     Button {
-                        selectedSection = tab
+                        appState.settingsSection = tab
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: tab.icon)
@@ -80,7 +58,7 @@ struct SettingsSheet: View {
 
             // Detail Content
             Group {
-                switch selectedSection {
+                switch appState.settingsSection {
                 case .dictionary: dictionarySection
                 case .appearance: appearanceSection
                 case .rules: rulesInspectorSection
@@ -93,8 +71,8 @@ struct SettingsSheet: View {
         .frame(width: 820, height: 560)
         .onAppear {
             if let initial = ProcessInfo.processInfo.environment["MEDDRA_SETTINGS_INITIAL_TAB"],
-               let tab = SectionTab(rawValue: initial) {
-                selectedSection = tab
+               let tab = SettingsSectionTab(rawValue: initial) {
+                appState.settingsSection = tab
             }
         }
     }
@@ -126,7 +104,7 @@ struct SettingsSheet: View {
                             .padding(14)
                     } else {
                         VStack(spacing: 0) {
-                            ForEach(appState.roots, id: \.path) { url in
+                            ForEach(Array(appState.roots.enumerated()), id: \.element.path) { idx, url in
                                 HStack {
                                     Image(systemName: "folder")
                                         .foregroundStyle(palette.primary)
@@ -141,7 +119,9 @@ struct SettingsSheet: View {
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                Divider().overlay(palette.borderSubtle)
+                                if idx < appState.roots.count - 1 {
+                                    Divider().overlay(palette.borderSubtle)
+                                }
                             }
                         }
                     }
@@ -172,7 +152,7 @@ struct SettingsSheet: View {
                             .padding(14)
                     } else {
                         VStack(spacing: 0) {
-                            ForEach(appState.releases, id: \.sourceSignature) { rel in
+                            ForEach(Array(appState.releases.enumerated()), id: \.element.sourceSignature) { idx, rel in
                                 let isCurrent = rel.sourceSignature == appState.selectedRelease?.sourceSignature
                                 HStack(spacing: 8) {
                                     Text("MedDRA \(rel.version)")
@@ -193,7 +173,9 @@ struct SettingsSheet: View {
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                Divider().overlay(palette.borderSubtle)
+                                if idx < appState.releases.count - 1 {
+                                    Divider().overlay(palette.borderSubtle)
+                                }
                             }
                         }
                     }
@@ -295,18 +277,23 @@ struct SettingsSheet: View {
                     .foregroundStyle(palette.inkPrimary)
 
                 DataReadingSurface(cornerRadius: AppPalette.radiusMD) {
+                    let rows: [(String, String)] = [
+                        ("⌘⇧L", "一键切换浅色 / 深色外观（顶栏太阳/月亮按钮）"),
+                        ("⌘[ / ⌘]", "跨工作区或层级树导航后退 / 前进"),
+                        ("⌥⌘S / ⌥⌘I", "折叠或展开左侧边栏 / 右侧检查器"),
+                        ("⌘F / /", "聚焦临床智能检索输入框（↓ 直接进入结果）"),
+                        ("⌘K", "打开快捷跳转面板（↵ 查看 · ⌘↵ 树中定位）"),
+                        ("⌘C", "复制选中文本；无文本选区时复制 8 位 MedDRA 代码"),
+                        ("⌘1 / ⌘2 / ⌘3", "切换临床检索 / 层级与 SMQ / 批量编码"),
+                        ("⌘4 / ⌘5 / ⌘,", "打开收藏夹 / 当前会话历史 / 设置"),
+                        ("↑ / ↓ / ← / →", "检索、树（展开/折叠）、SMQ 与编码表键盘浏览"),
+                        ("A / E / R / U", "批量编码非输入态：接受 / 改码 / 拒绝 / 重置"),
+                        ("O / D", "批量编码非输入态：展开出现位置 / 展开内嵌右栏详情")
+                    ]
                     VStack(spacing: 0) {
-                        shortcutRow("⌘⇧L", "一键切换浅色 / 深色外观（顶栏太阳/月亮按钮）")
-                        shortcutRow("⌘[ / ⌘]", "跨工作区或层级树导航后退 / 前进")
-                        shortcutRow("⌥⌘S / ⌥⌘I", "折叠或展开左侧边栏 / 右侧检查器")
-                        shortcutRow("⌘F / /", "聚焦临床智能检索输入框（↓ 直接进入结果）")
-                        shortcutRow("⌘K", "打开快捷跳转面板（↵ 查看 · ⌘↵ 树中定位）")
-                        shortcutRow("⌘C", "复制选中文本；无文本选区时复制 8 位 MedDRA 代码")
-                        shortcutRow("⌘1 / ⌘2 / ⌘3", "切换临床检索 / 层级与 SMQ / 批量编码")
-                        shortcutRow("⌘4 / ⌘5 / ⌘,", "打开收藏夹 / 当前会话历史 / 设置")
-                        shortcutRow("↑ / ↓ / ← / →", "检索、树（展开/折叠）、SMQ 与编码表键盘浏览")
-                        shortcutRow("A / E / R / U", "批量编码非输入态：接受 / 改码 / 拒绝 / 重置")
-                        shortcutRow("O / D", "批量编码非输入态：展开出现位置 / 展开内嵌右栏详情")
+                        ForEach(Array(rows.enumerated()), id: \.offset) { idx, row in
+                            shortcutRow(row.0, row.1, showDivider: idx < rows.count - 1)
+                        }
                     }
                 }
             }
@@ -314,10 +301,10 @@ struct SettingsSheet: View {
         }
     }
 
-    private func shortcutRow(_ keys: String, _ desc: String) -> some View {
+    private func shortcutRow(_ keys: String, _ desc: String, showDivider: Bool = true) -> some View {
         HStack {
             Text(keys)
-                .font(AppPalette.codeFont(size: 11.5, weight: .semibold))
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(palette.primary)
                 .frame(width: 150, alignment: .leading)
             Text(desc)
@@ -327,7 +314,11 @@ struct SettingsSheet: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .overlay(alignment: .bottom) { Divider().overlay(palette.borderSubtle) }
+        .overlay(alignment: .bottom) {
+            if showDivider {
+                Divider().overlay(palette.borderSubtle)
+            }
+        }
     }
 
     // MARK: - Read-only Clinical Rules Inspector (directly reads ClinicalLinguistics.rules!)
@@ -434,7 +425,9 @@ struct SettingsSheet: View {
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 7)
                                 .background(idx % 2 == 1 ? palette.dataSubtle.opacity(0.4) : palette.dataSurface)
-                                Divider().overlay(palette.borderSubtle)
+                                if idx < filtered.count - 1 {
+                                    Divider().overlay(palette.borderSubtle)
+                                }
                             }
                         }
                     }

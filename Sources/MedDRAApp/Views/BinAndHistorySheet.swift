@@ -45,7 +45,7 @@ struct BinAndHistorySheet: View {
                 Spacer()
 
                 if appState.binHistoryTab == .bin && !appState.pinnedItems.isEmpty {
-                    SecondaryActionButton(title: "复制全部代码", icon: "doc.on.doc", compact: true) {
+                    SecondaryActionButton(title: "复制当前列表", icon: "doc.on.doc", compact: true) {
                         let text = filteredPinned.map { "\($0.shortBadge)\t\($0.code)\t\($0.displayName(language: appState.language))" }.joined(separator: "\n")
                         appState.copyToPasteboard(text, toastMessage: "已复制 \(filteredPinned.count) 条收藏记录")
                     }
@@ -143,7 +143,8 @@ struct BinAndHistorySheet: View {
 
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(filteredPinned) { item in
+                            let items = filteredPinned
+                            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                                 HStack(spacing: 8) {
                                     if let lvl = item.level {
                                         LevelBadge(level: lvl)
@@ -183,10 +184,10 @@ struct BinAndHistorySheet: View {
                                         dismiss()
                                     }
                                     GhostActionButton(icon: "magnifyingglass", help: "在临床检索中打开") {
-                                        appState.activeTab = .search
+                                        appState.switchWorkspace(to: .search)
                                         appState.search.mode = .clinical
                                         appState.search.query = String(item.code)
-                                        Task { await appState.performSearchImmediate(query: String(item.code)) }
+                                        Task { await appState.performSearchImmediate(query: String(item.code), explicitSubmit: true) }
                                         dismiss()
                                     }
                                     GhostActionButton(icon: "trash", tint: palette.semantic(.p1).fg, help: "移除") {
@@ -196,7 +197,9 @@ struct BinAndHistorySheet: View {
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
                                 .interactiveRowStyle(selected: false, cornerRadius: 0, baseBackground: palette.dataSurface, showsPointer: false)
-                                Divider().overlay(palette.borderSubtle)
+                                if idx < items.count - 1 {
+                                    Divider().overlay(palette.borderSubtle)
+                                }
                             }
                         }
                     }
@@ -238,7 +241,7 @@ struct BinAndHistorySheet: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(appState.historyItems) { entry in
+                        ForEach(Array(appState.historyItems.enumerated()), id: \.element.id) { idx, entry in
                             HStack(spacing: 8) {
                                 SeverityBadge(severity: entry.kind == .search ? .p3 : .ok, text: entry.kind.labelZh)
                                 Text(entry.title)
@@ -267,10 +270,10 @@ struct BinAndHistorySheet: View {
                             .onTapGesture {
                                 switch entry.kind {
                                 case .search:
-                                    appState.activeTab = .search
+                                    appState.switchWorkspace(to: .search)
                                     appState.search.mode = .clinical
                                     appState.search.query = entry.title
-                                    Task { await appState.performSearchImmediate(query: entry.title) }
+                                    Task { await appState.performSearchImmediate(query: entry.title, explicitSubmit: true) }
                                 case .term:
                                     if let code = entry.code, let raw = entry.levelRaw, let lvl = TermLevel(rawValue: raw),
                                        let term = appState.activeReader?.term(code: code, level: lvl) {
@@ -283,7 +286,9 @@ struct BinAndHistorySheet: View {
                                 }
                                 dismiss()
                             }
-                            Divider().overlay(palette.borderSubtle)
+                            if idx < appState.historyItems.count - 1 {
+                                Divider().overlay(palette.borderSubtle)
+                            }
                         }
                     }
                 }

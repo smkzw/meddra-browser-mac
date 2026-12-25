@@ -41,7 +41,7 @@ struct ColumnMapperSheet: View {
                 }
                 Spacer()
                 GhostActionButton(icon: "xmark", help: "关闭") {
-                    appState.coding.clearDocumentIfNoSession()
+                    appState.coding.cancelColumnMapper()
                     dismiss()
                 }
             }
@@ -174,7 +174,7 @@ struct ColumnMapperSheet: View {
 
                     ScrollView {
                         LazyVStack(spacing: 0) {
-                            ForEach(sheet.columns, id: \.index) { col in
+                            ForEach(Array(sheet.columns.enumerated()), id: \.element.index) { colIdx, col in
                                 let ref = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
                                 let selectedType = codingMap[ref]
                                 let isMeta = metaSet.contains(ref)
@@ -213,37 +213,50 @@ struct ColumnMapperSheet: View {
                                             .foregroundStyle(palette.inkTertiary)
                                             .frame(width: 200, alignment: .leading)
                                     } else {
-                                        HStack(spacing: 6) {
-                                            Toggle("", isOn: Binding(
-                                                get: { selectedType != nil },
-                                                set: { enabled in
-                                                    if enabled {
-                                                        codingMap[ref] = col.suggestedCodingType ?? .ae
-                                                    } else {
-                                                        codingMap.removeValue(forKey: ref)
+                                        CleanDropdownButton {
+                                            Button {
+                                                codingMap.removeValue(forKey: ref)
+                                            } label: {
+                                                HStack {
+                                                    Text(col.role == .existingCoding ? "不编码（参考列）" : "不编码")
+                                                    if selectedType == nil {
+                                                        Image(systemName: "checkmark")
                                                     }
                                                 }
-                                            ))
-                                            .labelsHidden()
-                                            .toggleStyle(.checkbox)
-
-                                            if let currentType = selectedType {
-                                                Picker("", selection: Binding(
-                                                    get: { currentType },
-                                                    set: { codingMap[ref] = $0 }
-                                                )) {
-                                                    ForEach(CodingType.allCases, id: \.self) { t in
-                                                        Text(t.labelZh).tag(t)
-                                                    }
-                                                }
-                                                .labelsHidden()
-                                                .frame(width: 148)
-                                            } else {
-                                                Text(col.role == .existingCoding ? "参考列（不编码）" : "不编码")
-                                                    .font(AppPalette.microFont())
-                                                    .foregroundStyle(palette.inkTertiary)
                                             }
+                                            Divider()
+                                            ForEach(CodingType.allCases, id: \.self) { t in
+                                                Button {
+                                                    codingMap[ref] = t
+                                                } label: {
+                                                    HStack {
+                                                        Text(t.labelZh)
+                                                        if selectedType == t {
+                                                            Image(systemName: "checkmark")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Text(selectedType.map { $0.labelZh } ?? (col.role == .existingCoding ? "不编码（参考）" : "不编码"))
+                                                    .font(AppPalette.compactFont(weight: selectedType != nil ? .medium : .regular))
+                                                    .foregroundStyle(selectedType != nil ? palette.inkPrimary : palette.inkTertiary)
+                                                    .lineLimit(1)
+                                                Spacer(minLength: 4)
+                                                Image(systemName: "chevron.down")
+                                                    .font(.system(size: 9, weight: .semibold))
+                                                    .foregroundStyle(selectedType != nil ? palette.primary : palette.inkTertiary)
+                                            }
+                                            .padding(.horizontal, 10)
+                                            .frame(width: 176, height: 27)
+                                            .background(selectedType != nil ? palette.primaryTint.opacity(palette.isDark ? 0.42 : 0.55) : palette.dataSubtle.opacity(0.6), in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                                                    .strokeBorder(selectedType != nil ? palette.primary.opacity(0.35) : palette.borderSubtle, lineWidth: 0.85)
+                                            )
                                         }
+                                        .accessibilityLabel("设置 \(col.displayName) 的编码类型")
                                         .frame(width: 200, alignment: .leading)
                                     }
 
@@ -259,6 +272,7 @@ struct ColumnMapperSheet: View {
                                                 }
                                             ))
                                             .labelsHidden()
+                                            .accessibilityLabel("将 \(col.displayName) 设为溯源字段")
                                             .toggleStyle(.checkbox)
                                         }
                                     }
@@ -267,7 +281,9 @@ struct ColumnMapperSheet: View {
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 8)
                                 .background(col.isSensitive ? palette.dataSubtle.opacity(0.45) : palette.dataSurface)
-                                Divider().overlay(palette.borderSubtle)
+                                if colIdx < sheet.columns.count - 1 {
+                                    Divider().overlay(palette.borderSubtle)
+                                }
                             }
                         }
                     }
@@ -282,14 +298,16 @@ struct ColumnMapperSheet: View {
 
             Divider().overlay(palette.borderSubtle)
 
-            // Footer: Stage 1 (prepareSelection) -> Stage 2 (extract)
+            // Footer: Stage 1 (prepareSelection) -> Stage 2 (extract); CSV with headersVerified=true extracts directly!
+            let sheetCodingCount = codingMap.keys.filter { $0.sheetName == selectedSheetName }.count
+            let sheetMetaCount = metaSet.filter { $0.sheetName == selectedSheetName }.count
             HStack {
-                Text("已选 \(codingMap.count) 个待编码列 · \(metaSet.count) 个溯源列")
+                Text("全部已选 \(codingMap.count) 列 · 当前表 \(sheetCodingCount) 列（溯源 \(sheetMetaCount) / 共 \(metaSet.count) 列）")
                     .font(AppPalette.compactFont())
                     .foregroundStyle(palette.inkMuted)
                 Spacer()
                 SecondaryActionButton(title: "取消") {
-                    appState.coding.clearDocumentIfNoSession()
+                    appState.coding.cancelColumnMapper()
                     dismiss()
                 }
                 if needsPrepare {
@@ -313,7 +331,7 @@ struct ColumnMapperSheet: View {
                     .accessibilityIdentifier("mapper.prepareButton")
                 } else {
                     PrimaryActionButton(
-                        title: appState.coding.isImporting ? "提取中…" : "确认映射并提取术语",
+                        title: appState.coding.isImporting ? "提取中…" : "开始提取并创建会话",
                         icon: "checkmark"
                     ) {
                         let overrides = codingMap.map { ColumnOverride(sheetName: $0.key.sheetName, columnIndex: $0.key.columnIndex, codingType: $0.value) }
@@ -333,9 +351,10 @@ struct ColumnMapperSheet: View {
         .onAppear {
             if let doc = appState.coding.document {
                 let suggested = doc.suggestedColumns
-                selectedSheetName = suggested.first?.sheetName ?? doc.summaries.first?.name ?? ""
-                let currentOverrides = appState.coding.hasActiveSession ? appState.coding.columnOverrides : suggested
-                let currentMetas = appState.coding.hasActiveSession ? appState.coding.selectedMetaColumns : doc.suggestedMetaColumns
+                let isReconfigure = appState.coding.mapperMode == .reconfigureCurrentFile && appState.coding.hasActiveSession
+                let currentOverrides = isReconfigure ? appState.coding.columnOverrides : suggested
+                let currentMetas = isReconfigure ? appState.coding.selectedMetaColumns : doc.suggestedMetaColumns
+                selectedSheetName = currentOverrides.first?.sheetName ?? suggested.first?.sheetName ?? doc.summaries.first?.name ?? ""
                 codingMap = Dictionary(uniqueKeysWithValues: currentOverrides.map { ($0.reference, $0.codingType) })
                 metaSet = Set(currentMetas)
             }

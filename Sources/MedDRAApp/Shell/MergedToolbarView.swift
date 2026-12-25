@@ -4,6 +4,7 @@ import SwiftUI
 struct MergedToolbarView: View {
     @Environment(\.palette) private var palette
     @Bindable var appState: AppState
+    @State private var appearanceHovering = false
 
     var body: some View {
         GlassSurface(.chrome, cornerRadius: 0, shadowEnabled: false) {
@@ -38,9 +39,11 @@ struct MergedToolbarView: View {
                     .fixedSize(horizontal: true, vertical: false)
 
                     if appState.activeReader != nil {
-                        Divider()
-                            .frame(height: 16)
-                            .overlay(palette.divider)
+                        Rectangle()
+                            .fill(palette.borderSubtle)
+                            .frame(width: 1, height: 16)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
 
                         workspaceSwitcher
                     }
@@ -51,32 +54,31 @@ struct MergedToolbarView: View {
                         languageSegment
                         versionPickerMenu
 
-                        Divider()
-                            .frame(height: 16)
-                            .overlay(palette.divider)
+                        Rectangle()
+                            .fill(palette.borderSubtle)
+                            .frame(width: 1, height: 16)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
                     }
 
-                    // Prominent one-click Light / Dark appearance toggle (right-click for 3-state menu)
-                    appearanceToggleButton
-
-                    // Quick actions strip
+                    // Quick actions strip (unified icon-button rhythm)
                     HStack(spacing: 2) {
-                        GhostActionButton(icon: "command", compact: false, help: "快捷跳转 (⌘K)") {
-                            appState.showCommandPalette = true
+                        appearanceToggleButton
+
+                        GhostActionButton(icon: "text.magnifyingglass", compact: false, help: "快捷跳转 (⌘K)") {
+                            appState.openRootSheet(.commandPalette)
                         }
                         .accessibilityIdentifier("toolbar.commandPalette")
                         GhostActionButton(icon: "bookmark", compact: false, help: "收藏夹 (⌘4)") {
-                            appState.binHistoryTab = .bin
-                            appState.showBinAndHistory = true
+                            appState.openRootSheet(.binAndHistory, binTab: .bin)
                         }
                         .accessibilityIdentifier("toolbar.bookmarks")
                         GhostActionButton(icon: "clock.arrow.circlepath", compact: false, help: "操作历史 (⌘5)") {
-                            appState.binHistoryTab = .history
-                            appState.showBinAndHistory = true
+                            appState.openRootSheet(.binAndHistory, binTab: .history)
                         }
                         .accessibilityIdentifier("toolbar.history")
                         GhostActionButton(icon: "gearshape", compact: false, help: "设置 (⌘,)") {
-                            appState.showSettings = true
+                            appState.openRootSheet(.settings)
                         }
                         .accessibilityIdentifier("toolbar.settings")
 
@@ -108,8 +110,9 @@ struct MergedToolbarView: View {
             .frame(height: AppPalette.toolbarHeight)
             .overlay(alignment: .bottom) {
                 Rectangle()
-                    .fill(palette.divider)
+                    .fill(palette.borderSubtle)
                     .frame(height: 1)
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -120,20 +123,18 @@ struct MergedToolbarView: View {
             appState.toggleLightDarkAppearance(currentResolvedScheme: palette.scheme)
         } label: {
             Image(systemName: isDark ? "moon.stars.fill" : "sun.max.fill")
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(isDark ? palette.primary : palette.inkBody)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 28, height: 28)
-                .background(
-                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                        .fill(palette.dataSurface.opacity(palette.isDark ? 0.65 : 0.85))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                        .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
-                )
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .background {
+            RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                .fill(appearanceHovering ? palette.rowHover : Color.clear)
+        }
+        .onHover { appearanceHovering = $0 }
         .help("切换浅色 / 深色外观 (⌘⇧L) · 当前：\(appState.appearance.labelZh) · 右键可选择跟随系统")
         .accessibilityLabel(isDark ? "切换为浅色外观" : "切换为深色外观")
         .accessibilityIdentifier("toolbar.appearanceToggle")
@@ -158,9 +159,7 @@ struct MergedToolbarView: View {
             ForEach(WorkspaceTab.allCases) { tab in
                 let isSelected = appState.activeTab == tab
                 Button {
-                    withAnimation(.easeInOut(duration: 0.14)) {
-                        appState.activeTab = tab
-                    }
+                    appState.switchWorkspace(to: tab, animated: true)
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: tab.iconName)
@@ -255,7 +254,7 @@ struct MergedToolbarView: View {
         } label: {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(appState.isBuildingIndex ? palette.semantic(.p2).fg : palette.semantic(.ok).fg)
+                    .fill(appState.isBuildingIndex ? palette.semantic(.p2).fg : (appState.activeReader != nil ? palette.semantic(.ok).fg : palette.inkTertiary))
                     .frame(width: 6, height: 6)
                 Text(versionLabelText)
                     .font(AppPalette.compactFont(weight: .medium))
@@ -282,6 +281,9 @@ struct MergedToolbarView: View {
     }
 
     private var versionLabelText: String {
+        if appState.isBuildingIndex, let pending = appState.pendingRelease {
+            return "正切换 \(pending.version)…"
+        }
         if let rel = appState.selectedRelease {
             return "MedDRA \(rel.version)\(rel.isBilingual ? " · 双语" : " · 单语")"
         }

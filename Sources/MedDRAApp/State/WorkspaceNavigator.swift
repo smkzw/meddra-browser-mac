@@ -152,6 +152,14 @@ struct RecodeTarget: Identifiable {
     }
 }
 
+/// Draft mismatch payload retaining original file URL for automatic reload after switching versions.
+struct DraftMismatchContext: Identifiable {
+    let id = UUID()
+    let mismatch: DraftMismatch
+    let isVersionMismatch: Bool
+    let sourceURL: URL
+}
+
 /// App-layer paginated occurrences model (avoids calling MedDRACore internal OccurrencePage.init).
 struct UIOccurrencePage: Sendable {
     let items: [ListingOccurrence]

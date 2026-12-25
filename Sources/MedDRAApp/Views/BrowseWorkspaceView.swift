@@ -290,10 +290,28 @@ struct BrowseWorkspaceView: View {
 
                 LevelBadge(level: term.level)
 
-                Text(term.displayPrimary(language: appState.language))
-                    .font(AppPalette.compactFont(weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
-                    .lineLimit(1)
+                let siblingHasDuplicateZh: Bool = {
+                    guard appState.language == .bilingual, row.chain.count >= 2 else { return false }
+                    let parentKey = TreeNodeInstanceID.makePathKey(chain: Array(row.chain.dropLast()))
+                    guard let siblings = appState.browse.childrenPages[parentKey]?.items else { return false }
+                    let target = term.displayPrimary(language: .zh)
+                    return siblings.filter { $0.displayPrimary(language: .zh) == target }.count > 1
+                }()
+                let showInlineEn = (appState.language == .bilingual && term.level == .llt && !term.en.isEmpty) || siblingHasDuplicateZh
+
+                HStack(spacing: 4) {
+                    Text(term.displayPrimary(language: appState.language))
+                        .font(AppPalette.compactFont(weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
+                        .lineLimit(1)
+                    if showInlineEn, !term.en.isEmpty {
+                        Text(term.en)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.inkMuted)
+                            .lineLimit(1)
+                    }
+                }
+                .help(term.singleLineName(language: appState.language))
 
                 Spacer(minLength: 2)
 
@@ -462,61 +480,88 @@ struct BrowseWorkspaceView: View {
 
     private var drillDownPane: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Breadcrumb + [Grid | List] switcher + Pagination (single-line scrollable breadcrumb)
-            HStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        Button {
-                            if let reader = appState.activeReader {
-                                appState.browse.navigateToRoot(reader: reader)
-                                appState.inspectorSelection = nil
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "house")
-                                    .font(.system(size: 11))
-                                Text("全部 SOC（\(appState.browse.roots.count)）")
-                                    .font(AppPalette.compactFont(weight: appState.browse.breadcrumb.isEmpty ? .semibold : .medium))
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(appState.browse.breadcrumb.isEmpty ? palette.primary : palette.inkBody)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 3)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .interactiveRowStyle(selected: false, cornerRadius: AppPalette.radiusXS)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("browse.breadcrumb.root")
-
-                        ForEach(Array(appState.browse.breadcrumb.enumerated()), id: \.offset) { idx, crumb in
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9))
-                                .foregroundStyle(palette.inkTertiary)
+            // Breadcrumb + [Grid | List] switcher + Pagination (auto-scrolls trailing + soft fade mask)
+            HStack(spacing: 12) {
+                ScrollViewReader { crumbProxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
                             Button {
                                 if let reader = appState.activeReader {
-                                    let subChain = Array(appState.browse.breadcrumb.prefix(idx + 1))
-                                    appState.browse.selectTreeRow(chain: subChain, reader: reader)
-                                    appState.browse.treeScrollRequest = ScrollRequest(targetID: TreeNodeInstanceID.makePathKey(chain: subChain), flash: true)
-                                    appState.inspect(term: crumb)
+                                    appState.browse.navigateToRoot(reader: reader)
+                                    appState.inspectorSelection = nil
                                 }
                             } label: {
                                 HStack(spacing: 4) {
-                                    LevelBadge(level: crumb.level)
-                                    Text(crumb.displayPrimary(language: appState.language))
-                                        .font(AppPalette.compactFont(weight: idx == appState.browse.breadcrumb.count - 1 ? .semibold : .regular))
-                                        .foregroundStyle(idx == appState.browse.breadcrumb.count - 1 ? palette.primary : palette.inkBody)
+                                    Image(systemName: "house")
+                                        .font(.system(size: 11))
+                                    Text("全部 SOC（\(appState.browse.roots.count)）")
+                                        .font(AppPalette.compactFont(weight: appState.browse.breadcrumb.isEmpty ? .semibold : .medium))
                                         .lineLimit(1)
                                 }
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 2)
+                                .foregroundStyle(appState.browse.breadcrumb.isEmpty ? palette.primary : palette.inkBody)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 3)
                                 .fixedSize(horizontal: true, vertical: false)
                                 .interactiveRowStyle(selected: false, cornerRadius: AppPalette.radiusXS)
                             }
                             .buttonStyle(.plain)
+                            .id(appState.browse.breadcrumb.isEmpty ? "lastCrumb" : "rootCrumb")
+                            .accessibilityIdentifier("browse.breadcrumb.root")
+
+                            ForEach(Array(appState.browse.breadcrumb.enumerated()), id: \.offset) { idx, crumb in
+                                let isLast = idx == appState.browse.breadcrumb.count - 1
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(palette.inkTertiary)
+                                Button {
+                                    if let reader = appState.activeReader {
+                                        let subChain = Array(appState.browse.breadcrumb.prefix(idx + 1))
+                                        appState.browse.selectTreeRow(chain: subChain, reader: reader)
+                                        appState.browse.treeScrollRequest = ScrollRequest(targetID: TreeNodeInstanceID.makePathKey(chain: subChain), flash: true)
+                                        appState.inspect(term: crumb)
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        LevelBadge(level: crumb.level)
+                                        Text(crumb.displayPrimary(language: appState.language))
+                                            .font(AppPalette.compactFont(weight: isLast ? .semibold : .regular))
+                                            .foregroundStyle(isLast ? palette.primary : palette.inkBody)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 2)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .interactiveRowStyle(selected: false, cornerRadius: AppPalette.radiusXS)
+                                }
+                                .buttonStyle(.plain)
+                                .id(isLast ? "lastCrumb" : "crumb-\(idx)")
+                            }
+                        }
+                        .padding(.trailing, 26)
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    .mask(
+                        HStack(spacing: 0) {
+                            Color.black
+                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: 20)
+                        }
+                    )
+                    .onAppear {
+                        crumbProxy.scrollTo("lastCrumb", anchor: .trailing)
+                    }
+                    .onChange(of: appState.browse.breadcrumbPathKeys.last) { _, _ in
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            crumbProxy.scrollTo("lastCrumb", anchor: .trailing)
                         }
                     }
                 }
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                Rectangle()
+                    .fill(palette.borderSubtle)
+                    .frame(width: 1, height: 16)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
 
                 // [Grid | List] switcher
                 HStack(spacing: 1) {
@@ -735,7 +780,7 @@ private struct DrillDownCardView: View {
                         appState.togglePin(term)
                     }
                 }
-                .opacity(hovering || isSelected || appState.isPinned(term) ? 1.0 : 0.18)
+                .opacity(hovering || isSelected || appState.isPinned(term) ? 1.0 : 0.0)
             }
             .frame(height: 20)
         }
@@ -813,7 +858,7 @@ private struct DrillDownListRowView: View {
                     appState.togglePin(term)
                 }
             }
-            .opacity(hovering || isSelected || appState.isPinned(term) ? 1.0 : 0.25)
+            .opacity(hovering || isSelected || appState.isPinned(term) ? 1.0 : 0.0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

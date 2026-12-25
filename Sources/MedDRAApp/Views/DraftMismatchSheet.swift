@@ -5,8 +5,11 @@ struct DraftMismatchSheet: View {
     @Environment(\.palette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Bindable var appState: AppState
-    let mismatch: DraftMismatch
-    let isVersionMismatch: Bool
+    let context: DraftMismatchContext
+    @State private var isSwitching = false
+
+    private var mismatch: DraftMismatch { context.mismatch }
+    private var isVersionMismatch: Bool { context.isVersionMismatch }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,7 +48,8 @@ struct DraftMismatchSheet: View {
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             let termMap = Dictionary(uniqueKeysWithValues: mismatch.pack.terms.map { ($0.id, $0) })
-                            ForEach(Array(mismatch.decisionsPreview.prefix(60)), id: \.termID) { decision in
+                            let previewItems = Array(mismatch.decisionsPreview.prefix(60))
+                            ForEach(Array(previewItems.enumerated()), id: \.element.termID) { idx, decision in
                                 HStack(spacing: 8) {
                                     SeverityBadge(severity: decision.state.severity, text: decision.state.shortLabelZh)
                                     Text(termMap[decision.termID]?.rawTerm ?? decision.termID)
@@ -61,7 +65,9 @@ struct DraftMismatchSheet: View {
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 6)
-                                Divider().overlay(palette.borderSubtle)
+                                if idx < previewItems.count - 1 {
+                                    Divider().overlay(palette.borderSubtle)
+                                }
                             }
                         }
                     }
@@ -84,11 +90,20 @@ struct DraftMismatchSheet: View {
                         dismiss()
                     }
                 }
-                PrimaryActionButton(title: "切回 MedDRA \(mismatch.pack.dictionaryVersion)", icon: "arrow.uturn.backward") {
-                    appState.switchBackToVersion(mismatch.pack.dictionaryVersion)
-                    appState.coding.draftMismatch = nil
-                    dismiss()
+                PrimaryActionButton(
+                    title: isSwitching ? "切换并重载中…" : "切回 MedDRA \(mismatch.pack.dictionaryVersion)",
+                    icon: "arrow.uturn.backward"
+                ) {
+                    isSwitching = true
+                    Task {
+                        let reloaded = await appState.switchBackAndReloadDraft(context)
+                        isSwitching = false
+                        if reloaded {
+                            dismiss()
+                        }
+                    }
                 }
+                .disabled(isSwitching)
             }
             .padding(14)
             .background(palette.dataSubtle)

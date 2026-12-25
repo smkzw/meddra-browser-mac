@@ -324,7 +324,25 @@ struct GlassSurface<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if #available(macOS 26.0, *) {
+        if style == .thin {
+            content()
+                .background {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(palette.isDark ? palette.dataSubtle.opacity(0.92) : palette.dataSurface.opacity(0.90))
+                    }
+                }
+                .overlay {
+                    rimAndHighlight(shape: shape)
+                }
+                .clipShape(shape)
+                .shadow(
+                    color: shadowEnabled ? palette.shadowBase.opacity(palette.isDark ? 0.24 : 0.06) : .clear,
+                    radius: 8,
+                    x: 0,
+                    y: 2
+                )
+        } else if #available(macOS 26.0, *) {
             content()
                 .background {
                     glassBackdrop(shape: shape)
@@ -381,9 +399,12 @@ struct GlassSurface<Content: View>: View {
 
     @ViewBuilder
     private func rimAndHighlight(shape: RoundedRectangle) -> some View {
-        if style == .chrome {
+        switch style {
+        case .chrome:
             EmptyView()
-        } else {
+        case .thin:
+            shape.strokeBorder(palette.borderSubtle, lineWidth: 1)
+        case .card:
             shape.strokeBorder(palette.rimBorder, lineWidth: 1)
                 .overlay(alignment: .top) {
                     GeometryReader { geo in
@@ -518,7 +539,7 @@ struct PrimarySOCChip: View {
             Circle()
                 .fill(palette.isDark ? style.bg : style.bg.opacity(0.85))
                 .frame(width: 5, height: 5)
-            Text("主 SOC · \(soc.shortDisplayZh)")
+            Text(language == .en ? "Primary · \(soc.shortDisplay(language: .en))" : "主 SOC · \(soc.shortDisplay(language: language))")
                 .font(AppPalette.microFont(weight: .medium))
                 .lineLimit(1)
         }
@@ -700,7 +721,7 @@ struct SplitResizeHandle: View {
         ZStack {
             Rectangle()
                 .fill(hovering ? palette.primary.opacity(0.65) : palette.borderSubtle)
-                .frame(width: hovering ? 2.5 : 1)
+                .frame(width: hovering ? 2 : 1)
                 .shadow(color: hovering ? palette.primary.opacity(0.35) : .clear, radius: 3)
         }
         .frame(width: 8)

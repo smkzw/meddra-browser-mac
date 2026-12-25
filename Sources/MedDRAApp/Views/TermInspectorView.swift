@@ -229,23 +229,25 @@ struct TermInspectorView: View {
                 }
 
                 // Responsive 4-column / 2x2 Stat Strip via ViewThatFits (zero GeometryReader!)
-                statStrip(for: term)
+                statStrip(for: term, scrollProxy: proxy)
 
                 // Level-aware information architecture:
                 // SOC / HLGT -> direct children FIRST, downward paths collapsed & lazily paged on demand.
                 // HLT / PT / LLT -> upward primary/secondary SOC paths FIRST, then children & SMQs.
                 if isHighLevel {
                     directChildrenSection(term)
-                    hierarchyPathsSection(term, isHighLevel: true)
+                    hierarchyPathsSection(term, isHighLevel: true, scrollProxy: proxy)
                         .id("inspector.pathsSection")
                     containingSMQsSection(term)
+                        .id("inspector.smqSection")
                 } else {
-                    hierarchyPathsSection(term, isHighLevel: false)
+                    hierarchyPathsSection(term, isHighLevel: false, scrollProxy: proxy)
                         .id("inspector.pathsSection")
                     if term.level != .llt {
                         directChildrenSection(term)
                     }
                     containingSMQsSection(term)
+                        .id("inspector.smqSection")
                 }
             }
             .padding(14)
@@ -261,24 +263,50 @@ struct TermInspectorView: View {
                 }
             }
         }
+        .onChange(of: appState.inspectorScrollRequest) { _, req in
+            guard let req else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(160))
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(req.targetID, anchor: .top)
+                }
+            }
+        }
+        .onChange(of: isLoadingStats) { _, loading in
+            guard !loading, let req = appState.inspectorScrollRequest, req.targetID == "inspector.smqSection" else { return }
+            Task {
+                try? await Task.sleep(for: .milliseconds(80))
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(req.targetID, anchor: .top)
+                }
+            }
+        }
         }
     }
 
     // MARK: - Responsive Stat Strip (ViewThatFits, ZERO GeometryReader)
-    private func statStrip(for term: MedDRATerm) -> some View {
+    private func statStrip(for term: MedDRATerm, scrollProxy: ScrollViewProxy) -> some View {
         let supportsDirectSMQ = term.level == .pt || term.level == .llt
         let pathCountText = isLoadingStats ? "—" : "\(pathPage?.total ?? 0)"
         let childCountText = term.level == .llt ? "—" : (isLoadingStats ? "—" : "\(childrenPage?.total ?? 0)")
         let narrowText = supportsDirectSMQ ? (isLoadingStats ? "—" : "\(narrowSMQCount)") : "—"
         let broadText = supportsDirectSMQ ? (isLoadingStats ? "—" : "\(broadSMQCount)") : "—"
-        let smqTip = supportsDirectSMQ ? "基于反向索引精确统计全部活动 SMQ" : "仅 PT / LLT 直接归属 SMQ"
+        let narrowClickable = supportsDirectSMQ && !isLoadingStats && narrowSMQCount > 0
+        let narrowColor: Color = narrowClickable ? palette.primary : (supportsDirectSMQ ? palette.inkMuted : palette.inkTertiary)
+        let smqTip = narrowClickable ? "点击跳转至下方所属 SMQ 反查列表" : (supportsDirectSMQ ? "基于反向索引精确统计全部活动 SMQ" : "仅 PT / LLT 直接归属 SMQ")
+
+        let scrollToSMQ: (() -> Void)? = narrowClickable ? {
+            withAnimation(.easeOut(duration: 0.2)) {
+                scrollProxy.scrollTo("inspector.smqSection", anchor: .top)
+            }
+        } : nil
 
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 statCell(label: "层级路径", value: pathCountText, color: palette.inkPrimary, tip: nil)
                 statCell(label: "直接子级", value: childCountText, color: palette.inkPrimary, tip: term.level == .llt ? "LLT 为最底层低位语" : nil)
-                statCell(label: "狭义 SMQ", value: narrowText, color: supportsDirectSMQ ? palette.primary : palette.inkTertiary, tip: smqTip)
-                statCell(label: "广义 SMQ", value: broadText, color: supportsDirectSMQ ? palette.inkBody : palette.inkTertiary, tip: smqTip)
+                statCell(label: "狭义 SMQ", value: narrowText, color: narrowColor, tip: smqTip, onTap: scrollToSMQ)
+                statCell(label: "广义 SMQ", value: broadText, color: supportsDirectSMQ && broadSMQCount > 0 ? palette.inkBody : palette.inkMuted, tip: supportsDirectSMQ ? "基于反向索引精确统计全部活动 SMQ" : "仅 PT / LLT 直接归属 SMQ")
             }
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
@@ -286,15 +314,15 @@ struct TermInspectorView: View {
                     statCell(label: "直接子级", value: childCountText, color: palette.inkPrimary, tip: term.level == .llt ? "LLT 为最底层低位语" : nil)
                 }
                 HStack(spacing: 8) {
-                    statCell(label: "狭义 SMQ", value: narrowText, color: supportsDirectSMQ ? palette.primary : palette.inkTertiary, tip: smqTip)
-                    statCell(label: "广义 SMQ", value: broadText, color: supportsDirectSMQ ? palette.inkBody : palette.inkTertiary, tip: smqTip)
+                    statCell(label: "狭义 SMQ", value: narrowText, color: narrowColor, tip: smqTip, onTap: scrollToSMQ)
+                    statCell(label: "广义 SMQ", value: broadText, color: supportsDirectSMQ && broadSMQCount > 0 ? palette.inkBody : palette.inkMuted, tip: supportsDirectSMQ ? "基于反向索引精确统计全部活动 SMQ" : "仅 PT / LLT 直接归属 SMQ")
                 }
             }
         }
     }
 
-    private func statCell(label: String, value: String, color: Color, tip: String?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+    private func statCell(label: String, value: String, color: Color, tip: String?, onTap: (() -> Void)? = nil) -> some View {
+        let cell = VStack(alignment: .leading, spacing: 3) {
             Text(label)
                 .font(AppPalette.microFont())
                 .foregroundStyle(palette.inkMuted)
@@ -310,21 +338,48 @@ struct TermInspectorView: View {
         .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
+                .strokeBorder(onTap != nil ? palette.primary.opacity(0.28) : palette.borderSubtle, lineWidth: 0.85)
         )
         .help(tip ?? "")
+
+        return Group {
+            if let onTap {
+                Button(action: onTap) { cell }
+                    .buttonStyle(.plain)
+            } else {
+                cell
+            }
+        }
     }
 
     // MARK: - Paginated & Filterable Hierarchy Paths (O(limit) via reader.pathsPage)
-    private func hierarchyPathsSection(_ term: MedDRATerm, isHighLevel: Bool) -> some View {
+    private func hierarchyPathsSection(_ term: MedDRATerm, isHighLevel: Bool, scrollProxy: ScrollViewProxy) -> some View {
         let total = pathPage?.total ?? 0
         let items = pathPage?.items ?? []
         let collapsedHighLevel = isHighLevel && !showHighLevelPaths && pathFilter.isEmpty
+
+        let goPrev = {
+            loadPathsPage(term: term, offset: max(0, pathOffset - pathPageSize), filter: pathFilter)
+            withAnimation(.easeOut(duration: 0.16)) { scrollProxy.scrollTo("inspector.pathsSection", anchor: .top) }
+        }
+        let goNext = {
+            loadPathsPage(term: term, offset: pathOffset + pathPageSize, filter: pathFilter)
+            withAnimation(.easeOut(duration: 0.16)) { scrollProxy.scrollTo("inspector.pathsSection", anchor: .top) }
+        }
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 sectionHeader(isHighLevel ? "下辖完整 PT 路径" : "主 / 次 SOC 层级路径", count: total)
                 Spacer()
+                if !collapsedHighLevel && total > pathPageSize {
+                    paginationControls(
+                        offset: pathOffset,
+                        pageSize: pathPageSize,
+                        total: total,
+                        onPrev: goPrev,
+                        onNext: goNext
+                    )
+                }
                 if isHighLevel && total > 0 {
                     GhostActionButton(
                         showHighLevelPaths ? "收起路径" : "按页展开路径",
@@ -412,8 +467,8 @@ struct TermInspectorView: View {
                                 offset: pathOffset,
                                 pageSize: pathPageSize,
                                 total: total,
-                                onPrev: { loadPathsPage(term: term, offset: max(0, pathOffset - pathPageSize), filter: pathFilter) },
-                                onNext: { loadPathsPage(term: term, offset: pathOffset + pathPageSize, filter: pathFilter) }
+                                onPrev: goPrev,
+                                onNext: goNext
                             )
                         }
                     }
@@ -426,8 +481,11 @@ struct TermInspectorView: View {
         let shape = RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
         let nodes = path.nodes()
         let isActiveBranch: Bool = {
-            guard let active = appState.browse.activePathContext else { return false }
-            return active.soc.code == path.soc.code && active.hlgt.code == path.hlgt.code && active.hlt.code == path.hlt.code
+            guard appState.activeTab == .browse, let active = appState.browse.activePathContext else { return false }
+            if inspectedTerm.level.rawValue >= TermLevel.pt.rawValue {
+                return active.chain(upTo: inspectedTerm.level).map(\.id) == path.chain(upTo: inspectedTerm.level).map(\.id)
+            }
+            return active.pathKey == path.pathKey
         }()
 
         return VStack(alignment: .leading, spacing: 5) {
@@ -436,7 +494,7 @@ struct TermInspectorView: View {
                     severity: path.isPrimary ? .ok : .p3,
                     text: path.isPrimary ? "主 SOC" : "次 SOC"
                 )
-                if isActiveBranch && appState.activeTab == .browse {
+                if isActiveBranch {
                     SeverityBadge(severity: .p3, text: "当前所在分支", icon: "location.fill")
                 }
                 Spacer()
@@ -463,7 +521,14 @@ struct TermInspectorView: View {
                                     .foregroundStyle(palette.inkTertiary)
                                     .padding(.leading, CGFloat(min(idx - 1, 3)) * 8)
                             }
-                            LevelBadge(level: node.level)
+                            if isSelf {
+                                LevelBadge(level: node.level)
+                            } else {
+                                Text(node.level.shortCode)
+                                    .font(AppPalette.codeFont(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(palette.inkMuted)
+                                    .frame(width: 32, alignment: .leading)
+                            }
                             Text(node.displayPrimary(language: appState.language))
                                 .font(AppPalette.compactFont(weight: isSelf ? .semibold : .regular))
                                 .foregroundStyle(isSelf ? palette.primary : palette.inkPrimary)
@@ -480,6 +545,7 @@ struct TermInspectorView: View {
                         .interactiveRowStyle(selected: isSelf, cornerRadius: AppPalette.radiusXS)
                     }
                     .buttonStyle(.plain)
+                    .help(node.singleLineName(language: appState.language))
                     .accessibilityIdentifier("inspector.pathNode.\(index).\(node.level.shortCode.lowercased()).\(node.codeText)")
                     .contextMenu {
                         TermContextMenu(appState: appState, term: node, preferredPath: path)
@@ -534,10 +600,18 @@ struct TermInspectorView: View {
                                     .font(AppPalette.codeFont(size: 11.5))
                                     .foregroundStyle(palette.inkMuted)
                                     .fixedSize(horizontal: true, vertical: false)
-                                Text(child.displayPrimary(language: appState.language))
-                                    .font(AppPalette.compactFont(weight: .medium))
-                                    .foregroundStyle(palette.inkPrimary)
-                                    .lineLimit(1)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(child.displayPrimary(language: appState.language))
+                                        .font(AppPalette.compactFont(weight: .medium))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .lineLimit(1)
+                                    if let sec = child.displaySecondary(language: appState.language) {
+                                        Text(sec)
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(palette.inkMuted)
+                                            .lineLimit(1)
+                                    }
+                                }
                                 if !child.current {
                                     SeverityBadge(severity: .p1, text: "非当前")
                                 }
@@ -826,7 +900,7 @@ struct SMQOverviewInspectorCard: View {
                 }
 
                 VStack(spacing: 8) {
-                    overviewRow("层级", "Level \(smq.level)")
+                    overviewRow("层级", "L\(smq.level)")
                     overviewRow("状态", smq.statusLabelZh)
                     overviewRow("判定模式", smq.algorithmLabelZh)
                     overviewRow("SMQ 版本", smq.version)
@@ -839,7 +913,7 @@ struct SMQOverviewInspectorCard: View {
                         .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
                 )
 
-                Text("点击中栏任意 PT/LLT 成员行，此处将实时切换为该术语的主/次 SOC 路径与反向 SMQ 归属；双击或右键成员可在层级树中精准定位。")
+                Text("单击 PT/LLT 成员在右栏查看路径与反查，双击在层级树中精准定位；单击或双击子 SMQ 会下钻至该子级。")
                     .font(AppPalette.microFont())
                     .foregroundStyle(palette.inkMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1004,12 +1078,12 @@ struct SMQDetailView: View {
                     .accessibilityIdentifier(compact ? "inspector.smq.scopeMenu" : "browse.smq.scopeMenu")
 
                     CleanDropdownButton {
-                        Button("全部 Category") { setCategory(nil) }
+                        Button("全部类别") { setCategory(nil) }
                         ForEach(categories, id: \.self) { cat in
-                            Button("Category \(cat)") { setCategory(cat) }
+                            Button("类别 \(cat)") { setCategory(cat) }
                         }
                     } label: {
-                        filterPill(label: activeCategoryFilter.map { "Category \($0)" } ?? "Category：全部")
+                        filterPill(label: activeCategoryFilter.map { "类别：\($0)" } ?? "类别：全部")
                     }
                     .accessibilityIdentifier(compact ? "inspector.smq.categoryMenu" : "browse.smq.categoryMenu")
 
@@ -1046,12 +1120,12 @@ struct SMQDetailView: View {
 
             // Member Table Header
             HStack(spacing: 8) {
-                Text("层级").frame(width: 48, alignment: .leading)
+                Text("层级").frame(width: 60, alignment: .leading)
                 Text("8 位代码").frame(width: 78, alignment: .leading)
                 Text("术语名称").frame(maxWidth: .infinity, alignment: .leading)
                 Text("范围").frame(width: 54, alignment: .center)
-                Text("Category").frame(width: 64, alignment: .center)
                 if !compact {
+                    Text("类别").frame(width: 48, alignment: .center)
                     Text("权重").frame(width: 42, alignment: .trailing)
                     Text("状态").frame(width: 48, alignment: .center)
                 }
@@ -1134,7 +1208,82 @@ struct SMQDetailView: View {
         let isSelected = activeSelectedKey == key
         let baseBg = zebra ? palette.dataSubtle.opacity(0.45) : palette.dataSurface
 
-        return Button {
+        return HStack(spacing: 8) {
+            Group {
+                if let term = member.term {
+                    LevelBadge(level: term.level)
+                } else {
+                    SMQBadge(text: "子SMQ")
+                }
+            }
+            .frame(width: 60, alignment: .leading)
+
+            Text(String(member.termCode))
+                .font(AppPalette.codeFont(size: 11.5))
+                .foregroundStyle(palette.inkBody)
+                .lineLimit(1)
+                .frame(width: 78, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 1) {
+                if let term = member.term {
+                    Text(term.displayPrimary(language: appState.language))
+                        .font(AppPalette.compactFont(weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
+                        .lineLimit(1)
+                    if let sec = term.displaySecondary(language: appState.language) {
+                        Text(sec)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(palette.inkMuted)
+                            .lineLimit(1)
+                    }
+                } else {
+                    let subName = appState.activeReader?.smq(code: member.termCode, includeNonCurrent: true)?.displayPrimary(language: appState.language) ?? "子 SMQ \(member.termCode)"
+                    Text(subName)
+                        .font(AppPalette.compactFont(weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            SeverityBadge(
+                severity: member.scope == 2 ? .p3 : (member.scope == 1 ? .p2 : .ok),
+                text: member.scopeLabelZh
+            )
+            .frame(width: 54, alignment: .center)
+
+            if !compact {
+                Text(member.categoryLabelZh)
+                    .font(AppPalette.codeFont(size: 11.5, weight: .semibold))
+                    .foregroundStyle(member.categoryLabelZh == "A" ? palette.primary : palette.inkPrimary)
+                    .frame(width: 48, alignment: .center)
+                Text("\(member.weight)")
+                    .font(AppPalette.codeFont(size: 11))
+                    .foregroundStyle(palette.inkMuted)
+                    .frame(width: 42, alignment: .trailing)
+                Text(member.statusLabelZh)
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(member.status == "A" ? palette.semantic(.ok).fg : palette.semantic(.p1).fg)
+                    .frame(width: 48, alignment: .center)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .contentShape(Rectangle())
+        .interactiveRowStyle(selected: isSelected, cornerRadius: 0, baseBackground: baseBg)
+        .help(compact ? "类别：\(member.categoryLabelZh) · 权重：\(member.weight) · 状态：\(member.statusLabelZh)" : "双击术语在层级树中精准定位")
+        .onTapGesture(count: 2) {
+            if let term = member.term {
+                appState.navigate(to: .term(term), from: .smqMember)
+            } else if member.termLevel == 0 {
+                if compact, let onOpenChildSMQ {
+                    onOpenChildSMQ(member.termCode)
+                } else {
+                    appState.navigate(to: .smq(member.termCode), from: .smqMember)
+                }
+            }
+        }
+        .onTapGesture(count: 1) {
             if compact {
                 localSelectedMemberKey = key
             } else {
@@ -1150,73 +1299,7 @@ struct SMQDetailView: View {
                     appState.navigate(to: .smq(member.termCode), from: .smqMember)
                 }
             }
-        } label: {
-            HStack(spacing: 8) {
-                Group {
-                    if let term = member.term {
-                        LevelBadge(level: term.level)
-                    } else {
-                        SMQBadge(text: "子SMQ")
-                    }
-                }
-                .frame(width: 48, alignment: .leading)
-
-                Text(String(member.termCode))
-                    .font(AppPalette.codeFont(size: 11.5))
-                    .foregroundStyle(palette.inkBody)
-                    .lineLimit(1)
-                    .frame(width: 78, alignment: .leading)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    if let term = member.term {
-                        Text(term.displayPrimary(language: appState.language))
-                            .font(AppPalette.compactFont(weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
-                            .lineLimit(1)
-                        if let sec = term.displaySecondary(language: appState.language) {
-                            Text(sec)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(palette.inkMuted)
-                                .lineLimit(1)
-                        }
-                    } else {
-                        let subName = appState.activeReader?.smq(code: member.termCode, includeNonCurrent: true)?.displayPrimary(language: appState.language) ?? "子 SMQ \(member.termCode)"
-                        Text(subName)
-                            .font(AppPalette.compactFont(weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
-                            .lineLimit(1)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                SeverityBadge(
-                    severity: member.scope == 2 ? .p3 : (member.scope == 1 ? .p2 : .ok),
-                    text: member.scopeLabelZh
-                )
-                .frame(width: 54, alignment: .center)
-
-                Text(member.categoryLabelZh)
-                    .font(AppPalette.codeFont(size: 11.5, weight: .semibold))
-                    .foregroundStyle(member.categoryLabelZh == "A" ? palette.primary : palette.inkPrimary)
-                    .frame(width: 64, alignment: .center)
-
-                if !compact {
-                    Text("\(member.weight)")
-                        .font(AppPalette.codeFont(size: 11))
-                        .foregroundStyle(palette.inkMuted)
-                        .frame(width: 42, alignment: .trailing)
-                    Text(member.statusLabelZh)
-                        .font(AppPalette.microFont())
-                        .foregroundStyle(member.status == "A" ? palette.semantic(.ok).fg : palette.semantic(.p1).fg)
-                        .frame(width: 48, alignment: .center)
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .contentShape(Rectangle())
-            .interactiveRowStyle(selected: isSelected, cornerRadius: 0, baseBackground: baseBg)
         }
-        .buttonStyle(.plain)
         .accessibilityIdentifier("smq.member.\(member.termCode)")
         .contextMenu {
             if let term = member.term {

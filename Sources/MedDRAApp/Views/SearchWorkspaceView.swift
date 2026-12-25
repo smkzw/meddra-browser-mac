@@ -46,6 +46,12 @@ struct SearchWorkspaceView: View {
         .onChange(of: appState.focusSearchToken) { _, _ in
             searchFocused = true
         }
+        .onChange(of: searchFocused) { _, focused in
+            appState.search.isClinicalSearchFocused = focused
+        }
+        .onDisappear {
+            appState.search.isClinicalSearchFocused = false
+        }
         .onAppear {
             if appState.search.query.isEmpty {
                 searchFocused = true
@@ -152,15 +158,11 @@ struct SearchWorkspaceView: View {
                     appState.scheduleClinicalSearch()
                 }
                 .onSubmit {
-                    Task { await appState.performSearchImmediate(query: appState.search.query) }
+                    Task { await appState.performSearchImmediate(query: appState.search.query, explicitSubmit: true) }
                 }
             if !appState.search.query.isEmpty {
                 GhostActionButton(icon: "xmark.circle.fill", tint: palette.inkMuted, help: "清空检索词 (Esc)") {
-                    appState.search.query = ""
-                    appState.search.response = nil
-                    appState.search.activeSelection = nil
-                    appState.search.selectedTermID = nil
-                    appState.search.elapsedMs = 0
+                    appState.clearClinicalSearch()
                 }
             }
         }
@@ -276,7 +278,11 @@ struct SearchWorkspaceView: View {
                 .help("\(level.labelZh)（\(active ? "已启用" : "已隐藏")）")
             }
 
-            Divider().frame(height: 16).overlay(palette.borderSubtle)
+            Rectangle()
+                .fill(palette.borderSubtle)
+                .frame(width: 1, height: 16)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
             CleanDropdownButton {
                 Button("全部 SOC（不限系统器官）") {
@@ -398,10 +404,11 @@ struct SearchWorkspaceView: View {
                                     }
                                 } header: {
                                     stickySectionHeader(
-                                        title: group.channel.badgeZh,
+                                        title: group.channel.labelZh,
                                         count: group.hits.count,
                                         accent: group.channel == .c0 ? palette.primary : palette.inkPrimary,
-                                        trailing: group.channel == .c5 ? "按二字核心词权重排序" : nil
+                                        trailing: group.channel == .c5 ? "按二字核心词权重排序" : nil,
+                                        helpText: "检索通道 \(group.channel.shortCode) · \(group.channel.labelZh)"
                                     )
                                 }
                             }
@@ -419,11 +426,12 @@ struct SearchWorkspaceView: View {
                                     }
                                 } header: {
                                     stickySectionHeader(
-                                        title: "C7 关联 SMQ",
+                                        title: "关联 SMQ",
                                         count: response.smqs.count,
                                         accent: palette.smqBadgeStyle.fg,
                                         trailing: "不可作为单一 LLT 接受编码",
-                                        isSMQ: true
+                                        isSMQ: true,
+                                        helpText: "检索通道 C7 · SMQ 与复合事件"
                                     )
                                 }
                             }
@@ -446,7 +454,7 @@ struct SearchWorkspaceView: View {
         }
     }
 
-    private func stickySectionHeader(title: String, count: Int, accent: Color, trailing: String? = nil, isSMQ: Bool = false) -> some View {
+    private func stickySectionHeader(title: String, count: Int, accent: Color, trailing: String? = nil, isSMQ: Bool = false, helpText: String? = nil) -> some View {
         HStack(spacing: 6) {
             if isSMQ {
                 SMQBadge(text: title)
@@ -474,6 +482,7 @@ struct SearchWorkspaceView: View {
         .overlay(alignment: .bottom) {
             Divider().overlay(palette.borderSubtle)
         }
+        .help(helpText ?? "")
     }
 
     private func compoundAlertCard(_ alert: CompoundAlert) -> some View {
@@ -481,7 +490,7 @@ struct SearchWorkspaceView: View {
         let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                SeverityBadge(severity: .p0, text: "P0 复合不良事件警示", icon: "exclamationmark.triangle.fill")
+                SeverityBadge(severity: .p0, text: "复合不良事件警示", icon: "exclamationmark.triangle.fill")
                 Text(alert.reasonZh)
                     .font(AppPalette.compactFont(weight: .semibold))
                     .foregroundStyle(p0.fg)
@@ -522,14 +531,22 @@ struct SearchWorkspaceView: View {
                                         appState.search.selectCompoundCandidate(segmentIndex: idx, termID: cand.term.id)
                                         appState.inspect(term: cand.term)
                                     } label: {
-                                        HStack(spacing: 4) {
-                                            Text(cand.term.codeText)
-                                                .font(AppPalette.codeFont(size: 11))
-                                                .foregroundStyle(palette.inkMuted)
-                                            Text(cand.term.displayPrimary(language: appState.language))
-                                                .font(AppPalette.compactFont(weight: isCandSelected ? .semibold : .medium))
-                                                .foregroundStyle(isCandSelected ? palette.primary : palette.inkPrimary)
-                                                .lineLimit(1)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            HStack(spacing: 4) {
+                                                Text(cand.term.codeText)
+                                                    .font(AppPalette.codeFont(size: 11))
+                                                    .foregroundStyle(palette.inkMuted)
+                                                Text(cand.term.displayPrimary(language: appState.language))
+                                                    .font(AppPalette.compactFont(weight: isCandSelected ? .semibold : .medium))
+                                                    .foregroundStyle(isCandSelected ? palette.primary : palette.inkPrimary)
+                                                    .lineLimit(1)
+                                            }
+                                            if let sec = cand.term.displaySecondary(language: appState.language) {
+                                                Text(sec)
+                                                    .font(.system(size: 10))
+                                                    .foregroundStyle(palette.inkMuted)
+                                                    .lineLimit(1)
+                                            }
                                         }
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                     }
@@ -742,7 +759,7 @@ private struct SearchHitRowView: View {
                     appState.togglePin(hit.term)
                 }
             }
-            .opacity(hovering || isSelected || appState.isPinned(hit.term) ? 1.0 : 0.25)
+            .opacity(hovering || isSelected || appState.isPinned(hit.term) ? 1.0 : 0.0)
             .animation(.easeOut(duration: 0.12), value: hovering)
         }
         .padding(.horizontal, 14)
@@ -854,7 +871,7 @@ private struct AdvancedHitRowView: View {
                     appState.togglePin(term)
                 }
             }
-            .opacity(hovering || isSelected || appState.isPinned(term) ? 1.0 : 0.25)
+            .opacity(hovering || isSelected || appState.isPinned(term) ? 1.0 : 0.0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8.5)

@@ -9,70 +9,75 @@ struct CodingWorkspaceView: View {
     @State private var batchNoteState: ReviewState = .querySplit
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 10) {
-                if let diag = appState.coding.diagnosticBanner {
-                    DiagnosticBanner(
-                        title: diag.title,
-                        detail: diag.detail,
-                        severity: diag.severity,
-                        onCopy: {
-                            appState.copyToPasteboard("\(diag.title)\n\(diag.detail)", toastMessage: "已复制诊断信息")
+        GeometryReader { outerGeo in
+            let maxInspWidth = min(480.0, max(300.0, Double(outerGeo.size.width) - 660.0))
+            let effectiveInspWidth = min(max(300.0, appState.codingInspectorWidth), maxInspWidth)
+
+            HStack(spacing: 0) {
+                VStack(spacing: 10) {
+                    if let diag = appState.coding.diagnosticBanner {
+                        DiagnosticBanner(
+                            title: diag.title,
+                            detail: diag.detail,
+                            severity: diag.severity,
+                            onCopy: {
+                                appState.copyToPasteboard("\(diag.title)\n\(diag.detail)", toastMessage: "已复制诊断信息")
+                            },
+                            onDismiss: {
+                                appState.coding.diagnosticBanner = nil
+                            }
+                        )
+                    }
+
+                    if let summary = appState.coding.summary {
+                        activeSessionView(summary)
+                    } else {
+                        emptyDropZoneView
+                    }
+                }
+                .padding(.leading, AppPalette.outerPadding)
+                .padding(.trailing, appState.coding.showEmbeddedInspector ? 0 : AppPalette.outerPadding)
+                .padding(.vertical, AppPalette.outerPadding)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
+
+                if appState.coding.showEmbeddedInspector {
+                    SplitResizeHandle(
+                        onDrag: { delta in
+                            if inspectorDragStart == nil { inspectorDragStart = effectiveInspWidth }
+                            if let start = inspectorDragStart {
+                                appState.codingInspectorWidth = min(max(300, start - Double(delta)), maxInspWidth)
+                            }
                         },
-                        onDismiss: {
-                            appState.coding.diagnosticBanner = nil
+                        onEnd: {
+                            inspectorDragStart = nil
+                            appState.savePreferences()
+                        },
+                        onDoubleClick: {
+                            withAnimation(.easeOut(duration: 0.16)) { appState.codingInspectorWidth = min(360, maxInspWidth) }
+                            appState.savePreferences()
                         }
                     )
-                }
+                    .padding(.vertical, AppPalette.outerPadding)
 
-                if let summary = appState.coding.summary {
-                    activeSessionView(summary)
-                } else {
-                    emptyDropZoneView
+                    TermInspectorView(
+                        appState: appState,
+                        showCloseButton: true,
+                        onClose: {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                appState.coding.showEmbeddedInspector = false
+                            }
+                        }
+                    )
+                    .frame(width: effectiveInspWidth)
+                    .padding(.trailing, AppPalette.outerPadding)
+                    .padding(.vertical, AppPalette.outerPadding)
+                    .accessibilityIdentifier("coding.embeddedInspector")
                 }
             }
-            .padding(.leading, AppPalette.outerPadding)
-            .padding(.trailing, appState.coding.showEmbeddedInspector ? 0 : AppPalette.outerPadding)
-            .padding(.vertical, AppPalette.outerPadding)
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
-
-            if appState.coding.showEmbeddedInspector {
-                SplitResizeHandle(
-                    onDrag: { delta in
-                        if inspectorDragStart == nil { inspectorDragStart = appState.inspectorWidth }
-                        if let start = inspectorDragStart {
-                            appState.inspectorWidth = min(max(300, start - Double(delta)), 520)
-                        }
-                    },
-                    onEnd: {
-                        inspectorDragStart = nil
-                        appState.savePreferences()
-                    },
-                    onDoubleClick: {
-                        withAnimation(.easeOut(duration: 0.16)) { appState.inspectorWidth = 360 }
-                        appState.savePreferences()
-                    }
-                )
-                .padding(.vertical, AppPalette.outerPadding)
-
-                TermInspectorView(
-                    appState: appState,
-                    showCloseButton: true,
-                    onClose: {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            appState.coding.showEmbeddedInspector = false
-                        }
-                    }
-                )
-                .frame(width: min(appState.inspectorWidth, 380))
-                .padding(.trailing, AppPalette.outerPadding)
-                .padding(.vertical, AppPalette.outerPadding)
-                .accessibilityIdentifier("coding.embeddedInspector")
-            }
         }
-        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
         .sheet(isPresented: $appState.coding.showColumnMapper) {
             ColumnMapperSheet(appState: appState)
                 .environment(\.palette, palette)
@@ -98,15 +103,10 @@ struct CodingWorkspaceView: View {
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
         }
-        .sheet(isPresented: Binding(
-            get: { appState.coding.draftMismatch != nil },
-            set: { if !$0 { appState.coding.draftMismatch = nil } }
-        )) {
-            if let pair = appState.coding.draftMismatch {
-                DraftMismatchSheet(appState: appState, mismatch: pair.mismatch, isVersionMismatch: pair.isVersionMismatch)
-                    .environment(\.palette, palette)
-                    .preferredColorScheme(appState.preferredColorScheme)
-            }
+        .sheet(item: $appState.coding.draftMismatch) { ctx in
+            DraftMismatchSheet(appState: appState, context: ctx)
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
         }
     }
 
@@ -183,324 +183,388 @@ struct CodingWorkspaceView: View {
         let canExportPrimary = appState.coding.hasExportableCodedRows && !isLocked
         let boundVersion = appState.coding.boundDictionary?.version ?? ""
 
-        return ZStack(alignment: .bottom) {
-            VStack(spacing: 10) {
-                if case .versionLocked(let reason) = appState.coding.sessionStatus {
-                    let p0 = palette.semantic(.p0)
-                    HStack(spacing: 10) {
-                        SeverityBadge(severity: .p0, text: "P0 会话已锁版", icon: "lock.fill")
-                        Text(reason.messageZh)
-                            .font(AppPalette.compactFont(weight: .semibold))
-                            .foregroundStyle(p0.fg)
-                        Spacer()
-                        SecondaryActionButton(
-                            title: "切回 MedDRA \(boundVersion)",
-                            icon: "arrow.uturn.backward",
-                            compact: true,
-                            tint: p0.fg
-                        ) {
-                            appState.switchBackToVersion(boundVersion)
-                        }
+        return VStack(spacing: 10) {
+            if case .versionLocked(let reason) = appState.coding.sessionStatus {
+                let p0 = palette.semantic(.p0)
+                HStack(spacing: 10) {
+                    SeverityBadge(severity: .p0, text: "会话已锁版", icon: "lock.fill")
+                    Text(reason.messageZh)
+                        .font(AppPalette.compactFont(weight: .semibold))
+                        .foregroundStyle(p0.fg)
+                    Spacer()
+                    SecondaryActionButton(
+                        title: "切回 MedDRA \(boundVersion)",
+                        icon: "arrow.uturn.backward",
+                        compact: true,
+                        tint: p0.fg
+                    ) {
+                        appState.switchBackToVersion(boundVersion)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(p0.bg, in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
-                            .strokeBorder(p0.border, lineWidth: 1)
-                    )
                 }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(p0.bg, in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+                        .strokeBorder(p0.border, lineWidth: 1)
+                )
+            }
 
-                // Header Control Card with 3pt stacked progress bar
-                GlassSurface(.thin, cornerRadius: AppPalette.radiusLG, shadowEnabled: false) {
-                    VStack(alignment: .leading, spacing: 9) {
-                        stackedProgressBar(summary: summary)
+            // Header Control Card with 3pt stacked progress bar & narrow-window ViewThatFits
+            GlassSurface(.thin, cornerRadius: AppPalette.radiusLG, shadowEnabled: false) {
+                VStack(alignment: .leading, spacing: 9) {
+                    stackedProgressBar(summary: summary)
 
-                        HStack(spacing: 8) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 7) {
-                                    Image(systemName: "doc.text.fill")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(palette.primary)
-                                    Text(appState.coding.sourceFilename)
-                                        .font(AppPalette.sectionFont(weight: .semibold))
-                                        .foregroundStyle(palette.inkPrimary)
-                                        .lineLimit(1)
-                                    SeverityBadge(severity: isLocked ? .p0 : .p3, text: "绑定 v\(boundVersion)")
-                                    if appState.coding.hasUnsavedHumanEdits {
-                                        SeverityBadge(severity: .p2, text: "未保存修改")
-                                    }
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 7) {
+                                Image(systemName: "doc.text.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(palette.primary)
+                                Text(appState.coding.sourceFilename)
+                                    .font(AppPalette.sectionFont(weight: .semibold))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .layoutPriority(1)
+                                SeverityBadge(severity: isLocked ? .p0 : .p3, text: "v\(boundVersion)")
+                                if appState.coding.hasUnsavedHumanEdits {
+                                    SeverityBadge(severity: .p2, text: "未保存")
                                 }
+                            }
+                            ViewThatFits(in: .horizontal) {
                                 Text("\(summary.totalTerms) 唯一术语 · \(summary.occurrenceCount) 处出现 · A 接受 / E 改码 / R 拒绝 / U 重置 / O 位置 / D 内嵌详情")
                                     .font(AppPalette.microFont())
                                     .foregroundStyle(palette.inkMuted)
                                     .lineLimit(1)
+                                Text("\(summary.totalTerms) 唯一术语 · \(summary.occurrenceCount) 处出现 · A/E/R/U/O/D 快捷键")
+                                    .font(AppPalette.microFont())
+                                    .foregroundStyle(palette.inkMuted)
+                                    .lineLimit(1)
                             }
+                        }
+                        .layoutPriority(1)
 
-                            Spacer(minLength: 6)
+                        Spacer(minLength: 4)
 
-                            if appState.coding.lastListingURL != nil {
-                                SecondaryActionButton(title: "列映射", icon: "slider.horizontal.3", compact: true) {
-                                    Task { await appState.reopenColumnMapperFromFile() }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                if appState.coding.lastListingURL != nil {
+                                    SecondaryActionButton(title: "列映射", icon: "slider.horizontal.3", compact: true) {
+                                        Task { await appState.reopenColumnMapperFromFile() }
+                                    }
                                 }
-                            }
-
-                            if canExportPrimary {
-                                SecondaryActionButton(title: appState.coding.isSuggesting ? "生成中…" : "生成建议", icon: "sparkles", compact: true) {
-                                    Task { await appState.runBatchSuggestions() }
-                                }
-                                .disabled(isLocked || appState.coding.isSuggesting)
-                            } else {
-                                PrimaryActionButton(title: appState.coding.isSuggesting ? "生成中…" : "生成建议", icon: "sparkles", compact: true) {
-                                    Task { await appState.runBatchSuggestions() }
-                                }
-                                .disabled(isLocked || appState.coding.isSuggesting)
-                            }
-
-                            SecondaryActionButton(
-                                title: "批量精确 (\(summary.eligibleExact))",
-                                icon: "checkmark.seal",
-                                compact: true
-                            ) {
-                                appState.coding.showBatchAcceptSheet = true
-                            }
-                            .disabled(isLocked || summary.eligibleExact == 0)
-
-                            SecondaryActionButton(title: "保存草稿", icon: "square.and.arrow.down.on.square", compact: true) {
-                                appState.saveDraftPack()
-                            }
-
-                            CleanDropdownButton {
-                                Button("载入审阅草稿包…") { appState.openDraftPack() }
-                                Button("打开导出核对弹窗…") { appState.coding.showExportSummarySheet = true }
-                                    .disabled(isLocked)
-                                Button("导出异常与拆分 CSV…") { appState.exportExceptionsCSV() }
-                                    .disabled(isLocked)
-                                Divider()
-                                Button("重新导入 Data Listing…") { appState.importListingFile() }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text("更多")
-                                        .font(AppPalette.compactFont(weight: .medium))
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 9))
-                                }
-                                .foregroundStyle(palette.inkPrimary)
-                                .padding(.horizontal, 9)
-                                .frame(height: 26)
-                                .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
-                                        .strokeBorder(palette.borderStrong, lineWidth: 0.85)
-                                )
-                            }
-                            .accessibilityIdentifier("coding.moreMenu")
-
-                            if canExportPrimary {
-                                PrimaryActionButton(
-                                    title: "导出核对 (\(summary.accepted + summary.modified))",
-                                    icon: "square.and.arrow.up",
+                                suggestButton(canExportPrimary: canExportPrimary, isLocked: isLocked)
+                                SecondaryActionButton(
+                                    title: "批量精确 (\(summary.eligibleExact))",
+                                    icon: "checkmark.seal",
                                     compact: true
                                 ) {
-                                    appState.coding.showExportSummarySheet = true
+                                    appState.coding.showBatchAcceptSheet = true
                                 }
-                            } else {
-                                SecondaryActionButton(title: "导出核对", icon: "square.and.arrow.up", compact: true) {
-                                    appState.coding.showExportSummarySheet = true
+                                .disabled(isLocked || summary.eligibleExact == 0)
+                                SecondaryActionButton(title: "保存草稿", icon: "square.and.arrow.down.on.square", compact: true) {
+                                    appState.saveDraftPack()
                                 }
-                                .disabled(isLocked)
+                                moreActionsMenu(summary: summary, isLocked: isLocked, includeCompactItems: false)
+                                exportButton(summary: summary, canExportPrimary: canExportPrimary, isLocked: isLocked)
                             }
-                        }
-
-                        if appState.coding.isSuggesting, let prog = appState.coding.suggestionProgress {
-                            HStack(spacing: 10) {
-                                ProgressView(value: prog.total > 0 ? Double(prog.completed) / Double(prog.total) : 0)
-                                    .progressViewStyle(.linear)
-                                    .tint(palette.primary)
-                                Text("正在生成建议 \(prog.completed) / \(prog.total)")
-                                    .font(AppPalette.codeFont(size: 11))
-                                    .foregroundStyle(palette.inkBody)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                GhostActionButton("取消", tint: palette.semantic(.p1).fg) {
-                                    appState.coding.cancelSuggestion()
-                                }
-                            }
-                        }
-
-                        // Multi-dimensional filter bar
-                        HStack(spacing: 6) {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    filterCapsule(.all, count: summary.totalTerms, severity: nil)
-                                    filterCapsule(.pending, count: summary.pending, severity: .p3)
-                                    filterCapsule(.accepted, count: summary.accepted, severity: .ok)
-                                    filterCapsule(.modified, count: summary.modified, severity: .p3)
-                                    filterCapsule(.rejected, count: summary.rejected, severity: .p1)
-                                    filterCapsule(.querySplit, count: summary.querySplit, severity: .p0)
-                                    filterCapsule(.warningsOrCompound, count: summary.withWarnings, severity: .p2)
-                                }
-                            }
-                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-                            compactDropdown(
-                                label: appState.coding.codingTypeFilter.map { $0.shortBadge } ?? "类型"
-                            ) {
-                                Button("全部类型") {
-                                    appState.coding.codingTypeFilter = nil
-                                    Task { await appState.coding.loadCurrentPage() }
-                                }
-                                Divider()
-                                ForEach(CodingType.allCases, id: \.self) { t in
-                                    Button(t.labelZh) {
-                                        appState.coding.codingTypeFilter = t
-                                        appState.coding.currentPage = 0
-                                        Task { await appState.coding.loadCurrentPage() }
-                                    }
-                                }
-                            }
-
-                            compactDropdown(
-                                label: appState.coding.riskFilter == .all ? "风险" : appState.coding.riskFilter.labelZh
-                            ) {
-                                ForEach(CodingRiskFilter.allCases) { rf in
-                                    Button(rf.labelZh) {
-                                        appState.coding.riskFilter = rf
-                                        appState.coding.currentPage = 0
-                                        Task { await appState.coding.loadCurrentPage() }
-                                    }
-                                }
-                            }
-
-                            if !appState.coding.availableSOCCodes.isEmpty {
-                                compactDropdown(
-                                    label: appState.coding.socFilter.flatMap { code in
-                                        appState.activeReader?.term(code: code, level: .soc)?.displayPrimary(language: appState.language)
-                                    }.map { String($0.prefix(6)) } ?? "SOC"
-                                ) {
-                                    Button("全部主 SOC") {
-                                        appState.coding.socFilter = nil
-                                        Task { await appState.coding.loadCurrentPage() }
-                                    }
-                                    Divider()
-                                    ForEach(appState.coding.availableSOCCodes, id: \.self) { code in
-                                        if let soc = appState.activeReader?.term(code: code, level: .soc) {
-                                            Button("\(soc.displayPrimary(language: appState.language)) (\(code))") {
-                                                appState.coding.socFilter = code
-                                                appState.coding.currentPage = 0
-                                                Task { await appState.coding.loadCurrentPage() }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            HStack(spacing: 5) {
-                                Image(systemName: "magnifyingglass")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(palette.inkMuted)
-                                TextField("筛选原词/代码…", text: $appState.coding.tableSearch)
-                                    .textFieldStyle(.plain)
-                                    .font(AppPalette.microFont())
-                                    .foregroundStyle(palette.inkPrimary)
-                                    .onChange(of: appState.coding.tableSearch) { _, _ in
-                                        appState.coding.currentPage = 0
-                                        Task { await appState.coding.loadCurrentPage() }
-                                    }
-                                if !appState.coding.tableSearch.isEmpty {
-                                    GhostActionButton(icon: "xmark.circle.fill", tint: palette.inkMuted) {
-                                        appState.coding.tableSearch = ""
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, 7)
-                            .frame(width: 150, height: 24)
-                            .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                                    .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
-                            )
-
-                            if appState.coding.activeExtraFilterCount > 0 {
-                                GhostActionButton("清空(\(appState.coding.activeExtraFilterCount))", tint: palette.primary) {
-                                    appState.coding.clearExtraFilters()
-                                    Task { await appState.coding.loadCurrentPage() }
-                                }
+                            HStack(spacing: 6) {
+                                suggestButton(canExportPrimary: canExportPrimary, isLocked: isLocked)
+                                moreActionsMenu(summary: summary, isLocked: isLocked, includeCompactItems: true)
+                                exportButton(summary: summary, canExportPrimary: canExportPrimary, isLocked: isLocked, compactTitle: true)
                             }
                         }
                     }
-                    .padding(12)
+
+                    if appState.coding.isSuggesting, let prog = appState.coding.suggestionProgress {
+                        HStack(spacing: 10) {
+                            ProgressView(value: prog.total > 0 ? Double(prog.completed) / Double(prog.total) : 0)
+                                .progressViewStyle(.linear)
+                                .tint(palette.primary)
+                            Text("正在生成建议 \(prog.completed) / \(prog.total)")
+                                .font(AppPalette.codeFont(size: 11))
+                                .foregroundStyle(palette.inkBody)
+                                .fixedSize(horizontal: true, vertical: false)
+                            GhostActionButton("取消", tint: palette.semantic(.p1).fg) {
+                                appState.coding.cancelSuggestion()
+                            }
+                        }
+                    }
+
+                    // Multi-dimensional filter bar (wraps cleanly to 2 lines in narrow windows)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            statusFilterCapsules(summary: summary)
+                            Spacer(minLength: 6)
+                            extraFilterControls
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                statusFilterCapsules(summary: summary)
+                            }
+                            HStack(spacing: 6) {
+                                extraFilterControls
+                                Spacer(minLength: 0)
+                            }
+                        }
+                    }
                 }
+                .padding(12)
+            }
 
-                // Pure Opaque High-Density Coding Review Table (strictly contained width; never clips toolbar/inspector)
-                DataReadingSurface(cornerRadius: AppPalette.radiusLG) {
-                    VStack(spacing: 0) {
-                        GeometryReader { tableGeo in
-                            let minContentWidth = tableContentMinWidth
-                            let effectiveWidth = max(tableGeo.size.width, minContentWidth)
-                            ScrollView(.horizontal, showsIndicators: effectiveWidth > tableGeo.size.width) {
-                                VStack(spacing: 0) {
-                                    tableHeaderRow
-                                    Divider().overlay(palette.borderSubtle)
+            // Pure Opaque High-Density Coding Review Table
+            DataReadingSurface(cornerRadius: AppPalette.radiusLG) {
+                VStack(spacing: 0) {
+                    GeometryReader { tableGeo in
+                        let isCompact = tableGeo.size.width < 880
+                        let minContentWidth = isCompact ? tableGeo.size.width : tableContentMinWidth
+                        let effectiveWidth = max(tableGeo.size.width, minContentWidth)
+                        ScrollView(.horizontal, showsIndicators: !isCompact && effectiveWidth > tableGeo.size.width) {
+                            VStack(spacing: 0) {
+                                tableHeaderRow(compact: isCompact)
+                                Divider().overlay(palette.borderSubtle)
 
-                                    let rows = appState.coding.pagedRows
-                                    if appState.coding.isLoadingPage && rows.isEmpty {
-                                        SkeletonRowsPlaceholder(rowCount: 8, compact: false)
-                                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                                    } else if rows.isEmpty {
-                                        VStack(spacing: 6) {
-                                            Spacer()
-                                            Text("当前筛选条件下没有待编码记录")
-                                                .font(AppPalette.bodyFont())
-                                                .foregroundStyle(palette.inkMuted)
-                                            Spacer()
-                                        }
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    } else {
-                                        ScrollViewReader { proxy in
-                                            ScrollView {
-                                                LazyVStack(spacing: 0) {
-                                                    ForEach(Array(rows.enumerated()), id: \.element.id) { idx, model in
-                                                        CodingRowView(
-                                                            appState: appState,
-                                                            model: model,
-                                                            zebra: idx % 2 == 1,
-                                                            isLocked: isLocked
-                                                        )
-                                                        .id("coding:\(model.id)")
+                                let rows = appState.coding.pagedRows
+                                if appState.coding.isLoadingPage && rows.isEmpty {
+                                    SkeletonRowsPlaceholder(rowCount: 8, compact: isCompact)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                                } else if rows.isEmpty {
+                                    VStack(spacing: 6) {
+                                        Spacer()
+                                        Text("当前筛选条件下没有待编码记录")
+                                            .font(AppPalette.bodyFont())
+                                            .foregroundStyle(palette.inkMuted)
+                                        Spacer()
+                                    }
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                } else {
+                                    ScrollViewReader { proxy in
+                                        ScrollView {
+                                            LazyVStack(spacing: 0) {
+                                                ForEach(Array(rows.enumerated()), id: \.element.id) { idx, model in
+                                                    CodingRowView(
+                                                        appState: appState,
+                                                        model: model,
+                                                        zebra: idx % 2 == 1,
+                                                        isLocked: isLocked,
+                                                        compact: isCompact
+                                                    )
+                                                    .id("coding:\(model.id)")
+                                                    if idx < rows.count - 1 {
                                                         Divider().overlay(palette.borderSubtle)
                                                     }
                                                 }
-                                                .padding(.bottom, appState.coding.selectedRowIDs.count >= 2 ? 64 : 12)
                                             }
-                                            .onChange(of: appState.coding.scrollRequest) { _, req in
-                                                guard let req else { return }
-                                                withAnimation(.easeOut(duration: 0.16)) {
-                                                    proxy.scrollTo(req.targetID, anchor: .center)
-                                                }
+                                            .padding(.bottom, 12)
+                                        }
+                                        .onChange(of: appState.coding.scrollRequest) { _, req in
+                                            guard let req else { return }
+                                            withAnimation(.easeOut(duration: 0.16)) {
+                                                proxy.scrollTo(req.targetID, anchor: .center)
                                             }
                                         }
                                     }
                                 }
-                                .frame(width: effectiveWidth, height: tableGeo.size.height)
                             }
+                            .frame(width: effectiveWidth, height: tableGeo.size.height)
                         }
-
-                        Divider().overlay(palette.borderSubtle)
-                        tableFooterPagination
                     }
-                }
-                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-            }
 
-            // Floating multi-select batch action bar
-            if appState.coding.selectedRowIDs.count >= 2 {
-                floatingBatchBar(isLocked: isLocked)
-                    .padding(.bottom, 50)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    // Inline batch action bar above footer (never covers table rows!)
+                    if appState.coding.selectedRowIDs.count >= 2 {
+                        Divider().overlay(palette.borderSubtle)
+                        inlineBatchBar(isLocked: isLocked)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+
+                    Divider().overlay(palette.borderSubtle)
+                    tableFooterPagination
+                }
             }
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.spring(response: 0.25, dampingFraction: 0.85), value: appState.coding.selectedRowIDs.count >= 2)
+        .animation(.easeOut(duration: 0.18), value: appState.coding.selectedRowIDs.count >= 2)
+    }
+
+    @ViewBuilder
+    private func suggestButton(canExportPrimary: Bool, isLocked: Bool) -> some View {
+        if canExportPrimary {
+            SecondaryActionButton(title: appState.coding.isSuggesting ? "生成中…" : "生成建议", icon: "sparkles", compact: true) {
+                Task { await appState.runBatchSuggestions() }
+            }
+            .disabled(isLocked || appState.coding.isSuggesting)
+        } else {
+            PrimaryActionButton(title: appState.coding.isSuggesting ? "生成中…" : "生成建议", icon: "sparkles", compact: true) {
+                Task { await appState.runBatchSuggestions() }
+            }
+            .disabled(isLocked || appState.coding.isSuggesting)
+        }
+    }
+
+    @ViewBuilder
+    private func exportButton(summary: CodingSummary, canExportPrimary: Bool, isLocked: Bool, compactTitle: Bool = false) -> some View {
+        if canExportPrimary {
+            PrimaryActionButton(
+                title: compactTitle ? "导出 (\(summary.accepted + summary.modified))" : "导出核对 (\(summary.accepted + summary.modified))",
+                icon: "square.and.arrow.up",
+                compact: true
+            ) {
+                appState.coding.showExportSummarySheet = true
+            }
+        } else {
+            SecondaryActionButton(title: compactTitle ? "导出" : "导出核对", icon: "square.and.arrow.up", compact: true) {
+                appState.coding.showExportSummarySheet = true
+            }
+            .disabled(isLocked)
+        }
+    }
+
+    private func moreActionsMenu(summary: CodingSummary, isLocked: Bool, includeCompactItems: Bool) -> some View {
+        CleanDropdownButton {
+            if includeCompactItems {
+                if appState.coding.lastListingURL != nil {
+                    Button("重配列映射…") { Task { await appState.reopenColumnMapperFromFile() } }
+                }
+                Button("批量精确接受 (\(summary.eligibleExact))") {
+                    appState.coding.showBatchAcceptSheet = true
+                }
+                .disabled(isLocked || summary.eligibleExact == 0)
+                Button("保存草稿包…") { appState.saveDraftPack() }
+                Divider()
+            }
+            Button("载入审阅草稿包…") { appState.openDraftPack() }
+            Button("打开导出核对弹窗…") { appState.coding.showExportSummarySheet = true }
+                .disabled(isLocked)
+            Button("导出异常与拆分 CSV…") { appState.exportExceptionsCSV() }
+                .disabled(isLocked)
+            Divider()
+            Button("重新导入 Data Listing…") { appState.importListingFile() }
+        } label: {
+            HStack(spacing: 4) {
+                Text("更多")
+                    .font(AppPalette.compactFont(weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9))
+            }
+            .foregroundStyle(palette.inkPrimary)
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+                    .strokeBorder(palette.borderStrong, lineWidth: 0.85)
+            )
+        }
+        .accessibilityIdentifier("coding.moreMenu")
+    }
+
+    private func statusFilterCapsules(summary: CodingSummary) -> some View {
+        HStack(spacing: 6) {
+            filterCapsule(.all, count: summary.totalTerms, severity: nil)
+            filterCapsule(.pending, count: summary.pending, severity: .p3)
+            filterCapsule(.accepted, count: summary.accepted, severity: .ok)
+            filterCapsule(.modified, count: summary.modified, severity: .p3)
+            filterCapsule(.rejected, count: summary.rejected, severity: .p1)
+            filterCapsule(.querySplit, count: summary.querySplit, severity: .p0)
+            filterCapsule(.warningsOrCompound, count: summary.withWarnings, severity: .p2)
+        }
+    }
+
+    private var extraFilterControls: some View {
+        HStack(spacing: 6) {
+            compactDropdown(
+                label: appState.coding.codingTypeFilter.map { $0.shortBadge } ?? "类型"
+            ) {
+                Button("全部类型") {
+                    appState.coding.codingTypeFilter = nil
+                    Task { await appState.coding.loadCurrentPage(language: appState.language) }
+                }
+                Divider()
+                ForEach(CodingType.allCases, id: \.self) { t in
+                    Button(t.labelZh) {
+                        appState.coding.codingTypeFilter = t
+                        appState.coding.currentPage = 0
+                        Task { await appState.coding.loadCurrentPage(language: appState.language) }
+                    }
+                }
+            }
+
+            compactDropdown(
+                label: appState.coding.riskFilter == .all ? "风险" : appState.coding.riskFilter.labelZh
+            ) {
+                ForEach(CodingRiskFilter.allCases) { rf in
+                    Button(rf.labelZh) {
+                        appState.coding.riskFilter = rf
+                        appState.coding.currentPage = 0
+                        Task { await appState.coding.loadCurrentPage(language: appState.language) }
+                    }
+                }
+            }
+
+            if !appState.coding.availableSOCCodes.isEmpty {
+                compactDropdown(
+                    label: appState.coding.socFilter.map { code in
+                        let soc = appState.activeReader?.term(code: code, level: .soc)
+                        return MedDRASOCShortNames.shortName(
+                            code: code,
+                            zh: soc?.zh ?? "",
+                            en: soc?.en ?? "",
+                            language: appState.language
+                        )
+                    } ?? "SOC"
+                ) {
+                    Button("全部主 SOC") {
+                        appState.coding.socFilter = nil
+                        Task { await appState.coding.loadCurrentPage(language: appState.language) }
+                    }
+                    Divider()
+                    ForEach(appState.coding.availableSOCCodes, id: \.self) { code in
+                        if let soc = appState.activeReader?.term(code: code, level: .soc) {
+                            Button("\(soc.displayPrimary(language: appState.language)) (\(code))") {
+                                appState.coding.socFilter = code
+                                appState.coding.currentPage = 0
+                                Task { await appState.coding.loadCurrentPage(language: appState.language) }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 5) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(palette.inkMuted)
+                TextField("筛选原词/代码…", text: $appState.coding.tableSearch)
+                    .textFieldStyle(.plain)
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(palette.inkPrimary)
+                    .onChange(of: appState.coding.tableSearch) { _, _ in
+                        appState.coding.currentPage = 0
+                        Task { await appState.coding.loadCurrentPage(language: appState.language) }
+                    }
+                if !appState.coding.tableSearch.isEmpty {
+                    GhostActionButton(icon: "xmark.circle.fill", tint: palette.inkMuted) {
+                        appState.coding.tableSearch = ""
+                    }
+                }
+            }
+            .padding(.horizontal, 7)
+            .frame(width: 146, height: 24)
+            .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                    .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
+            )
+
+            if appState.coding.activeExtraFilterCount > 0 {
+                GhostActionButton("清空(\(appState.coding.activeExtraFilterCount))", tint: palette.primary) {
+                    appState.coding.clearExtraFilters()
+                    Task { await appState.coding.loadCurrentPage(language: appState.language) }
+                }
+            }
+        }
     }
 
     private var tableContentMinWidth: CGFloat {
@@ -553,10 +617,10 @@ struct CodingWorkspaceView: View {
         }
     }
 
-    private var tableHeaderRow: some View {
+    private func tableHeaderRow(compact: Bool) -> some View {
         let w = appState.coding.columnWidths
         let allOnPage = !appState.coding.pagedRows.isEmpty && appState.coding.pagedRows.allSatisfy { appState.coding.selectedRowIDs.contains($0.id) }
-        return HStack(spacing: 4) {
+        return HStack(spacing: compact ? 6 : 4) {
             Button {
                 appState.coding.toggleSelectAllOnPage()
             } label: {
@@ -568,16 +632,21 @@ struct CodingWorkspaceView: View {
             .frame(width: 22, alignment: .center)
             .help("全选 / 取消全选当前页")
 
-            sortableHeader("状态", column: .state, width: w.status)
-            columnResizeDivider(\.status, min: 80, max: 150)
-            sortableHeader("原始表述 / 位置", column: .rawTerm, width: nil, minWidth: w.verbatim)
-            columnResizeDivider(\.verbatim, min: 150, max: 420)
-            sortableHeader("类型", column: .codingType, width: w.type, alignment: .center)
-            columnResizeDivider(\.type, min: 44, max: 90)
-            sortableHeader("选定 / 建议 LLT · 父 PT · 主 SOC", column: .primarySOC, width: nil, minWidth: w.llt)
-            columnResizeDivider(\.llt, min: 220, max: 520)
-            sortableHeader("匹配依据 / 分值", column: .score, width: nil, minWidth: w.reason)
-            Text("操作").frame(width: w.actions, alignment: .trailing)
+            sortableHeader("状态", column: .state, width: compact ? 70 : w.status)
+            if !compact { columnResizeDivider(\.status, min: 80, max: 150) }
+            sortableHeader("原始表述 / 位置", column: .rawTerm, width: nil, minWidth: compact ? 110 : w.verbatim)
+            if !compact {
+                columnResizeDivider(\.verbatim, min: 150, max: 420)
+                sortableHeader("类型", column: .codingType, width: w.type, alignment: .center)
+                columnResizeDivider(\.type, min: 44, max: 90)
+                sortableHeader("选定 / 建议 LLT · 父 PT · 主 SOC", column: .primarySOC, width: nil, minWidth: w.llt)
+                columnResizeDivider(\.llt, min: 220, max: 520)
+                sortableHeader("匹配依据 / 分值", column: .score, width: nil, minWidth: w.reason)
+                Text("操作").frame(width: w.actions, alignment: .trailing)
+            } else {
+                sortableHeader("建议 / 依据", column: .primarySOC, width: nil, minWidth: 160)
+                Text("操作").frame(width: 118, alignment: .trailing)
+            }
         }
         .font(AppPalette.compactFont(weight: .semibold))
         .foregroundStyle(palette.inkMuted)
@@ -616,7 +685,7 @@ struct CodingWorkspaceView: View {
         let active = appState.coding.sortColumn == column
         return Button {
             appState.coding.toggleSort(column: column)
-            Task { await appState.coding.loadCurrentPage() }
+            Task { await appState.coding.loadCurrentPage(language: appState.language) }
         } label: {
             HStack(spacing: 3) {
                 Text(title).lineLimit(1)
@@ -638,9 +707,10 @@ struct CodingWorkspaceView: View {
         let start = total == 0 ? 0 : appState.coding.currentPage * size + 1
         let end = min(total, (appState.coding.currentPage + 1) * size)
         let pageCount = max(1, (total + size - 1) / size)
-        return HStack(spacing: 4) {
-            if !appState.coding.selectedRowIDs.isEmpty {
-                Text("已勾选 \(appState.coding.selectedRowIDs.count) 项")
+        let showInlineBatchBar = appState.coding.selectedRowIDs.count >= 2
+        return HStack(spacing: 6) {
+            if !showInlineBatchBar && !appState.coding.selectedRowIDs.isEmpty {
+                Text("已选 \(appState.coding.selectedRowIDs.count) 项")
                     .font(AppPalette.microFont(weight: .semibold))
                     .foregroundStyle(palette.primary)
                 Button("全选当前筛选(\(total))") {
@@ -649,8 +719,15 @@ struct CodingWorkspaceView: View {
                 .buttonStyle(.plain)
                 .font(AppPalette.microFont())
                 .foregroundStyle(palette.primary)
+            } else if showInlineBatchBar {
+                Button("全选当前筛选(\(total))") {
+                    appState.coding.selectedRowIDs = Set(appState.coding.allFilteredRowIDs())
+                }
+                .buttonStyle(.plain)
+                .font(AppPalette.microFont(weight: .medium))
+                .foregroundStyle(palette.primary)
             } else {
-                Text("按源表顺序分页展示；复选框或 ⌘/⇧ 点行可多选批量处理")
+                Text("复选框或 ⌘/⇧ 点行可多选批量处理")
                     .font(AppPalette.microFont())
                     .foregroundStyle(palette.inkTertiary)
             }
@@ -660,12 +737,12 @@ struct CodingWorkspaceView: View {
                 .foregroundStyle(palette.inkMuted)
             GhostActionButton(icon: "chevron.left", help: "上一页") {
                 appState.coding.currentPage = max(0, appState.coding.currentPage - 1)
-                Task { await appState.coding.loadCurrentPage() }
+                Task { await appState.coding.loadCurrentPage(language: appState.language) }
             }
             .disabled(appState.coding.currentPage <= 0)
             GhostActionButton(icon: "chevron.right", help: "下一页") {
                 appState.coding.currentPage = min(pageCount - 1, appState.coding.currentPage + 1)
-                Task { await appState.coding.loadCurrentPage() }
+                Task { await appState.coding.loadCurrentPage(language: appState.language) }
             }
             .disabled(appState.coding.currentPage + 1 >= pageCount)
         }
@@ -674,15 +751,20 @@ struct CodingWorkspaceView: View {
         .background(palette.dataSubtle)
     }
 
-    private func floatingBatchBar(isLocked: Bool) -> some View {
+    private func inlineBatchBar(isLocked: Bool) -> some View {
         let count = appState.coding.selectedRowIDs.count
-        return GlassSurface(.card, cornerRadius: AppPalette.radiusMD, shadowEnabled: true) {
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 Text("已选 \(count) 项")
                     .font(AppPalette.compactFont(weight: .semibold))
                     .foregroundStyle(palette.primary)
-                    .padding(.horizontal, 6)
-                Divider().frame(height: 16).overlay(palette.borderSubtle)
+                    .padding(.horizontal, 4)
+                    .fixedSize(horizontal: true, vertical: false)
+                Rectangle()
+                    .fill(palette.borderSubtle)
+                    .frame(width: 1, height: 16)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 SecondaryActionButton(title: "接受精确项", icon: "checkmark.seal", compact: true) {
                     Task { await appState.executeBatchAcceptExact(termIDs: Array(appState.coding.selectedRowIDs)) }
                 }
@@ -705,13 +787,16 @@ struct CodingWorkspaceView: View {
                     appState.coding.showBatchNoteSheet = true
                 }
                 .disabled(isLocked)
+                Spacer(minLength: 6)
                 GhostActionButton("取消选择") {
                     appState.coding.selectedRowIDs.removeAll()
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
+        .background(palette.primaryTint.opacity(palette.isDark ? 0.50 : 0.65))
         .accessibilityIdentifier("coding.batchBar")
     }
 
@@ -721,7 +806,7 @@ struct CodingWorkspaceView: View {
         return Button {
             appState.coding.statusFilter = target
             appState.coding.currentPage = 0
-            Task { await appState.coding.loadCurrentPage() }
+            Task { await appState.coding.loadCurrentPage(language: appState.language) }
         } label: {
             HStack(spacing: 4) {
                 Text(target.labelZh)
@@ -932,6 +1017,7 @@ private struct CodingRowView: View {
     let model: CodingRowDisplayModel
     let zebra: Bool
     let isLocked: Bool
+    var compact: Bool = false
 
     var body: some View {
         let w = appState.coding.columnWidths
@@ -943,9 +1029,12 @@ private struct CodingRowView: View {
         let rowBg: Color = zebra ? palette.dataSubtle.opacity(0.42) : palette.dataSurface
 
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: compact ? 6 : 8) {
                 Button {
                     appState.coding.toggleCheckbox(rowID: model.id)
+                    if appState.coding.showEmbeddedInspector, let llt = model.displayLLT {
+                        appState.inspect(term: llt, recordHistoryEntry: false)
+                    }
                 } label: {
                     Image(systemName: isChecked ? "checkmark.square.fill" : "square")
                         .font(.system(size: 12.5))
@@ -967,7 +1056,7 @@ private struct CodingRowView: View {
                         SeverityBadge(severity: .p0, text: "复合待拆", icon: "exclamationmark.triangle.fill")
                     }
                 }
-                .frame(width: w.status, alignment: .leading)
+                .frame(width: compact ? 70 : w.status, alignment: .leading)
 
                 // Verbatim (with stripped modifier highlight) + expandable occurrence toggle
                 VStack(alignment: .leading, spacing: 4) {
@@ -985,14 +1074,23 @@ private struct CodingRowView: View {
                             HStack(spacing: 3) {
                                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                                     .font(.system(size: 8.5, weight: .semibold))
-                                Text("\(model.occurrenceCount) 处出现")
+                                Text("\(model.occurrenceCount) 处")
                                     .font(AppPalette.microFont(weight: .medium))
                             }
                             .foregroundStyle(palette.primary)
                         }
                         .buttonStyle(.plain)
 
-                        if !model.removedModifiers.isEmpty {
+                        if compact {
+                            Text(model.codingType.shortBadge)
+                                .font(AppPalette.codeFont(size: 9.5, weight: .semibold))
+                                .foregroundStyle(palette.inkMuted)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 0.5)
+                                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous))
+                        }
+
+                        if !model.removedModifiers.isEmpty && !compact {
                             Text("剥离：\(model.removedModifiers.joined(separator: "、"))")
                                 .font(.system(size: 10))
                                 .foregroundStyle(palette.inkMuted)
@@ -1006,23 +1104,25 @@ private struct CodingRowView: View {
                         }
                     }
                 }
-                .frame(minWidth: w.verbatim, maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: compact ? 110 : w.verbatim, maxWidth: .infinity, alignment: .leading)
 
-                // Coding Type badge
-                Text(model.codingType.shortBadge)
-                    .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
-                    .foregroundStyle(palette.inkBody)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 0.75)
-                    )
-                    .frame(width: w.type, alignment: .center)
+                if !compact {
+                    // Coding Type badge
+                    Text(model.codingType.shortBadge)
+                        .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
+                        .foregroundStyle(palette.inkBody)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 0.75)
+                        )
+                        .frame(width: w.type, alignment: .center)
+                }
 
-                // Selected / Suggested LLT (STRICT compound safety anti-misleading block!)
-                VStack(alignment: .leading, spacing: 4) {
+                // Selected / Suggested LLT (with bilingual English subtitle + compact inline match summary)
+                VStack(alignment: .leading, spacing: 3) {
                     if blockDefaultSingleCode {
                         HStack(spacing: 6) {
                             Image(systemName: "shield.lefthalf.filled.trianglebadge.exclamationmark")
@@ -1032,9 +1132,10 @@ private struct CodingRowView: View {
                                 Text("复合待拆 · 禁止单一默认编码")
                                     .font(AppPalette.compactFont(weight: .semibold))
                                     .foregroundStyle(palette.semantic(.p0).fg)
-                                Text("请核查下方子项参考，标记待质疑或人工填据改码")
-                                    .font(.system(size: 10.5))
+                                Text("请核查下方子项参考，待质疑或填据改码")
+                                    .font(.system(size: 10))
                                     .foregroundStyle(palette.inkMuted)
+                                    .lineLimit(1)
                             }
                         }
                         .padding(.horizontal, 8)
@@ -1056,8 +1157,14 @@ private struct CodingRowView: View {
                                 .foregroundStyle(palette.inkPrimary)
                                 .lineLimit(1)
                         }
+                        if let sec = llt.displaySecondary(language: appState.language) {
+                            Text(sec)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(palette.inkMuted)
+                                .lineLimit(1)
+                        }
                         HStack(spacing: 6) {
-                            if let pt = model.displayPT {
+                            if let pt = model.displayPT, !compact {
                                 Text("PT \(pt.codeText) · \(pt.displayPrimary(language: appState.language))")
                                     .font(AppPalette.microFont())
                                     .foregroundStyle(palette.inkMuted)
@@ -1065,6 +1172,12 @@ private struct CodingRowView: View {
                             }
                             if let soc = model.displaySOC {
                                 PrimarySOCChip(soc: soc, language: appState.language)
+                            }
+                            if compact, let topHit = model.topHit {
+                                SeverityBadge(
+                                    severity: topHit.isEligibleForExactBatchAccept ? .ok : (topHit.matchChannel == .c6 ? .p2 : .p3),
+                                    text: "\(topHit.matchLabelZh)·\(topHit.score)"
+                                )
                             }
                         }
                     } else if model.suggestion == nil {
@@ -1077,39 +1190,41 @@ private struct CodingRowView: View {
                             .foregroundStyle(palette.semantic(.p1).fg)
                     }
                 }
-                .frame(minWidth: w.llt, maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: compact ? 160 : w.llt, maxWidth: .infinity, alignment: .leading)
 
-                // Match Explanation & Clinical Warning
-                VStack(alignment: .leading, spacing: 4) {
-                    if blockDefaultSingleCode {
-                        Text("检出复合表述，已隐藏默认单码建议并禁用一键接受。")
-                            .font(AppPalette.microFont())
-                            .foregroundStyle(palette.semantic(.p0).fg)
-                    } else if let topHit = model.topHit {
-                        SeverityBadge(
-                            severity: topHit.isEligibleForExactBatchAccept ? .ok : (topHit.matchChannel == .c6 ? .p2 : .p3),
-                            text: "\(topHit.matchLabelZh) · \(topHit.score)分"
-                        )
-                        Text(topHit.explanationZh)
-                            .font(AppPalette.microFont())
-                            .foregroundStyle(palette.inkMuted)
-                            .lineLimit(2)
-                        if let warn = topHit.clinicalWarning {
-                            SeverityBadge(severity: warn.type.severity, text: warn.type.labelZh, icon: warn.type.iconName)
+                if !compact {
+                    // Match Explanation & Clinical Warning
+                    VStack(alignment: .leading, spacing: 4) {
+                        if blockDefaultSingleCode {
+                            Text("检出复合表述，已隐藏默认单码建议并禁用一键接受。")
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.semantic(.p0).fg)
+                        } else if let topHit = model.topHit {
+                            SeverityBadge(
+                                severity: topHit.isEligibleForExactBatchAccept ? .ok : (topHit.matchChannel == .c6 ? .p2 : .p3),
+                                text: "\(topHit.matchLabelZh) · \(topHit.score)分"
+                            )
+                            Text(topHit.explanationZh)
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkMuted)
+                                .lineLimit(2)
+                            if let warn = topHit.clinicalWarning {
+                                SeverityBadge(severity: warn.type.severity, text: warn.type.labelZh, icon: warn.type.iconName)
+                            }
+                        } else {
+                            Text("—")
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkTertiary)
                         }
-                    } else {
-                        Text("—")
-                            .font(AppPalette.microFont())
-                            .foregroundStyle(palette.inkTertiary)
                     }
+                    .frame(minWidth: w.reason, maxWidth: .infinity, alignment: .leading)
+                    .clipped()
                 }
-                .frame(minWidth: w.reason, maxWidth: .infinity, alignment: .leading)
-                .clipped()
 
-                // Ghost row actions (embedded inspector on D / info icon — never leaves Coding tab!)
-                HStack(spacing: 2) {
+                // Ghost row actions (always reachable even in 1080px + embedded inspector!)
+                HStack(spacing: compact ? 1 : 2) {
                     if model.isCompound {
-                        GhostActionButton("质疑", icon: "exclamationmark.bubble", tint: palette.semantic(.p0).fg, help: "标记待质疑 / 复合拆分") {
+                        GhostActionButton(compact ? nil : "质疑", icon: "exclamationmark.bubble", tint: palette.semantic(.p0).fg, help: "标记待质疑 / 复合拆分") {
                             Task {
                                 await appState.applyCodingDecision(
                                     termID: model.id,
@@ -1120,7 +1235,7 @@ private struct CodingRowView: View {
                         }
                         .disabled(isLocked)
                     } else {
-                        GhostActionButton("接受", icon: "checkmark", tint: palette.semantic(.ok).fg) {
+                        GhostActionButton(compact ? nil : "接受", icon: "checkmark", tint: palette.semantic(.ok).fg, help: "接受首选建议 (A)") {
                             guard let hit = model.topHit, hit.term.level == .llt && hit.term.current else { return }
                             Task {
                                 await appState.applyCodingDecision(
@@ -1155,16 +1270,18 @@ private struct CodingRowView: View {
                     }
                     .disabled(isLocked)
 
-                    GhostActionButton(icon: "arrow.counterclockwise", help: "重置待审 (U)") {
-                        Task {
-                            await appState.applyCodingDecision(
-                                termID: model.id,
-                                input: DecisionInput(state: .pending, note: model.decision.note),
-                                toastMessage: "已重置为待人工确认"
-                            )
+                    if !compact {
+                        GhostActionButton(icon: "arrow.counterclockwise", help: "重置待审 (U)") {
+                            Task {
+                                await appState.applyCodingDecision(
+                                    termID: model.id,
+                                    input: DecisionInput(state: .pending, note: model.decision.note),
+                                    toastMessage: "已重置为待人工确认"
+                                )
+                            }
                         }
+                        .disabled(isLocked || model.decision.state == .pending)
                     }
-                    .disabled(isLocked || model.decision.state == .pending)
 
                     GhostActionButton(icon: "info.circle", tint: appState.coding.showEmbeddedInspector && isSelected ? palette.primary : palette.inkBody, help: "在内嵌右栏查看详情 (D)") {
                         appState.coding.selectedTermID = model.id
@@ -1176,7 +1293,7 @@ private struct CodingRowView: View {
                     .disabled(model.displayLLT == nil)
                     .accessibilityIdentifier("coding.detail.\(model.id)")
                 }
-                .frame(width: w.actions, alignment: .trailing)
+                .frame(width: compact ? 118 : w.actions, alignment: .trailing)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
@@ -1194,7 +1311,7 @@ private struct CodingRowView: View {
                 CodingRowContextMenu(appState: appState, model: model, isLocked: isLocked)
             }
 
-            // Interactive compound AE split candidates (click to inspect inline; button prefills RecodeSheet!)
+            // Interactive compound AE split candidates (adaptive grid prevents clipping in narrow view!)
             if let compound {
                 let p0 = palette.semantic(.p0)
                 VStack(alignment: .leading, spacing: 6) {
@@ -1202,12 +1319,13 @@ private struct CodingRowView: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(p0.fg)
-                        Text("复合事件拆分子项参考（单击子项预览内嵌详情，点「改码为此项」预填改码依据）：")
+                        Text("复合事件拆分子项参考（单击子项预览详情，点「改码为此项」预填依据）：")
                             .font(AppPalette.microFont(weight: .semibold))
                             .foregroundStyle(p0.fg)
+                            .lineLimit(1)
                         Spacer()
                     }
-                    HStack(alignment: .top, spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 8)], alignment: .leading, spacing: 8) {
                         ForEach(Array(compound.segments.enumerated()), id: \.offset) { idx, seg in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("子项 \(idx + 1)：\(seg.text)")
@@ -1220,12 +1338,20 @@ private struct CodingRowView: View {
                                             appState.inspect(term: cand.term)
                                             withAnimation(.easeOut(duration: 0.16)) { appState.coding.showEmbeddedInspector = true }
                                         } label: {
-                                            HStack(spacing: 4) {
-                                                LevelBadge(level: cand.term.level)
-                                                Text("\(cand.term.codeText) \(cand.term.displayPrimary(language: appState.language))")
-                                                    .font(AppPalette.codeFont(size: 10.5))
-                                                    .foregroundStyle(palette.inkBody)
-                                                    .lineLimit(1)
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                HStack(spacing: 4) {
+                                                    LevelBadge(level: cand.term.level)
+                                                    Text("\(cand.term.codeText) \(cand.term.displayPrimary(language: appState.language))")
+                                                        .font(AppPalette.codeFont(size: 10.5))
+                                                        .foregroundStyle(palette.inkBody)
+                                                        .lineLimit(1)
+                                                }
+                                                if let sec = cand.term.displaySecondary(language: appState.language) {
+                                                    Text(sec)
+                                                        .font(.system(size: 9.5))
+                                                        .foregroundStyle(palette.inkMuted)
+                                                        .lineLimit(1)
+                                                }
                                             }
                                             .frame(maxWidth: .infinity, alignment: .leading)
                                         }
@@ -1261,7 +1387,7 @@ private struct CodingRowView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .padding(.leading, 30 + w.status + 8)
+                .padding(.leading, compact ? 12 : (30 + w.status + 8))
                 .background(p0.bg.opacity(palette.isDark ? 0.62 : 0.65))
             }
 
@@ -1311,7 +1437,7 @@ private struct CodingRowView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .padding(.leading, 30 + w.status + 8)
+                .padding(.leading, compact ? 12 : (30 + w.status + 8))
                 .background(palette.dataSubtle.opacity(palette.isDark ? 0.85 : 0.75))
             }
         }

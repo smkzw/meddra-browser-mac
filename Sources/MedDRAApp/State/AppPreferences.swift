@@ -85,6 +85,32 @@ enum BinHistoryTab: String, CaseIterable, Identifiable {
     }
 }
 
+enum ActiveRootSheet: String, Identifiable {
+    case commandPalette, binAndHistory, settings
+    var id: String { rawValue }
+}
+
+enum SettingsSectionTab: String, CaseIterable, Identifiable {
+    case dictionary, appearance, rules, privacy
+    var id: String { rawValue }
+    var labelZh: String {
+        switch self {
+        case .dictionary: return "词典与缓存"
+        case .appearance: return "外观与快捷键"
+        case .rules: return "临床规则检视"
+        case .privacy: return "隐私与关于"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .dictionary: return "books.vertical"
+        case .appearance: return "paintbrush"
+        case .rules: return "checklist"
+        case .privacy: return "lock.shield"
+        }
+    }
+}
+
 enum BrowseGridViewMode: String, CaseIterable, Codable, Identifiable {
     case grid, list
     var id: String { rawValue }
@@ -273,6 +299,7 @@ struct StoredPreferences: Codable {
     var appearance: AppAppearance = .system
     var language: TermLanguage = .bilingual
     var inspectorWidth: Double = 380
+    var codingInspectorWidth: Double = 360
     var browseSidebarWidth: Double = 276
     var browseGridViewMode: BrowseGridViewMode = .grid
     var showBrowseSidebar: Bool = true
@@ -284,7 +311,7 @@ struct StoredPreferences: Codable {
 
     enum CodingKeys: String, CodingKey {
         case rootPaths, lastSelectedVersion, appearance, language
-        case inspectorWidth, browseSidebarWidth, browseGridViewMode
+        case inspectorWidth, codingInspectorWidth, browseSidebarWidth, browseGridViewMode
         case showBrowseSidebar, showInspector, codingColumnWidths
         case pinnedItems, historyItems
     }
@@ -297,6 +324,7 @@ struct StoredPreferences: Codable {
         appearance: AppAppearance = .system,
         language: TermLanguage = .bilingual,
         inspectorWidth: Double = 380,
+        codingInspectorWidth: Double = 360,
         browseSidebarWidth: Double = 276,
         browseGridViewMode: BrowseGridViewMode = .grid,
         showBrowseSidebar: Bool = true,
@@ -310,6 +338,7 @@ struct StoredPreferences: Codable {
         self.appearance = appearance
         self.language = language
         self.inspectorWidth = inspectorWidth
+        self.codingInspectorWidth = codingInspectorWidth
         self.browseSidebarWidth = browseSidebarWidth
         self.browseGridViewMode = browseGridViewMode
         self.showBrowseSidebar = showBrowseSidebar
@@ -326,6 +355,7 @@ struct StoredPreferences: Codable {
         appearance = try c.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system
         language = try c.decodeIfPresent(TermLanguage.self, forKey: .language) ?? .bilingual
         inspectorWidth = try c.decodeIfPresent(Double.self, forKey: .inspectorWidth) ?? 380
+        codingInspectorWidth = try c.decodeIfPresent(Double.self, forKey: .codingInspectorWidth) ?? 360
         browseSidebarWidth = try c.decodeIfPresent(Double.self, forKey: .browseSidebarWidth) ?? 276
         browseGridViewMode = try c.decodeIfPresent(BrowseGridViewMode.self, forKey: .browseGridViewMode) ?? .grid
         showBrowseSidebar = try c.decodeIfPresent(Bool.self, forKey: .showBrowseSidebar) ?? true

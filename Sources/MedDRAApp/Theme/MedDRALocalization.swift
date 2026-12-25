@@ -233,10 +233,85 @@ extension MedDRATerm {
     }
 }
 
+enum MedDRASOCShortNames {
+    private static let byCode: [UInt32: String] = [
+        10005329: "血液淋巴",
+        10007541: "心脏",
+        10010331: "先天遗传",
+        10013993: "耳及迷路",
+        10014698: "内分泌",
+        10015919: "眼器官",
+        10017947: "胃肠",
+        10018065: "全身反应",
+        10019805: "肝胆",
+        10021428: "免疫",
+        10021881: "感染",
+        10022117: "损伤中毒",
+        10022891: "检查",
+        10027433: "代谢营养",
+        10028395: "肌肉骨骼",
+        10029104: "肿瘤",
+        10029205: "神经",
+        10036585: "妊娠围产",
+        10037175: "精神",
+        10038359: "肾脏泌尿",
+        10038604: "生殖乳腺",
+        10038738: "呼吸",
+        10040785: "皮肤皮下",
+        10041244: "社会环境",
+        10042613: "手术操作",
+        10047065: "血管淋巴",
+        10077536: "产品问题"
+    ]
+
+    private static let byAbbrev: [String: String] = [
+        "Blood": "血液淋巴",
+        "Card": "心脏",
+        "Cong": "先天遗传",
+        "Ear": "耳及迷路",
+        "Endo": "内分泌",
+        "Eye": "眼器官",
+        "Gastr": "胃肠",
+        "Genrl": "全身反应",
+        "Hepat": "肝胆",
+        "Immun": "免疫",
+        "Infec": "感染",
+        "Inj&P": "损伤中毒",
+        "Inv": "检查",
+        "Metab": "代谢营养",
+        "Musc": "肌肉骨骼",
+        "Neopl": "肿瘤",
+        "Nerv": "神经",
+        "Preg": "妊娠围产",
+        "Psych": "精神",
+        "Renal": "肾脏泌尿",
+        "Repro": "生殖乳腺",
+        "Resp": "呼吸",
+        "Skin": "皮肤皮下",
+        "SocCi": "社会环境",
+        "Surg": "手术操作",
+        "Vasc": "血管淋巴",
+        "Prod": "产品问题"
+    ]
+
+    static func shortName(code: UInt32, abbrev: String = "", zh: String = "", en: String = "", language: TermLanguage) -> String {
+        if language == .en {
+            if !abbrev.isEmpty { return abbrev }
+            return String(en.prefix(8))
+        }
+        if let mapped = byCode[code] { return mapped }
+        if !abbrev.isEmpty, let mapped = byAbbrev[abbrev] { return mapped }
+        return String((zh.isEmpty ? en : zh).prefix(4))
+    }
+}
+
 extension PrimarySOC {
     var shortDisplayZh: String {
-        if !abbrev.isEmpty { return abbrev }
-        return String(zh.prefix(6))
+        MedDRASOCShortNames.shortName(code: code, abbrev: abbrev, zh: zh, en: en, language: .zh)
+    }
+
+    func shortDisplay(language: TermLanguage) -> String {
+        MedDRASOCShortNames.shortName(code: code, abbrev: abbrev, zh: zh, en: en, language: language)
     }
 
     func fullTooltip(language: TermLanguage) -> String {

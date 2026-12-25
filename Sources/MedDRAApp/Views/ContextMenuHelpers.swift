@@ -45,9 +45,9 @@ struct TermContextMenu: View {
             appState.navigate(to: .term(term, preferredPath: preferredPath), from: .locateInTree)
         }
         Button("查看所属 SMQ") {
-            appState.inspect(term: term)
-            appState.showInspector = true
+            appState.inspectTermSMQs(term)
         }
+        .disabled(term.level != .pt && term.level != .llt)
         Button(appState.isPinned(term) ? "从收藏夹移除" : "加入收藏夹") {
             appState.togglePin(term)
         }

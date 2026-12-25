@@ -17,7 +17,7 @@ struct MedDRAAppMain: App {
         .commands {
             CommandGroup(replacing: .appSettings) {
                 Button("设置…") {
-                    appState.showSettings = true
+                    appState.openRootSheet(.settings)
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
@@ -27,7 +27,7 @@ struct MedDRAAppMain: App {
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("导入 Data Listing…") {
-                    appState.activeTab = .coding
+                    appState.switchWorkspace(to: .coding)
                     appState.importListingFile()
                 }
                 .keyboardShortcut("i", modifiers: .command)
@@ -77,35 +77,33 @@ struct MedDRAAppMain: App {
                 Divider()
 
                 Button("聚焦临床检索") {
-                    appState.activeTab = .search
+                    appState.switchWorkspace(to: .search)
                     appState.focusSearchToken += 1
                 }
                 .keyboardShortcut("f", modifiers: .command)
 
                 Button("快捷跳转面板") {
-                    appState.showCommandPalette = true
+                    appState.openRootSheet(.commandPalette)
                 }
                 .keyboardShortcut("k", modifiers: .command)
 
                 Divider()
 
-                Button("临床检索") { appState.activeTab = .search }
+                Button("临床检索") { appState.switchWorkspace(to: .search) }
                     .keyboardShortcut("1", modifiers: .command)
-                Button("层级与 SMQ") { appState.activeTab = .browse }
+                Button("层级与 SMQ") { appState.switchWorkspace(to: .browse) }
                     .keyboardShortcut("2", modifiers: .command)
-                Button("批量编码") { appState.activeTab = .coding }
+                Button("批量编码") { appState.switchWorkspace(to: .coding) }
                     .keyboardShortcut("3", modifiers: .command)
 
                 Divider()
 
                 Button("收藏夹") {
-                    appState.binHistoryTab = .bin
-                    appState.showBinAndHistory = true
+                    appState.openRootSheet(.binAndHistory, binTab: .bin)
                 }
                 .keyboardShortcut("4", modifiers: .command)
                 Button("操作历史") {
-                    appState.binHistoryTab = .history
-                    appState.showBinAndHistory = true
+                    appState.openRootSheet(.binAndHistory, binTab: .history)
                 }
                 .keyboardShortcut("5", modifiers: .command)
             }

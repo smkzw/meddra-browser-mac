@@ -42,6 +42,7 @@ final class SearchState {
     var selectedTermID: String?
     var scrollRequest: ScrollRequest?
     var isSearching: Bool = false
+    var isClinicalSearchFocused: Bool = false
     var elapsedMs: Double = 0
     var socChoices: [MedDRATerm] = []
 
@@ -466,9 +467,6 @@ final class BrowseState {
                 let (chain, resolvedPath, updatedPages, centerPage, centerOffset, siblingParentPT) = payload
                 for (key, page) in updatedPages {
                     self.childrenPages[key] = page
-                    if let parentNode = chain.first(where: { _ in true }), !page.items.isEmpty {
-                        _ = parentNode
-                    }
                 }
                 if chain.count >= 2 {
                     for i in 0..<(chain.count - 1) {
@@ -781,8 +779,15 @@ final class BrowseState {
 @MainActor
 @Observable
 final class CodingState {
+    enum ColumnMapperMode: Equatable {
+        case newImport
+        case reconfigureCurrentFile
+    }
+
     var document: ListingDocument?
+    var pendingDocumentURL: URL?
     var lastListingURL: URL?
+    var mapperMode: ColumnMapperMode = .newImport
     var session: CodingSession?
     var summary: CodingSummary?
     var sourceFilename: String = ""
@@ -830,13 +835,16 @@ final class CodingState {
     var showBatchAcceptSheet: Bool = false
     var showBatchNoteSheet: Bool = false
     var showExportSummarySheet: Bool = false
-    var draftMismatch: (mismatch: DraftMismatch, isVersionMismatch: Bool)?
+    var draftMismatch: DraftMismatchContext?
     var lastBatchResult: BatchAcceptanceResult?
     var diagnosticBanner: (title: String, detail: String, severity: SeverityLevel)?
     var columnWidths: CodingColumnWidths = CodingColumnWidths()
 
     @ObservationIgnored var suggestTask: Task<Void, Never>?
     @ObservationIgnored var pageTask: Task<Void, Never>?
+    @ObservationIgnored var activeImportTask: Task<Void, Never>?
+    @ObservationIgnored var importGeneration: UInt64 = 0
+    @ObservationIgnored private var refreshGeneration: UInt64 = 0
     @ObservationIgnored private var pageGeneration: UInt64 = 0
     @ObservationIgnored private var suggestionMap: [String: SearchResponse] = [:]
     @ObservationIgnored private var allRowModels: [CodingRowDisplayModel] = []
@@ -855,7 +863,7 @@ final class CodingState {
 
     var selectedModel: CodingRowDisplayModel? {
         guard let id = selectedTermID else { return nil }
-        return pagedRows.first(where: { $0.id == id }) ?? allRowModels.first(where: { $0.id == id })
+        return pagedRows.first(where: { $0.id == id })
     }
 
     var hasExportableCodedRows: Bool {
@@ -872,10 +880,24 @@ final class CodingState {
         suggestTask = nil
     }
 
+    func cancelActiveImportOperation() {
+        importGeneration &+= 1
+        activeImportTask?.cancel()
+        activeImportTask = nil
+        isImporting = false
+        isPreparingSelection = false
+    }
+
+    func cancelColumnMapper() {
+        cancelActiveImportOperation()
+        showColumnMapper = false
+        document = nil
+        pendingDocumentURL = nil
+        mapperMode = .newImport
+    }
+
     func clearDocumentIfNoSession() {
-        if session == nil {
-            document = nil
-        }
+        cancelColumnMapper()
     }
 
     func clearExtraFilters() {
@@ -901,6 +923,7 @@ final class CodingState {
         cancelSuggestion()
         pageTask?.cancel()
         pageGeneration &+= 1
+        refreshGeneration &+= 1
         session = nil
         summary = nil
         sourceFilename = ""
@@ -925,12 +948,21 @@ final class CodingState {
     }
 
     /// Synchronizes summary, metadata, and precomputed display models from the session actor.
-    func refreshFromSession(reader: Mdx2Reader, rebuildSuggestionsCache: Bool = true) async {
+    func refreshFromSession(
+        reader: Mdx2Reader,
+        rebuildSuggestionsCache: Bool = true,
+        currentIdentity: @escaping @MainActor () -> DictionaryIdentity? = { nil }
+    ) async {
         guard let session else { return }
+        refreshGeneration &+= 1
+        let gen = refreshGeneration
         let expectedIdentity = DictionaryIdentity(reader: reader)
         let snap = await session.snapshot()
         let isDirty = await session.isDirty
-        guard DictionaryIdentity(reader: reader) == expectedIdentity else { return }
+        guard self.refreshGeneration == gen,
+              self.session === session,
+              DictionaryIdentity(reader: reader) == expectedIdentity else { return }
+        if let active = currentIdentity(), active != expectedIdentity { return }
 
         summary = snap.summary
         sourceFilename = snap.sourceFilename
@@ -994,18 +1026,105 @@ final class CodingState {
             return (result, socSet.sorted())
         }
         let computed = await models.value
+        guard self.refreshGeneration == gen, self.session === session else { return }
+        if let active = currentIdentity(), active != expectedIdentity { return }
 
         allRowModels = computed.0
         availableSOCCodes = computed.1
         await loadCurrentPage()
     }
 
+    private static func clampedPageIndex(currentPage: Int, total: Int, pageSize: Int) -> Int {
+        guard total > 0, pageSize > 0 else { return 0 }
+        let maxPage = (total - 1) / pageSize
+        return min(max(0, currentPage), maxPage)
+    }
+
+    /// Single shared filter predicate used by custom paging, footer counts, and "Select All Filtered".
+    func matchesFilters(_ m: CodingRowDisplayModel) -> Bool {
+        switch statusFilter {
+        case .all: break
+        case .pending: if m.decision.state != .pending { return false }
+        case .accepted: if m.decision.state != .accepted { return false }
+        case .modified: if m.decision.state != .modified { return false }
+        case .rejected: if m.decision.state != .rejected { return false }
+        case .querySplit: if m.decision.state != .querySplit { return false }
+        case .warningsOrCompound: if !m.hasWarnings { return false }
+        }
+        if let tf = codingTypeFilter, m.codingType != tf { return false }
+        if let socf = socFilter, m.displaySOC?.code != socf { return false }
+        switch riskFilter {
+        case .all: break
+        case .compound: if !m.isCompound { return false }
+        case .crossSOC: if !m.warningTypes.contains(.crossSOC) { return false }
+        case .nonCurrent: if !m.isNonCurrent { return false }
+        case .ambiguous:
+            if !m.warningTypes.contains(.ambiguous) && !m.warningTypes.contains(.upcodingRisk) && !m.warningTypes.contains(.distinctPT) { return false }
+        case .eligibleExact: if !m.isEligibleForExact { return false }
+        }
+        let q = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            let hitRaw = m.rawTerm.localizedCaseInsensitiveContains(q)
+            let hitType = m.codingType.rawValue.localizedCaseInsensitiveContains(q)
+            let codes: [UInt32] = [m.decision.lltCode, m.decision.ptCode, m.topHit?.term.code].compactMap { $0 }
+            let hitCode = codes.contains { String($0).contains(q) }
+            let selectedLLT: MedDRATerm? = m.decision.lltCode != nil ? m.displayLLT : nil
+            let selectedPT: MedDRATerm? = m.decision.ptCode != nil ? m.displayPT : nil
+            let suggestedLLT: MedDRATerm? = m.topHit?.term
+            let hitName = [selectedLLT, selectedPT, suggestedLLT].compactMap { $0 }.contains { term in
+                term.zh.localizedCaseInsensitiveContains(q) || term.en.localizedCaseInsensitiveContains(q)
+            }
+            if !(hitRaw || hitType || hitCode || hitName) { return false }
+        }
+        return true
+    }
+
+    private func compareSortKey(_ a: CodingRowDisplayModel, _ b: CodingRowDisplayModel, column: CodingSortColumn, language: TermLanguage) -> Int {
+        switch column {
+        case .source:
+            if a.sourceOrder < b.sourceOrder { return -1 }
+            if a.sourceOrder > b.sourceOrder { return 1 }
+            return 0
+        case .state:
+            let la = a.decision.state.shortLabelZh
+            let lb = b.decision.state.shortLabelZh
+            if la < lb { return -1 }
+            if la > lb { return 1 }
+            return 0
+        case .rawTerm:
+            if a.rawTerm < b.rawTerm { return -1 }
+            if a.rawTerm > b.rawTerm { return 1 }
+            return 0
+        case .codingType:
+            let la = a.codingType.rawValue
+            let lb = b.codingType.rawValue
+            if la < lb { return -1 }
+            if la > lb { return 1 }
+            return 0
+        case .occurrenceCount:
+            if a.occurrenceCount < b.occurrenceCount { return -1 }
+            if a.occurrenceCount > b.occurrenceCount { return 1 }
+            return 0
+        case .score:
+            if a.score < b.score { return -1 }
+            if a.score > b.score { return 1 }
+            return 0
+        case .primarySOC:
+            let la = a.displaySOC?.shortDisplay(language: language) ?? ""
+            let lb = b.displaySOC?.shortDisplay(language: language) ?? ""
+            if la < lb { return -1 }
+            if la > lb { return 1 }
+            return 0
+        }
+    }
+
     /// Loads current page via session.itemsPage when standard filter/sort is active, or slices the
     /// precomputed row models when multi-column sort or risk/type/SOC filters are active.
-    func loadCurrentPage() async {
+    func loadCurrentPage(language: TermLanguage = .bilingual) async {
         guard let session else {
             pagedRows = []
             totalFilteredRows = 0
+            selectedTermID = nil
             return
         }
         pageTask?.cancel()
@@ -1020,15 +1139,22 @@ final class CodingState {
             (sortColumn == .source || sortColumn == .rawTerm)
 
         let queryText = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let offset = max(0, currentPage * pageSize)
         let size = pageSize
+        let requestedPage = max(0, currentPage)
+        let offset = requestedPage * size
 
         if usesCorePaging {
             let coreFilter = MedDRACore.CodingFilter(state: statusFilter.coreState, text: queryText)
             let coreSort: CodingSort = sortColumn == .rawTerm ? .rawTerm : .source
             isLoadingPage = true
-            let page = await session.itemsPage(filter: coreFilter, sort: coreSort, offset: offset, limit: size)
+            var page = await session.itemsPage(filter: coreFilter, sort: coreSort, offset: offset, limit: size)
             guard pageGeneration == gen else { return }
+            let validPage = Self.clampedPageIndex(currentPage: requestedPage, total: page.total, pageSize: size)
+            if validPage != requestedPage {
+                currentPage = validPage
+                page = await session.itemsPage(filter: coreFilter, sort: coreSort, offset: validPage * size, limit: size)
+                guard pageGeneration == gen else { return }
+            }
             isLoadingPage = false
             let lookup = Dictionary(uniqueKeysWithValues: allRowModels.map { ($0.id, $0) })
             pagedRows = page.items.map { row in
@@ -1075,69 +1201,25 @@ final class CodingState {
             }
             totalFilteredRows = page.total
         } else {
-            let qLower = queryText.lowercased()
-            let sf = statusFilter
-            let tf = codingTypeFilter
-            let rf = riskFilter
-            let socf = socFilter
             let col = sortColumn
             let asc = sortAscending
-            let source = allRowModels
-
-            let filtered = source.filter { m in
-                switch sf {
-                case .all: break
-                case .pending: if m.decision.state != .pending { return false }
-                case .accepted: if m.decision.state != .accepted { return false }
-                case .modified: if m.decision.state != .modified { return false }
-                case .rejected: if m.decision.state != .rejected { return false }
-                case .querySplit: if m.decision.state != .querySplit { return false }
-                case .warningsOrCompound: if !m.hasWarnings { return false }
-                }
-                if let tf, m.codingType != tf { return false }
-                if let socf, m.displaySOC?.code != socf { return false }
-                switch rf {
-                case .all: break
-                case .compound: if !m.isCompound { return false }
-                case .crossSOC: if !m.warningTypes.contains(.crossSOC) { return false }
-                case .nonCurrent: if !m.isNonCurrent { return false }
-                case .ambiguous:
-                    if !m.warningTypes.contains(.ambiguous) && !m.warningTypes.contains(.upcodingRisk) && !m.warningTypes.contains(.distinctPT) { return false }
-                case .eligibleExact: if !m.isEligibleForExact { return false }
-                }
-                if !qLower.isEmpty {
-                    let hitRaw = m.rawTerm.lowercased().contains(qLower)
-                    let hitType = m.codingType.rawValue.lowercased().contains(qLower)
-                    let hitCode = m.decision.lltCode.map { String($0).contains(qLower) } ?? false
-                    let hitLLT = m.displayLLT.map { String($0.code).contains(qLower) || $0.zh.lowercased().contains(qLower) || $0.en.lowercased().contains(qLower) } ?? false
-                    if !(hitRaw || hitType || hitCode || hitLLT) { return false }
-                }
-                return true
-            }
-
+            let filtered = allRowModels.filter { matchesFilters($0) }
             let sorted = filtered.sorted { a, b in
-                let less: Bool
-                switch col {
-                case .source: less = a.sourceOrder < b.sourceOrder
-                case .state: less = a.decision.state.shortLabelZh < b.decision.state.shortLabelZh
-                case .rawTerm: less = a.rawTerm < b.rawTerm
-                case .codingType: less = a.codingType.rawValue < b.codingType.rawValue
-                case .occurrenceCount: less = a.occurrenceCount < b.occurrenceCount
-                case .score: less = a.score < b.score
-                case .primarySOC: less = (a.displaySOC?.shortDisplayZh ?? "") < (b.displaySOC?.shortDisplayZh ?? "")
+                let cmp = compareSortKey(a, b, column: col, language: language)
+                if cmp != 0 {
+                    return asc ? (cmp < 0) : (cmp > 0)
                 }
-                if less == (a.sourceOrder == b.sourceOrder) { return a.sourceOrder < b.sourceOrder }
-                return asc ? less : !less
+                return a.sourceOrder < b.sourceOrder
             }
             guard pageGeneration == gen else { return }
             totalFilteredRows = sorted.count
-            let clampedOffset = min(offset, max(0, ((max(1, sorted.count) - 1) / size) * size))
-            if clampedOffset != offset { currentPage = clampedOffset / size }
+            let validPage = Self.clampedPageIndex(currentPage: requestedPage, total: sorted.count, pageSize: size)
+            currentPage = validPage
+            let clampedOffset = validPage * size
             pagedRows = Array(sorted.dropFirst(clampedOffset).prefix(size))
         }
 
-        if let sel = selectedTermID, !pagedRows.contains(where: { $0.id == sel }),
-           !allRowModels.contains(where: { $0.id == sel }) {
+        if selectedTermID == nil || !pagedRows.contains(where: { $0.id == selectedTermID }) {
             selectedTermID = pagedRows.first?.id
         }
     }
@@ -1193,6 +1275,7 @@ final class CodingState {
             selectedRowIDs.insert(rowID)
         }
         lastClickedRowID = rowID
+        selectedTermID = rowID
     }
 
     func toggleSelectAllOnPage() {
@@ -1205,26 +1288,7 @@ final class CodingState {
     }
 
     func allFilteredRowIDs() -> [String] {
-        let qLower = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return allRowModels.filter { m in
-            switch statusFilter {
-            case .all: break
-            case .pending: if m.decision.state != .pending { return false }
-            case .accepted: if m.decision.state != .accepted { return false }
-            case .modified: if m.decision.state != .modified { return false }
-            case .rejected: if m.decision.state != .rejected { return false }
-            case .querySplit: if m.decision.state != .querySplit { return false }
-            case .warningsOrCompound: if !m.hasWarnings { return false }
-            }
-            if let tf = codingTypeFilter, m.codingType != tf { return false }
-            if let socf = socFilter, m.displaySOC?.code != socf { return false }
-            if !qLower.isEmpty {
-                let hitRaw = m.rawTerm.lowercased().contains(qLower)
-                let hitLLT = m.displayLLT.map { String($0.code).contains(qLower) || $0.zh.lowercased().contains(qLower) } ?? false
-                if !(hitRaw || hitLLT) { return false }
-            }
-            return true
-        }.map(\.id)
+        allRowModels.filter { matchesFilters($0) }.map(\.id)
     }
 
     func allCachedModels() -> [CodingRowDisplayModel] { allRowModels }
@@ -1243,6 +1307,7 @@ final class AppState {
     var releases: [MedDRARelease] = []
     var discoveryWarnings: [String] = []
     var selectedRelease: MedDRARelease?
+    var pendingRelease: MedDRARelease?
     var activeReader: Mdx2Reader?
     var searchEngine: SearchEngine?
     var isScanning: Bool = false
@@ -1257,20 +1322,21 @@ final class AppState {
     var appearance: AppAppearance = .system
     var language: TermLanguage = .bilingual
     var inspectorWidth: Double = 380
+    var codingInspectorWidth: Double = 360
     var browseSidebarWidth: Double = 276
     var showBrowseSidebar: Bool = true
     var showInspector: Bool = true
     var inspectorSelection: InspectorSelection?
     var inspectorReloadToken: Int = 0
+    var inspectorScrollRequest: ScrollRequest?
 
     // Navigation history stack (⌘[ / ⌘] + cross-workspace return pill)
     var navigationBackStack: [NavigationContext] = []
     var navigationForwardStack: [NavigationContext] = []
 
-    var showCommandPalette: Bool = false
-    var showBinAndHistory: Bool = false
+    var activeRootSheet: ActiveRootSheet? = nil
     var binHistoryTab: BinHistoryTab = .bin
-    var showSettings: Bool = false
+    var settingsSection: SettingsSectionTab = .dictionary
     var focusSearchToken: Int = 0
     var toast: ToastMessage?
 
@@ -1286,13 +1352,14 @@ final class AppState {
     @ObservationIgnored private var buildTask: Task<Void, Never>?
     @ObservationIgnored private var buildGeneration: UInt64 = 0
     @ObservationIgnored private var toastTask: Task<Void, Never>?
+    @ObservationIgnored private var rootSheetTransitionTask: Task<Void, Never>?
     @ObservationIgnored private var didBootstrap = false
 
     var activeIdentity: DictionaryIdentity? { activeReader.map(DictionaryIdentity.init(reader:)) }
     var preferredColorScheme: ColorScheme? { appearance.colorScheme }
 
     var hasAnyOverlayOpen: Bool {
-        showCommandPalette || showBinAndHistory || showSettings || coding.showColumnMapper ||
+        activeRootSheet != nil || coding.showColumnMapper ||
         coding.recodeTarget != nil || coding.showBatchAcceptSheet || coding.showBatchNoteSheet ||
         coding.showExportSummarySheet || coding.draftMismatch != nil
     }
@@ -1313,6 +1380,7 @@ final class AppState {
         self.appearance = stored.appearance
         self.language = stored.language
         self.inspectorWidth = min(max(stored.inspectorWidth, 300), 620)
+        self.codingInspectorWidth = min(max(stored.codingInspectorWidth, 300), 480)
         self.browseSidebarWidth = min(max(stored.browseSidebarWidth, 220), 460)
         self.browse.gridViewMode = stored.browseGridViewMode
         self.showBrowseSidebar = stored.showBrowseSidebar
@@ -1325,7 +1393,133 @@ final class AppState {
            let parsed = AppAppearance(rawValue: envApp.lowercased()) {
             self.appearance = parsed
         }
+        cleanupOwnTempDirectory()
         refreshCacheMetrics()
+    }
+
+    private func cleanupOwnTempDirectory() {
+        let tmpDir = cacheDirectory.appendingPathComponent("tmp", isDirectory: true)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: tmpDir.path),
+              let entries = try? fm.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: nil) else { return }
+        for url in entries {
+            try? fm.removeItem(at: url)
+        }
+    }
+
+    // MARK: Root Sheet & Workspace Switching (single-entry .sheet(item:) + inspector sync)
+    func openRootSheet(_ sheet: ActiveRootSheet, binTab: BinHistoryTab? = nil, settingsSection: SettingsSectionTab? = nil) {
+        rootSheetTransitionTask?.cancel()
+        if let binTab { binHistoryTab = binTab }
+        if let settingsSection { self.settingsSection = settingsSection }
+        if activeRootSheet == sheet { return }
+        if activeRootSheet != nil {
+            activeRootSheet = nil
+            rootSheetTransitionTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(260))
+                guard let self, !Task.isCancelled else { return }
+                self.activeRootSheet = sheet
+            }
+        } else {
+            activeRootSheet = sheet
+        }
+    }
+
+    func closeAllSheets() {
+        rootSheetTransitionTask?.cancel()
+        activeRootSheet = nil
+        coding.cancelColumnMapper()
+        coding.recodeTarget = nil
+        coding.showBatchAcceptSheet = false
+        coding.showBatchNoteSheet = false
+        coding.showExportSummarySheet = false
+        coding.draftMismatch = nil
+    }
+
+    func switchWorkspace(to tab: WorkspaceTab, animated: Bool = false) {
+        let apply = {
+            self.activeTab = tab
+            self.syncInspectorForActiveWorkspace()
+        }
+        if animated {
+            withAnimation(.easeInOut(duration: 0.14), apply)
+        } else {
+            apply()
+        }
+    }
+
+    func syncInspectorForActiveWorkspace() {
+        switch activeTab {
+        case .search:
+            switch search.activeSelection {
+            case .hit(let termID):
+                if let term = search.displayedTerms.first(where: { $0.id == termID }) {
+                    inspect(term: term, recordHistoryEntry: false)
+                } else {
+                    inspectorSelection = nil
+                }
+            case .compoundCandidate(let segIdx, let termID):
+                if let segs = search.response?.compoundAlert?.segments,
+                   segs.indices.contains(segIdx),
+                   let cand = segs[segIdx].candidates.first(where: { $0.term.id == termID }) {
+                    inspect(term: cand.term, recordHistoryEntry: false)
+                } else {
+                    inspectorSelection = nil
+                }
+            case .smq(let code):
+                if let smq = search.response?.smqs.first(where: { $0.code == code }) {
+                    inspect(smq: smq, recordHistoryEntry: false)
+                } else {
+                    inspectorSelection = .smq(code)
+                    inspectorReloadToken += 1
+                }
+            case nil:
+                inspectorSelection = nil
+            }
+        case .browse:
+            if browse.subMode == .smq {
+                if let smq = browse.selectedSMQ {
+                    inspect(smq: smq, recordHistoryEntry: false)
+                } else {
+                    inspectorSelection = nil
+                }
+            } else if let term = browse.selectedTreeTerm {
+                inspect(term: term, recordHistoryEntry: false)
+            } else {
+                inspectorSelection = nil
+            }
+        case .coding:
+            if let llt = coding.selectedModel?.displayLLT {
+                inspect(term: llt, recordHistoryEntry: false)
+            } else {
+                inspectorSelection = nil
+            }
+        }
+    }
+
+    func clearClinicalSearch() {
+        search.cancel()
+        search.searchGeneration &+= 1
+        search.query = ""
+        search.response = nil
+        search.activeSelection = nil
+        search.selectedTermID = nil
+        search.isSearching = false
+        search.elapsedMs = 0
+        if activeTab == .search {
+            inspectorSelection = nil
+        }
+    }
+
+    func inspectTermSMQs(_ term: MedDRATerm) {
+        guard term.level == .pt || term.level == .llt else { return }
+        inspect(term: term)
+        if activeTab == .coding {
+            withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = true }
+        } else {
+            withAnimation(.easeOut(duration: 0.16)) { showInspector = true }
+        }
+        inspectorScrollRequest = ScrollRequest(targetID: "inspector.smqSection")
     }
 
     // MARK: Persistence (non-sensitive UI preferences & dictionary bookmarks only)
@@ -1336,6 +1530,7 @@ final class AppState {
             appearance: appearance,
             language: language,
             inspectorWidth: inspectorWidth,
+            codingInspectorWidth: codingInspectorWidth,
             browseSidebarWidth: browseSidebarWidth,
             browseGridViewMode: browse.gridViewMode,
             showBrowseSidebar: showBrowseSidebar,
@@ -1709,6 +1904,9 @@ final class AppState {
         }
         if let listingPath = env["MEDDRA_INITIAL_LISTING"], !listingPath.isEmpty {
             let url = URL(fileURLWithPath: listingPath)
+            if env["MEDDRA_INITIAL_TAB"] == nil {
+                activeTab = .coding
+            }
             await importListing(url: url, openMapperIfNeeded: false, autoExtractDemo: true)
             if coding.session != nil {
                 await runBatchSuggestions()
@@ -1722,7 +1920,7 @@ final class AppState {
     private func applyDemoCodingStates() async {
         guard let session = coding.session, let reader = activeReader else { return }
         _ = try? await session.acceptExactMatches()
-        await coding.refreshFromSession(reader: reader)
+        await coding.refreshFromSession(reader: reader, currentIdentity: { [weak self] in self?.activeIdentity })
         let models = coding.allCachedModels()
         if let mod = models.first(where: { !$0.isCompound && $0.isEligibleForExact == false && $0.topHit?.term.current == true }),
            let hit = mod.topHit {
@@ -1738,7 +1936,7 @@ final class AppState {
             )
             coding.selectedTermID = compoundModel.id
         }
-        await coding.refreshFromSession(reader: reader)
+        await coding.refreshFromSession(reader: reader, currentIdentity: { [weak self] in self?.activeIdentity })
     }
 
     // MARK: Dictionary Discovery & Selection
@@ -1774,10 +1972,37 @@ final class AppState {
         Task { await scanRoots(autoSelectPreferredVersion: selectedRelease?.version) }
     }
 
+    private func deactivateActiveDictionary() {
+        cancelBuild()
+        coding.cancelColumnMapper()
+        coding.cancelSuggestion()
+        search.cancel()
+        search.searchGeneration &+= 1
+        activeReader = nil
+        searchEngine = nil
+        selectedRelease = nil
+        pendingRelease = nil
+        search.response = nil
+        search.advancedHits = []
+        search.socChoices = []
+        search.activeSelection = nil
+        search.selectedTermID = nil
+        browse.roots = []
+        browse.flattenedRows = []
+        browse.gridPage = nil
+        browse.smqHits = []
+        browse.selectedSMQ = nil
+        browse.smqMembersPage = nil
+        inspectorSelection = nil
+        navigationBackStack.removeAll()
+        navigationForwardStack.removeAll()
+    }
+
     func scanRoots(autoSelectPreferredVersion: String? = nil) async {
         guard !roots.isEmpty else {
             releases = []
             discoveryWarnings = []
+            deactivateActiveDictionary()
             return
         }
         isScanning = true
@@ -1796,6 +2021,11 @@ final class AppState {
             discoveryWarnings.append("目录扫描达到上限（4,000 个目录），建议直接选择更具体的 MedDRA 文件夹。")
         }
 
+        if releases.isEmpty {
+            deactivateActiveDictionary()
+            return
+        }
+
         if let preferred = autoSelectPreferredVersion,
            let matched = releases.first(where: { $0.version == preferred }) {
             selectRelease(matched)
@@ -1806,6 +2036,8 @@ final class AppState {
         } else if let current = selectedRelease,
                   let updated = releases.first(where: { $0.version == current.version && $0.sourceSignature == current.sourceSignature }) {
             selectedRelease = updated
+        } else if let fallback = releases.first(where: \.isBilingual) ?? releases.first {
+            selectRelease(fallback)
         }
     }
 
@@ -1815,8 +2047,9 @@ final class AppState {
         let gen = buildGeneration
         search.cancel()
         coding.cancelSuggestion()
+        coding.cancelColumnMapper()
         buildError = nil
-        selectedRelease = release
+        pendingRelease = release
         isBuildingIndex = true
         buildProgress = UIBuildProgress(stage: "正在校验词典来源…", fraction: 0.05)
 
@@ -1834,6 +2067,7 @@ final class AppState {
             } catch is CancellationError {
                 await MainActor.run {
                     guard self.buildGeneration == gen else { return }
+                    self.pendingRelease = nil
                     self.isBuildingIndex = false
                     self.buildProgress = nil
                     self.showToast("已取消构建索引", severity: .p2)
@@ -1841,6 +2075,7 @@ final class AppState {
             } catch {
                 await MainActor.run {
                     guard self.buildGeneration == gen else { return }
+                    self.pendingRelease = nil
                     self.isBuildingIndex = false
                     self.buildProgress = nil
                     self.buildError = self.friendlyCoreError(error)
@@ -1854,10 +2089,15 @@ final class AppState {
         buildTask?.cancel()
         buildGeneration &+= 1
         buildTask = nil
+        pendingRelease = nil
+        isBuildingIndex = false
+        buildProgress = nil
     }
 
     private func finishActivating(release: MedDRARelease, reader: Mdx2Reader, generation: UInt64) async {
         guard buildGeneration == generation else { return }
+        selectedRelease = release
+        pendingRelease = nil
         activeReader = reader
         searchEngine = SearchEngine(reader: reader)
         isBuildingIndex = false
@@ -1873,7 +2113,7 @@ final class AppState {
 
         if let session = coding.session {
             await session.updateActiveDictionary(reader)
-            await coding.refreshFromSession(reader: reader)
+            await coding.refreshFromSession(reader: reader, currentIdentity: { [weak self] in self?.activeIdentity })
         }
 
         cachedVersions = await library.cachedVersions
@@ -1950,20 +2190,26 @@ final class AppState {
             search.selectedTermID = nil
             search.isSearching = false
             search.elapsedMs = 0
+            if activeTab == .search {
+                inspectorSelection = nil
+            }
             return
         }
         search.searchTask = Task {
             try? await Task.sleep(for: .milliseconds(150))
             guard !Task.isCancelled else { return }
-            await self.performSearchImmediate(query: trimmed)
+            await self.performSearchImmediate(query: trimmed, explicitSubmit: false)
         }
     }
 
-    func performSearchImmediate(query: String) async {
+    func performSearchImmediate(query: String, explicitSubmit: Bool = false) async {
         guard let engine = searchEngine, let expectedIdentity = activeIdentity else { return }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             search.response = nil
+            if activeTab == .search {
+                inspectorSelection = nil
+            }
             return
         }
         search.searchGeneration &+= 1
@@ -1984,10 +2230,22 @@ final class AppState {
            let exact = resp.hits.first(where: { $0.term.codeText == trimmed }) {
             search.selectHit(termID: exact.term.id)
             inspect(term: exact.term)
-        } else if let first = resp.hits.first,
-                  search.selectedTermID == nil || !resp.hits.contains(where: { $0.term.id == search.selectedTermID }) {
-            search.selectHit(termID: first.term.id)
-            inspect(term: first.term, recordHistoryEntry: false)
+        } else if case .term(let current)? = inspectorSelection,
+                  resp.hits.contains(where: { $0.term.id == current.id }) {
+            // Preserve user's active inspector term (and its path filter / scroll) during live typing.
+            search.selectHit(termID: current.id)
+        } else if let first = resp.hits.first {
+            if explicitSubmit || search.selectedTermID == nil || !resp.hits.contains(where: { $0.term.id == search.selectedTermID }) {
+                search.selectHit(termID: first.term.id)
+                inspect(term: first.term, recordHistoryEntry: false)
+            }
+        } else if let firstSMQ = resp.smqs.first {
+            search.selectSMQ(code: firstSMQ.code)
+            inspect(smq: firstSMQ, recordHistoryEntry: false)
+        } else if activeTab == .search {
+            search.activeSelection = nil
+            search.selectedTermID = nil
+            inspectorSelection = nil
         }
         if trimmed.count >= 2 {
             recordHistory(kind: .search, title: trimmed, subtitle: "临床检索 · \(resp.hits.count) 条")
@@ -2169,57 +2427,75 @@ final class AppState {
             showToast("请先载入 MedDRA 词典版本", severity: .p2)
             return
         }
+        coding.cancelActiveImportOperation()
+        let gen = coding.importGeneration
+        let expectedIdentity = DictionaryIdentity(reader: reader)
         coding.isImporting = true
         coding.diagnosticBanner = nil
         coding.cancelSuggestion()
-        let didAccess = url.startAccessingSecurityScopedResource()
-        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let doc = try await Task.detached(priority: .userInitiated) {
-                try ListingParser.parse(url: url)
-            }.value
-            coding.document = doc
-            coding.lastListingURL = url
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let doc = try await Task.detached(priority: .userInitiated) {
+                    try ListingParser.parse(url: url)
+                }.value
+                guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
+                self.coding.document = doc
+                self.coding.pendingDocumentURL = url
+                self.coding.mapperMode = .newImport
 
-            let needsMapper = !autoExtractDemo && (
-                openMapperIfNeeded ||
-                doc.suggestedColumns.isEmpty ||
-                doc.summaries.contains(where: \.requiresHeaderConfirmation) ||
-                doc.summaries.contains(where: { !$0.headersVerified })
-            )
-            if needsMapper {
-                coding.isImporting = false
-                coding.showColumnMapper = true
-                if doc.suggestedColumns.isEmpty {
-                    showToast("未自动识别到待编码列，请在列映射中手动指定", severity: .p2)
+                let needsMapper = !autoExtractDemo && (
+                    openMapperIfNeeded ||
+                    doc.suggestedColumns.isEmpty ||
+                    doc.summaries.contains(where: \.requiresHeaderConfirmation) ||
+                    doc.summaries.contains(where: { !$0.headersVerified })
+                )
+                if needsMapper {
+                    self.coding.isImporting = false
+                    self.coding.showColumnMapper = true
+                    if doc.suggestedColumns.isEmpty {
+                        self.showToast("未自动识别到待编码列，请在列映射中手动指定", severity: .p2)
+                    }
+                    return
                 }
-                return
-            }
 
-            let targetSheets = Set(doc.suggestedColumns.map(\.sheetName).isEmpty ? doc.summaries.prefix(1).map(\.name) : doc.suggestedColumns.map(\.sheetName))
-            let prepared = try await Task.detached(priority: .userInitiated) {
-                try ListingParser.prepareSelection(doc, sheetNames: targetSheets)
-            }.value
-            let extraction = try await Task.detached(priority: .userInitiated) {
-                try ListingParser.extract(prepared, columnOverrides: prepared.suggestedColumns, selectedMetaColumns: prepared.suggestedMetaColumns)
-            }.value
-            let session = try CodingSession(listing: extraction, reader: reader)
-            coding.resetSessionUI()
-            coding.session = session
-            coding.document = nil // Release workbook memory promptly after extraction.
-            coding.isImporting = false
-            await coding.refreshFromSession(reader: reader)
-            coding.selectedTermID = coding.pagedRows.first?.id
-            showToast("已导入 \(extraction.terms.count) 条唯一术语（共 \(extraction.occurrenceCount) 处出现）", severity: .ok)
-        } catch {
-            coding.isImporting = false
-            coding.diagnosticBanner = (
-                title: "导入 Data Listing 失败",
-                detail: "\(error.localizedDescription)\n请确认文件未加密、未损坏且编码列不包含 Excel 错误值（如 #N/A、#REF!）。",
-                severity: .p0
-            )
-            showToast("导入失败", severity: .p0)
+                let targetSheets = Set(doc.suggestedColumns.map(\.sheetName).isEmpty ? doc.summaries.prefix(1).map(\.name) : doc.suggestedColumns.map(\.sheetName))
+                let prepared = try await Task.detached(priority: .userInitiated) {
+                    try ListingParser.prepareSelection(doc, sheetNames: targetSheets)
+                }.value
+                guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
+                let extraction = try await Task.detached(priority: .userInitiated) {
+                    try ListingParser.extract(prepared, columnOverrides: prepared.suggestedColumns, selectedMetaColumns: prepared.suggestedMetaColumns)
+                }.value
+                guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
+                let session = try CodingSession(listing: extraction, reader: reader)
+                self.coding.resetSessionUI()
+                self.coding.session = session
+                self.coding.document = nil
+                self.coding.pendingDocumentURL = nil
+                self.coding.lastListingURL = url
+                self.coding.isImporting = false
+                await self.coding.refreshFromSession(reader: reader, currentIdentity: { [weak self] in self?.activeIdentity })
+                self.coding.selectedTermID = self.coding.pagedRows.first?.id
+                self.showToast("已导入 \(extraction.terms.count) 条唯一术语（共 \(extraction.occurrenceCount) 处出现）", severity: .ok)
+            } catch is CancellationError {
+                guard self.coding.importGeneration == gen else { return }
+                self.coding.isImporting = false
+            } catch {
+                guard self.coding.importGeneration == gen else { return }
+                self.coding.isImporting = false
+                self.coding.diagnosticBanner = (
+                    title: "导入 Data Listing 失败",
+                    detail: "\(error.localizedDescription)\n请确认文件未加密、未损坏且编码列不包含 Excel 错误值（如 #N/A、#REF!）。",
+                    severity: .p0
+                )
+                self.showToast("导入失败", severity: .p0)
+            }
         }
+        coding.activeImportTask = task
+        await task.value
     }
 
     func reopenColumnMapperFromFile() async {
@@ -2227,39 +2503,66 @@ final class AppState {
             showToast("当前会话来自草稿包，请重新导入源表格以调整列映射", severity: .p2)
             return
         }
+        guard let reader = activeReader else { return }
         guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "重配列映射") else { return }
+        coding.cancelActiveImportOperation()
+        let gen = coding.importGeneration
+        let expectedIdentity = DictionaryIdentity(reader: reader)
         coding.isImporting = true
-        let didAccess = url.startAccessingSecurityScopedResource()
-        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let doc = try await Task.detached(priority: .userInitiated) {
-                try ListingParser.parse(url: url)
-            }.value
-            coding.document = doc
-            coding.isImporting = false
-            coding.showColumnMapper = true
-        } catch {
-            coding.isImporting = false
-            coding.diagnosticBanner = (
-                title: "重新读取源表格失败",
-                detail: error.localizedDescription,
-                severity: .p0
-            )
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let doc = try await Task.detached(priority: .userInitiated) {
+                    try ListingParser.parse(url: url)
+                }.value
+                guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
+                self.coding.document = doc
+                self.coding.pendingDocumentURL = url
+                self.coding.mapperMode = .reconfigureCurrentFile
+                self.coding.isImporting = false
+                self.coding.showColumnMapper = true
+            } catch is CancellationError {
+                guard self.coding.importGeneration == gen else { return }
+                self.coding.isImporting = false
+            } catch {
+                guard self.coding.importGeneration == gen else { return }
+                self.coding.isImporting = false
+                self.coding.diagnosticBanner = (
+                    title: "重新读取源表格失败",
+                    detail: error.localizedDescription,
+                    severity: .p0
+                )
+            }
         }
+        coding.activeImportTask = task
+        await task.value
     }
 
     func prepareSelectedSheets(_ sheetNames: Set<String>) async -> ListingDocument? {
-        guard let doc = coding.document else { return nil }
+        guard let doc = coding.document, let expectedIdentity = activeIdentity else { return nil }
+        coding.importGeneration &+= 1
+        coding.activeImportTask?.cancel()
+        let gen = coding.importGeneration
         coding.isPreparingSelection = true
-        defer { coding.isPreparingSelection = false }
+        let task = Task.detached(priority: .userInitiated) {
+            try ListingParser.prepareSelection(doc, sheetNames: sheetNames)
+        }
+        coding.activeImportTask = Task { _ = try? await task.value }
         do {
-            let prepared = try await Task.detached(priority: .userInitiated) {
-                try ListingParser.prepareSelection(doc, sheetNames: sheetNames)
-            }.value
+            let prepared = try await task.value
+            guard !Task.isCancelled, coding.importGeneration == gen, activeIdentity == expectedIdentity else { return nil }
+            coding.isPreparingSelection = false
             coding.document = prepared
             showToast("已完成 \(sheetNames.count) 个工作表的完整表头与隐私复核", severity: .ok)
             return prepared
+        } catch is CancellationError {
+            if coding.importGeneration == gen { coding.isPreparingSelection = false }
+            return nil
         } catch {
+            guard coding.importGeneration == gen else { return nil }
+            coding.isPreparingSelection = false
             coding.diagnosticBanner = (
                 title: "表头校验失败",
                 detail: "\(error.localizedDescription)\n请检查所选工作表是否超过解压上限或包含不安全内容。",
@@ -2272,31 +2575,51 @@ final class AppState {
 
     func applyColumnMapping(overrides: [ColumnOverride], metaColumns: [ColumnReference]) async {
         guard let doc = coding.document, let reader = activeReader else { return }
+        let expectedIdentity = DictionaryIdentity(reader: reader)
+        let pendingURL = coding.pendingDocumentURL
+        coding.importGeneration &+= 1
+        coding.activeImportTask?.cancel()
+        let gen = coding.importGeneration
         coding.isImporting = true
         coding.cancelSuggestion()
-        do {
-            let extraction = try await Task.detached(priority: .userInitiated) {
-                try ListingParser.extract(doc, columnOverrides: overrides, selectedMetaColumns: metaColumns)
-            }.value
-            let session = try CodingSession(listing: extraction, reader: reader)
-            coding.resetSessionUI()
-            coding.session = session
-            coding.document = nil // Release workbook once extraction succeeds.
-            coding.showColumnMapper = false
-            coding.isImporting = false
-            coding.diagnosticBanner = nil
-            await coding.refreshFromSession(reader: reader)
-            coding.selectedTermID = coding.pagedRows.first?.id
-            showToast("列映射已应用：共提取 \(extraction.terms.count) 条唯一术语", severity: .ok)
-        } catch {
-            coding.isImporting = false
-            coding.diagnosticBanner = (
-                title: "提取术语失败",
-                detail: error.localizedDescription,
-                severity: .p0
-            )
-            showToast("提取失败", severity: .p0)
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let extraction = try await Task.detached(priority: .userInitiated) {
+                    try ListingParser.extract(doc, columnOverrides: overrides, selectedMetaColumns: metaColumns)
+                }.value
+                guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
+                let session = try CodingSession(listing: extraction, reader: reader)
+                self.coding.resetSessionUI()
+                self.coding.session = session
+                self.coding.document = nil
+                if let pendingURL {
+                    self.coding.lastListingURL = pendingURL
+                }
+                self.coding.pendingDocumentURL = nil
+                self.coding.mapperMode = .newImport
+                self.coding.showColumnMapper = false
+                self.coding.isImporting = false
+                self.coding.diagnosticBanner = nil
+                await self.coding.refreshFromSession(reader: reader, currentIdentity: { [weak self] in self?.activeIdentity })
+                self.coding.selectedTermID = self.coding.pagedRows.first?.id
+                self.showToast("列映射已应用：共提取 \(extraction.terms.count) 条唯一术语", severity: .ok)
+            } catch is CancellationError {
+                guard self.coding.importGeneration == gen else { return }
+                self.coding.isImporting = false
+            } catch {
+                guard self.coding.importGeneration == gen else { return }
+                self.coding.isImporting = false
+                self.coding.diagnosticBanner = (
+                    title: "提取术语失败",
+                    detail: error.localizedDescription,
+                    severity: .p0
+                )
+                self.showToast("提取失败", severity: .p0)
+            }
         }
+        coding.activeImportTask = task
+        await task.value
     }
 
     func runBatchSuggestions() async {
@@ -2314,7 +2637,7 @@ final class AppState {
                     }
                 }
                 guard self.coding.session === session, self.activeIdentity == expectedIdentity else { return }
-                await self.coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: true)
+                await self.coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: true, currentIdentity: { [weak self] in self?.activeIdentity })
                 await MainActor.run {
                     self.coding.isSuggesting = false
                     self.coding.suggestionProgress = nil
@@ -2322,7 +2645,7 @@ final class AppState {
                 }
             } catch is CancellationError {
                 if self.coding.session === session {
-                    await self.coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: true)
+                    await self.coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: true, currentIdentity: { [weak self] in self?.activeIdentity })
                 }
                 await MainActor.run {
                     self.coding.isSuggesting = false
@@ -2351,7 +2674,7 @@ final class AppState {
         do {
             try await session.applyDecision(termID: termID, input: input)
             coding.humanEditRevision += 1
-            await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false)
+            await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false, currentIdentity: { [weak self] in self?.activeIdentity })
             if let toastMessage { showToast(toastMessage, severity: .ok) }
             return true
         } catch {
@@ -2365,11 +2688,15 @@ final class AppState {
         guard let session = coding.session, let reader = activeReader else { return }
         let ids = Array(coding.selectedRowIDs)
         guard !ids.isEmpty else { return }
+        if state == .accepted {
+            await executeBatchAcceptExact(termIDs: ids)
+            return
+        }
         do {
             try await session.applyBatchDecision(termIDs: ids, input: DecisionInput(state: state, note: note))
             coding.humanEditRevision += 1
             coding.selectedRowIDs.removeAll()
-            await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false)
+            await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false, currentIdentity: { [weak self] in self?.activeIdentity })
             showToast("已批量更新 \(ids.count) 条记录为「\(state.shortLabelZh)」", severity: .ok)
         } catch {
             coding.diagnosticBanner = (title: "批量操作失败（整批未变更）", detail: error.localizedDescription, severity: .p1)
@@ -2384,7 +2711,7 @@ final class AppState {
             coding.lastBatchResult = result
             if result.acceptedCount > 0 { coding.humanEditRevision += 1 }
             if termIDs != nil { coding.selectedRowIDs.removeAll() }
-            await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false)
+            await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false, currentIdentity: { [weak self] in self?.activeIdentity })
             showToast("批量接受完成：已接受 \(result.acceptedCount) 条，跳过 \(result.skipped.count) 条", severity: result.acceptedCount > 0 ? .ok : .p2)
         } catch {
             coding.diagnosticBanner = (title: "批量接受失败", detail: error.localizedDescription, severity: .p0)
@@ -2440,6 +2767,9 @@ final class AppState {
             showToast("请先载入 MedDRA 词典版本", severity: .p2)
             return
         }
+        coding.cancelActiveImportOperation()
+        let gen = coding.importGeneration
+        let expectedIdentity = DictionaryIdentity(reader: reader)
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         do {
@@ -2448,26 +2778,32 @@ final class AppState {
                 currentRelease: reader.dictionaryVersion,
                 currentSignature: reader.sourceSignature
             )
+            guard !Task.isCancelled, coding.importGeneration == gen, activeIdentity == expectedIdentity else { return }
             switch result {
             case .ready(let pack):
                 let restored = try CodingSession(draft: pack, reader: reader)
                 coding.resetSessionUI()
                 coding.session = restored
                 coding.document = nil
+                coding.pendingDocumentURL = nil
                 coding.lastListingURL = nil
                 coding.diagnosticBanner = nil
-                await coding.refreshFromSession(reader: reader)
+                coding.draftMismatch = nil
+                await coding.refreshFromSession(reader: reader, currentIdentity: { [weak self] in self?.activeIdentity })
                 coding.selectedTermID = coding.pagedRows.first?.id
                 activeTab = .coding
                 showToast("草稿包已恢复（绑定 MedDRA \(pack.dictionaryVersion)）", severity: .ok)
             case .versionMismatch(let info):
-                coding.draftMismatch = (info, true)
+                coding.draftMismatch = DraftMismatchContext(mismatch: info, isVersionMismatch: true, sourceURL: url)
                 activeTab = .coding
             case .signatureMismatch(let info):
-                coding.draftMismatch = (info, false)
+                coding.draftMismatch = DraftMismatchContext(mismatch: info, isVersionMismatch: false, sourceURL: url)
                 activeTab = .coding
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard coding.importGeneration == gen else { return }
             coding.diagnosticBanner = (
                 title: "载入审阅草稿失败",
                 detail: "\(error.localizedDescription)\n请检查 JSON 文件是否完整且符合 Schema 1 规范。",
@@ -2477,6 +2813,25 @@ final class AppState {
         }
     }
 
+    func switchBackAndReloadDraft(_ ctx: DraftMismatchContext) async -> Bool {
+        let pack = ctx.mismatch.pack
+        guard let target = releases.first(where: { $0.version == pack.dictionaryVersion && $0.sourceSignature == pack.sourceSignature })
+                ?? releases.first(where: { $0.version == pack.dictionaryVersion }) else {
+            showToast("当前词典目录中未找到 MedDRA \(pack.dictionaryVersion)", severity: .p1)
+            return false
+        }
+        selectRelease(target)
+        await buildTask?.value
+        guard let identity = activeIdentity,
+              identity.version == pack.dictionaryVersion,
+              identity.sourceSignature == pack.sourceSignature else {
+            showToast("已切换版本但签名仍不一致，未自动套用旧草稿", severity: .p1)
+            return false
+        }
+        await loadDraftPack(url: ctx.sourceURL)
+        return true
+    }
+
     func restartFromMismatchDraft(_ pack: DraftPack) async {
         guard let reader = activeReader else { return }
         do {
@@ -2484,8 +2839,9 @@ final class AppState {
             coding.resetSessionUI()
             coding.session = session
             coding.document = nil
+            coding.pendingDocumentURL = nil
             coding.draftMismatch = nil
-            await coding.refreshFromSession(reader: reader)
+            await coding.refreshFromSession(reader: reader, currentIdentity: { [weak self] in self?.activeIdentity })
             coding.selectedTermID = coding.pagedRows.first?.id
             showToast("已保留原话并重置为待审，绑定当前 MedDRA \(reader.dictionaryVersion)", severity: .p3)
         } catch {
@@ -2493,8 +2849,19 @@ final class AppState {
         }
     }
 
+    private func verifyExportIdentity(for session: CodingSession) -> Bool {
+        guard coding.session === session,
+              let active = activeIdentity,
+              let bound = coding.boundDictionary,
+              active == bound else {
+            showToast("活动词典版本已变化，请切回绑定版本后再导出", severity: .p0)
+            return false
+        }
+        return true
+    }
+
     func exportBundle() {
-        guard let session = coding.session else { return }
+        guard let session = coding.session, verifyExportIdentity(for: session) else { return }
         let panel = NSSavePanel()
         let baseName = (coding.sourceFilename as NSString).deletingPathExtension
         let ver = coding.boundDictionary?.version ?? ""
@@ -2503,6 +2870,7 @@ final class AppState {
         panel.message = "将在指定位置创建新文件夹，包含 coded.csv、exceptions.csv 与 manifest.json，不会覆盖已有目录。"
         panel.prompt = "导出包"
         if panel.runModal() == .OK, let url = panel.url {
+            guard verifyExportIdentity(for: session) else { return }
             Task {
                 do {
                     let bundle = try await session.exportBundle(to: url)
@@ -2521,7 +2889,7 @@ final class AppState {
     }
 
     func exportCodedCSV() {
-        guard let session = coding.session else { return }
+        guard let session = coding.session, verifyExportIdentity(for: session) else { return }
         let panel = NSSavePanel()
         let baseName = (coding.sourceFilename as NSString).deletingPathExtension
         let ver = coding.boundDictionary?.version ?? ""
@@ -2529,9 +2897,12 @@ final class AppState {
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.title = "导出正式编码清单 CSV"
         if panel.runModal() == .OK, let url = panel.url {
+            guard verifyExportIdentity(for: session) else { return }
             Task {
                 do {
                     let data = try await session.exportCodedCSV()
+                    let stillValid = await MainActor.run { self.verifyExportIdentity(for: session) }
+                    guard stillValid else { return }
                     try data.write(to: url, options: .atomic)
                     await MainActor.run {
                         self.coding.showExportSummarySheet = false
@@ -2548,7 +2919,7 @@ final class AppState {
     }
 
     func exportExceptionsCSV() {
-        guard let session = coding.session else { return }
+        guard let session = coding.session, verifyExportIdentity(for: session) else { return }
         let panel = NSSavePanel()
         let baseName = (coding.sourceFilename as NSString).deletingPathExtension
         let ver = coding.boundDictionary?.version ?? ""
@@ -2556,9 +2927,12 @@ final class AppState {
         panel.allowedContentTypes = [.commaSeparatedText]
         panel.title = "导出异常与复合拆分清单 CSV"
         if panel.runModal() == .OK, let url = panel.url {
+            guard verifyExportIdentity(for: session) else { return }
             Task {
                 do {
                     let data = try await session.exportExceptionsCSV()
+                    let stillValid = await MainActor.run { self.verifyExportIdentity(for: session) }
+                    guard stillValid else { return }
                     try data.write(to: url, options: .atomic)
                     await MainActor.run {
                         self.coding.showExportSummarySheet = false

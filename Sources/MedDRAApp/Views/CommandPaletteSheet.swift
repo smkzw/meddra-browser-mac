@@ -91,29 +91,29 @@ struct CommandPaletteSheet: View {
 
                         sectionTitle("切换工作区与快捷动作")
                         paletteRow("临床多维检索", shortcut: "⌘1", icon: "magnifyingglass") {
-                            appState.activeTab = .search; dismiss()
+                            appState.switchWorkspace(to: .search); dismiss()
                         }
                         paletteRow("官方序 5 级树与 SMQ 浏览", shortcut: "⌘2", icon: "list.bullet.indent") {
-                            appState.activeTab = .browse; dismiss()
+                            appState.switchWorkspace(to: .browse); dismiss()
                         }
                         paletteRow("Data Listing 批量编码工作台", shortcut: "⌘3", icon: "tablecells.badge.ellipsis") {
-                            appState.activeTab = .coding; dismiss()
+                            appState.switchWorkspace(to: .coding); dismiss()
                         }
                         paletteRow("导入 Data Listing 文件…", shortcut: "⌘I", icon: "square.and.arrow.down") {
-                            appState.activeTab = .coding; dismiss(); appState.importListingFile()
+                            appState.switchWorkspace(to: .coding); dismiss(); appState.importListingFile()
                         }
                         paletteRow("打开收藏夹", shortcut: "⌘4", icon: "bookmark") {
-                            appState.binHistoryTab = .bin; appState.showBinAndHistory = true; dismiss()
+                            appState.openRootSheet(.binAndHistory, binTab: .bin)
                         }
                         paletteRow("打开操作历史（当前会话）", shortcut: "⌘5", icon: "clock.arrow.circlepath") {
-                            appState.binHistoryTab = .history; appState.showBinAndHistory = true; dismiss()
+                            appState.openRootSheet(.binAndHistory, binTab: .history)
                         }
                         paletteRow("切换浅色 / 深色外观", shortcut: "⌘⇧L", icon: palette.isDark ? "sun.max" : "moon.stars") {
                             appState.toggleLightDarkAppearance(currentResolvedScheme: palette.scheme)
                             dismiss()
                         }
                         paletteRow("打开设置与临床规则检视器", shortcut: "⌘,", icon: "gearshape") {
-                            appState.showSettings = true; dismiss()
+                            appState.openRootSheet(.settings)
                         }
                     }
                     .padding(12)
@@ -124,6 +124,16 @@ struct CommandPaletteSheet: View {
                     }
                 }
             }
+        }
+        .background {
+            // Native SwiftUI Cmd+Return equivalent (does not rely on NSApp.currentEvent inside .onSubmit).
+            Button("") {
+                handleSubmit(locateInTree: true)
+            }
+            .keyboardShortcut(.return, modifiers: .command)
+            .opacity(0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
         .frame(width: 600, height: 450)
         .background(palette.canvas)
@@ -199,8 +209,10 @@ struct CommandPaletteSheet: View {
             appState.inspect(term: term)
             appState.coding.showEmbeddedInspector = true
         } else {
-            appState.search.selectHit(termID: term.id, scroll: true)
+            appState.search.mode = .clinical
+            appState.search.query = term.codeText
             appState.inspect(term: term)
+            Task { await appState.performSearchImmediate(query: term.codeText, explicitSubmit: true) }
         }
         dismiss()
     }
@@ -208,8 +220,7 @@ struct CommandPaletteSheet: View {
     private func handleSubmit(locateInTree: Bool) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
-        let cmdHeld = NSApp.currentEvent?.modifierFlags.contains(.command) == true
-        let forceTree = locateInTree || cmdHeld
+        let forceTree = locateInTree
 
         if q.count == 8, q.allSatisfy(\.isNumber), let code = UInt32(q),
            let term = appState.activeReader?.terms(code: code).first {
@@ -219,9 +230,9 @@ struct CommandPaletteSheet: View {
         if quickHits.indices.contains(highlightedIndex) {
             openTermPreservingWorkspace(quickHits[highlightedIndex].term, forceTree: forceTree)
         } else {
-            appState.activeTab = .search
+            appState.switchWorkspace(to: .search)
             appState.search.query = q
-            Task { await appState.performSearchImmediate(query: q) }
+            Task { await appState.performSearchImmediate(query: q, explicitSubmit: true) }
             dismiss()
         }
     }

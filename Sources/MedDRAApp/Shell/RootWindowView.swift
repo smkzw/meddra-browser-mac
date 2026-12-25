@@ -50,6 +50,20 @@ struct RootWindowView: View {
                 }
             }
             .ignoresSafeArea(.container, edges: .top)
+            .sheet(item: $appState.activeRootSheet) { sheet in
+                Group {
+                    switch sheet {
+                    case .commandPalette:
+                        CommandPaletteSheet(appState: appState)
+                    case .binAndHistory:
+                        BinAndHistorySheet(appState: appState)
+                    case .settings:
+                        SettingsSheet(appState: appState)
+                    }
+                }
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
+            }
 
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: AppPalette.radiusLG, style: .continuous)
@@ -97,21 +111,6 @@ struct RootWindowView: View {
                 }
             }
             return true
-        }
-        .sheet(isPresented: $appState.showCommandPalette) {
-            CommandPaletteSheet(appState: appState)
-                .environment(\.palette, palette)
-                .preferredColorScheme(appState.preferredColorScheme)
-        }
-        .sheet(isPresented: $appState.showBinAndHistory) {
-            BinAndHistorySheet(appState: appState)
-                .environment(\.palette, palette)
-                .preferredColorScheme(appState.preferredColorScheme)
-        }
-        .sheet(isPresented: $appState.showSettings) {
-            SettingsSheet(appState: appState)
-                .environment(\.palette, palette)
-                .preferredColorScheme(appState.preferredColorScheme)
         }
         .task {
             appState.bootstrapIfNeeded()

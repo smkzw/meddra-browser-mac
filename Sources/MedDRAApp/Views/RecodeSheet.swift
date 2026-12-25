@@ -45,6 +45,7 @@ struct RecodeSheet: View {
                 GhostActionButton(icon: "xmark", help: "关闭") { dismiss() }
             }
             .padding(16)
+            .fixedSize(horizontal: false, vertical: true)
 
             Divider().overlay(palette.borderSubtle)
 
@@ -54,7 +55,7 @@ struct RecodeSheet: View {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(queryFocused ? palette.primary : palette.inkMuted)
-                    TextField("搜索当前有效 LLT（↑/↓ 选择，⌘↵ 保存）", text: $query)
+                    TextField("搜索当前有效 LLT（↑/↓ 选择，↵ 选中，⌘↵ 保存）", text: $query)
                         .textFieldStyle(.plain)
                         .font(AppPalette.bodyFont())
                         .focused($queryFocused)
@@ -76,9 +77,7 @@ struct RecodeSheet: View {
                             return .ignored
                         }
                         .onSubmit {
-                            if canSave && !isSaving {
-                                saveRecode()
-                            } else if candidates.indices.contains(highlightedIndex) {
+                            if candidates.indices.contains(highlightedIndex) {
                                 selectedCandidate = candidates[highlightedIndex]
                             }
                         }
@@ -123,14 +122,32 @@ struct RecodeSheet: View {
                                                 Text(cand.term.codeText)
                                                     .font(AppPalette.codeFont(size: 11.5))
                                                     .foregroundStyle(palette.inkMuted)
-                                                VStack(alignment: .leading, spacing: 1) {
-                                                    Text(cand.term.displayPrimary(language: appState.language))
-                                                        .font(AppPalette.compactFont(weight: .semibold))
-                                                        .foregroundStyle(palette.inkPrimary)
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    HStack(spacing: 6) {
+                                                        Text(cand.term.displayPrimary(language: appState.language))
+                                                            .font(AppPalette.compactFont(weight: .semibold))
+                                                            .foregroundStyle(palette.inkPrimary)
+                                                            .lineLimit(1)
+                                                        if let sec = cand.term.displaySecondary(language: appState.language) {
+                                                            Text(sec)
+                                                                .font(.system(size: 10.5))
+                                                                .foregroundStyle(palette.inkMuted)
+                                                                .lineLimit(1)
+                                                        } else if !cand.term.en.isEmpty && appState.language == .zh {
+                                                            let dupCount = candidates.filter { $0.term.zh == cand.term.zh }.count
+                                                            if dupCount > 1 {
+                                                                Text(cand.term.en)
+                                                                    .font(.system(size: 10.5))
+                                                                    .foregroundStyle(palette.inkMuted)
+                                                                    .lineLimit(1)
+                                                            }
+                                                        }
+                                                    }
                                                     if let pt = appState.activeReader?.term(code: cand.term.parentPT, level: .pt) {
                                                         Text("父 PT：\(pt.codeText) \(pt.displayPrimary(language: appState.language))")
                                                             .font(.system(size: 10.5))
                                                             .foregroundStyle(palette.inkMuted)
+                                                            .lineLimit(1)
                                                     }
                                                 }
                                                 Spacer()
@@ -145,7 +162,9 @@ struct RecodeSheet: View {
                                         }
                                         .buttonStyle(.plain)
                                         .id("rc:\(idx)")
-                                        Divider().overlay(palette.borderSubtle)
+                                        if idx < candidates.count - 1 {
+                                            Divider().overlay(palette.borderSubtle)
+                                        }
                                     }
                                 }
                             }
@@ -157,7 +176,7 @@ struct RecodeSheet: View {
                         }
                     }
                 }
-                .frame(height: 256)
+                .frame(minHeight: 160, maxHeight: 256)
 
                 // Selected summary + mandatory note for compound
                 VStack(alignment: .leading, spacing: 6) {
@@ -168,13 +187,15 @@ struct RecodeSheet: View {
                                 .font(AppPalette.compactFont(weight: .medium))
                                 .foregroundStyle(palette.inkMuted)
                             LevelBadge(level: .llt)
-                            Text("\(cand.term.codeText) \(cand.term.displayPrimary(language: appState.language))")
+                            Text("\(cand.term.codeText) \(cand.term.singleLineName(language: appState.language))")
                                 .font(AppPalette.compactFont(weight: .semibold))
                                 .foregroundStyle(palette.primary)
+                                .lineLimit(1)
                             if let pt = parentPT {
-                                Text("→ 父 PT \(pt.codeText)")
+                                Text("→ PT \(pt.codeText)")
                                     .font(AppPalette.codeFont(size: 11))
                                     .foregroundStyle(palette.inkBody)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                             Spacer()
                         }
@@ -214,8 +235,10 @@ struct RecodeSheet: View {
             }
             .padding(14)
             .background(palette.dataSubtle)
+            .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(width: 720, height: 556)
+        .frame(width: 720)
+        .frame(minHeight: 600, maxHeight: 640)
         .background(palette.canvas)
         .onAppear {
             isCompound = target.suggestion?.compoundAlert != nil

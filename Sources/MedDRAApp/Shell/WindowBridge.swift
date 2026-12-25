@@ -53,6 +53,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 final class MainWindowDelegate: NSObject, NSWindowDelegate {
     weak var appState: AppState?
+    var onLayoutChange: ((NSWindow) -> Void)?
+
+    func windowDidResize(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { onLayoutChange?(window) }
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { onLayoutChange?(window) }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { onLayoutChange?(window) }
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { onLayoutChange?(window) }
+    }
+
+    func windowWillBeginSheet(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { onLayoutChange?(window) }
+    }
+
+    func windowDidEndSheet(_ notification: Notification) {
+        if let window = notification.object as? NSWindow {
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window else { return }
+                self.onLayoutChange?(window)
+            }
+        }
+    }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let state = appState, MainActor.assumeIsolated({ state.coding.hasUnsavedHumanEdits }) else {
@@ -68,7 +98,7 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
     }
 }
 
-/// Transparent titlebar drag & double-click zoom layer placed behind non-control toolbar space.
+/// Transparent titlebar drag layer respecting system double-click preference.
 struct WindowDragView: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         DraggableTitlebarView()
@@ -81,7 +111,15 @@ struct WindowDragView: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) {
             if event.clickCount == 2 {
-                window?.performZoom(nil)
+                let action = UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick")
+                let miniaturize = UserDefaults.standard.bool(forKey: "AppleMiniaturizeOnDoubleClick")
+                if action == "None" {
+                    return
+                } else if action == "Minimize" || miniaturize {
+                    window?.miniaturize(nil)
+                } else {
+                    window?.performZoom(nil)
+                }
             } else {
                 window?.performDrag(with: event)
             }
@@ -117,21 +155,85 @@ struct WindowConfigurator: NSViewRepresentable {
         let delegate = MainWindowDelegate()
         private weak var configuredWindow: NSWindow?
         private var keyMonitor: Any?
+        private var titlebarObserver: NSObjectProtocol?
+        private var isAdjustingTrafficLights = false
 
         init(appState: AppState) {
             self.appState = appState
             self.delegate.appState = appState
+            self.delegate.onLayoutChange = { [weak self] window in
+                self?.centerTrafficLights(in: window)
+            }
         }
 
         deinit {
             if let keyMonitor {
                 NSEvent.removeMonitor(keyMonitor)
             }
+            if let titlebarObserver {
+                NotificationCenter.default.removeObserver(titlebarObserver)
+            }
+        }
+
+        func centerTrafficLights(in window: NSWindow) {
+            guard !isAdjustingTrafficLights,
+                  !window.styleMask.contains(.fullScreen),
+                  let closeBtn = window.standardWindowButton(.closeButton),
+                  let minBtn = window.standardWindowButton(.miniaturizeButton),
+                  let zoomBtn = window.standardWindowButton(.zoomButton),
+                  let titlebarView = closeBtn.superview,
+                  let containerView = titlebarView.superview else { return }
+
+            isAdjustingTrafficLights = true
+            defer { isAdjustingTrafficLights = false }
+
+            let barHeight = AppPalette.toolbarHeight
+            let targetContainer = NSRect(x: 0, y: window.frame.height - barHeight, width: window.frame.width, height: barHeight)
+            if containerView.frame != targetContainer {
+                containerView.frame = targetContainer
+            }
+            if titlebarView.frame != containerView.bounds {
+                titlebarView.frame = containerView.bounds
+            }
+
+            let buttons = [closeBtn, minBtn, zoomBtn]
+            let spacing: CGFloat = 6
+            var x: CGFloat = 18
+            for btn in buttons {
+                let y = round((barHeight - btn.frame.height) / 2.0)
+                let newOrigin = NSPoint(x: x, y: y)
+                if btn.frame.origin != newOrigin {
+                    btn.setFrameOrigin(newOrigin)
+                }
+                x += btn.frame.width + spacing
+            }
+        }
+
+        private func observeTitlebarContainer(in window: NSWindow) {
+            if let titlebarObserver {
+                NotificationCenter.default.removeObserver(titlebarObserver)
+                self.titlebarObserver = nil
+            }
+            guard let containerView = window.standardWindowButton(.closeButton)?.superview?.superview else { return }
+            containerView.postsFrameChangedNotifications = true
+            titlebarObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: containerView,
+                queue: .main
+            ) { [weak self, weak window] _ in
+                guard let self, let window else { return }
+                self.centerTrafficLights(in: window)
+                DispatchQueue.main.async { [weak self, weak window] in
+                    guard let self, let window else { return }
+                    self.centerTrafficLights(in: window)
+                }
+            }
         }
 
         func attach(to window: NSWindow) {
             guard configuredWindow !== window else {
                 applyAppearance(to: window)
+                centerTrafficLights(in: window)
                 return
             }
             configuredWindow = window
@@ -139,15 +241,9 @@ struct WindowConfigurator: NSViewRepresentable {
             window.styleMask.insert(.fullSizeContentView)
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
+            window.titlebarSeparatorStyle = .none
             window.isMovableByWindowBackground = false
             window.minSize = NSSize(width: 1080, height: 680)
-
-            // Native unified toolbar handles traffic-light alignment, fullscreen transitions & Liquid Glass chrome.
-            let toolbar = NSToolbar(identifier: "MedDRAMainUnifiedToolbar")
-            toolbar.showsBaselineSeparator = false
-            toolbar.displayMode = .iconOnly
-            window.toolbar = toolbar
-            window.toolbarStyle = .unified
 
             let initialSize = Self.parseWindowSize()
             var frame = window.frame
@@ -162,6 +258,12 @@ struct WindowConfigurator: NSViewRepresentable {
             }
             window.setFrame(frame, display: true)
             applyAppearance(to: window)
+            centerTrafficLights(in: window)
+            observeTitlebarContainer(in: window)
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window else { return }
+                self.centerTrafficLights(in: window)
+            }
             installKeyMonitor()
             startGUIVerifyRunnerIfConfigured(window: window)
         }
@@ -312,7 +414,7 @@ struct WindowConfigurator: NSViewRepresentable {
                         logState(label)
                     case "set_tab":
                         if let raw = step["tab"] as? String, let t = WorkspaceTab(rawValue: raw) {
-                            state.activeTab = t
+                            state.switchWorkspace(to: t)
                         }
                         try? await Task.sleep(for: .milliseconds(400))
                         logState(label)
@@ -337,7 +439,7 @@ struct WindowConfigurator: NSViewRepresentable {
                         if let path = step["path"] as? String {
                             let openMapper = step["openMapper"] as? Bool ?? false
                             let autoExtract = step["autoExtract"] as? Bool ?? false
-                            state.activeTab = .coding
+                            state.switchWorkspace(to: .coding)
                             await state.importListing(url: URL(fileURLWithPath: path), openMapperIfNeeded: openMapper, autoExtractDemo: autoExtract)
                             if autoExtract && state.coding.session != nil {
                                 await state.runBatchSuggestions()
@@ -359,9 +461,34 @@ struct WindowConfigurator: NSViewRepresentable {
                         logState(label)
                     case "set_sheet":
                         let name = step["sheet"] as? String ?? ""
-                        if name == "settings" { state.showSettings = true }
-                        else if name == "close_all" { state.showSettings = false; state.coding.showColumnMapper = false; state.coding.showExportSummarySheet = false }
-                        try? await Task.sleep(for: .milliseconds(500))
+                        if name == "settings" {
+                            let sec = (step["section"] as? String).flatMap(SettingsSectionTab.init(rawValue:))
+                            state.openRootSheet(.settings, settingsSection: sec)
+                        } else if name == "command_palette" {
+                            state.openRootSheet(.commandPalette)
+                        } else if name == "bin" {
+                            state.openRootSheet(.binAndHistory, binTab: .bin)
+                        } else if name == "history" {
+                            state.openRootSheet(.binAndHistory, binTab: .history)
+                        } else if name == "close_all" {
+                            state.closeAllSheets()
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
+                        logState(label)
+                    case "select_smq":
+                        if let reader = state.activeReader {
+                            if let codeNum = step["code"] as? NSNumber {
+                                state.navigate(to: .smq(codeNum.uint32Value), from: .searchSMQ)
+                            } else if step["preferChildSMQ"] as? Bool == true {
+                                let allSMQs = reader.searchSMQRanked("", includeNonCurrent: false).map(\.smq)
+                                if let parent = allSMQs.first(where: { smq in
+                                    reader.smqMembers(code: smq.code, offset: 0, limit: 20, scope: 0, category: nil, includeNonCurrent: false).total > 0
+                                }) {
+                                    state.navigate(to: .smq(parent.code), from: .searchSMQ)
+                                }
+                            }
+                            try? await Task.sleep(for: .milliseconds(700))
+                        }
                         logState(label)
                     case "set_smq_query":
                         state.browse.smqQuery = step["query"] as? String ?? ""
@@ -422,6 +549,11 @@ struct WindowConfigurator: NSViewRepresentable {
             if NSApp.appearance?.name != target?.name {
                 NSApp.appearance = target
             }
+            centerTrafficLights(in: window)
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self, let window else { return }
+                self.centerTrafficLights(in: window)
+            }
         }
 
         private func installKeyMonitor() {
@@ -445,24 +577,22 @@ struct WindowConfigurator: NSViewRepresentable {
 
         private func hasActiveTextSelection() -> Bool {
             guard let responder = NSApp.keyWindow?.firstResponder else { return false }
-            if let tv = responder as? NSTextView, tv.selectedRange().length > 0 {
-                return true
+            if let tv = responder as? NSTextView {
+                return tv.selectedRange().length > 0
             }
             if let client = responder as? NSTextInputClient {
                 let range = client.selectedRange()
-                if range.location != NSNotFound && range.length > 0 {
-                    return true
-                }
+                return range.location != NSNotFound && range.length > 0
             }
-            // SwiftUI Text(.textSelection(.enabled)) exposes selection via Edit > Copy responder validation.
+            // Non-text SwiftUI selection (.textSelection(.enabled)) validated accurately via responder chain.
             let copySel = NSSelectorFromString("copy:")
-            if let target = NSApp.target(forAction: copySel), !(responder is NSTextView), !(responder is NSTextField) {
+            if let target = NSApp.target(forAction: copySel), !(responder is NSTextField) {
                 let dummy = NSMenuItem(title: "Copy", action: copySel, keyEquivalent: "c")
-                if let validator = target as? NSMenuItemValidation, validator.validateMenuItem(dummy) {
-                    return true
+                if let validator = target as? NSMenuItemValidation {
+                    return validator.validateMenuItem(dummy)
                 }
-                if (target as AnyObject).responds(to: NSSelectorFromString("validateUserInterfaceItem:")) {
-                    return true
+                if let validator = target as? NSUserInterfaceValidations {
+                    return validator.validateUserInterfaceItem(dummy)
                 }
             }
             return false
@@ -480,18 +610,15 @@ struct WindowConfigurator: NSViewRepresentable {
             // Esc closes top overlay first; otherwise clears non-empty clinical search query.
             if event.keyCode == 53 {
                 let handled = MainActor.assumeIsolated { () -> Bool in
-                    if appState.showCommandPalette { appState.showCommandPalette = false; return true }
+                    if appState.activeRootSheet != nil { appState.activeRootSheet = nil; return true }
                     if appState.coding.recodeTarget != nil { appState.coding.recodeTarget = nil; return true }
                     if appState.coding.showBatchAcceptSheet { appState.coding.showBatchAcceptSheet = false; return true }
                     if appState.coding.showBatchNoteSheet { appState.coding.showBatchNoteSheet = false; return true }
                     if appState.coding.showExportSummarySheet { appState.coding.showExportSummarySheet = false; return true }
-                    if appState.coding.showColumnMapper { appState.coding.showColumnMapper = false; appState.coding.clearDocumentIfNoSession(); return true }
+                    if appState.coding.showColumnMapper { appState.coding.cancelColumnMapper(); return true }
                     if appState.coding.draftMismatch != nil { appState.coding.draftMismatch = nil; return true }
-                    if appState.showBinAndHistory { appState.showBinAndHistory = false; return true }
-                    if appState.showSettings { appState.showSettings = false; return true }
                     if appState.activeTab == .search, appState.search.mode == .clinical, !appState.search.query.isEmpty {
-                        appState.search.query = ""
-                        appState.scheduleClinicalSearch()
+                        appState.clearClinicalSearch()
                         return true
                     }
                     return false
@@ -499,19 +626,25 @@ struct WindowConfigurator: NSViewRepresentable {
                 return handled ? nil : event
             }
 
-            // Cmd+C: always let native text copy win whenever ANY text is selected.
+            // Cmd+C: let native copy win whenever text is selected or inside a modal sheet;
+            // otherwise copy active 8-digit MedDRA code even when search field is focused with empty selection.
             if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "c" {
-                if hasActiveTextSelection() || isEditingText {
+                let inSheet = (NSApp.keyWindow?.isSheet == true) || MainActor.assumeIsolated { appState.hasAnyOverlayOpen }
+                if inSheet || hasActiveTextSelection() {
                     return event
                 }
                 MainActor.assumeIsolated { appState.copyActiveCode() }
                 return nil
             }
 
-            // Search box ArrowDown/Up directly walks clinical results without stealing IME.
+            // ArrowDown/Up walks clinical results ONLY when the main clinical search field itself is focused.
             if flags.isEmpty && (event.keyCode == 125 || event.keyCode == 126) {
                 let canStepSearchFromInput = MainActor.assumeIsolated {
-                    appState.activeTab == .search && !appState.hasAnyOverlayOpen && !appState.search.displayedTerms.isEmpty
+                    appState.activeTab == .search &&
+                    appState.search.mode == .clinical &&
+                    appState.search.isClinicalSearchFocused &&
+                    !appState.hasAnyOverlayOpen &&
+                    !appState.search.displayedTerms.isEmpty
                 }
                 if isEditingText && canStepSearchFromInput {
                     let delta = event.keyCode == 125 ? 1 : -1
@@ -552,7 +685,7 @@ struct WindowConfigurator: NSViewRepresentable {
             switch chars.lowercased() {
             case "/":
                 MainActor.assumeIsolated {
-                    appState.activeTab = .search
+                    appState.switchWorkspace(to: .search)
                     appState.focusSearchToken += 1
                 }
                 return nil

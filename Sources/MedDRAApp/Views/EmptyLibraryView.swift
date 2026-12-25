@@ -35,7 +35,7 @@ struct EmptyLibraryView: View {
                                 .progressViewStyle(.linear)
                                 .tint(palette.primary)
                             HStack {
-                                Text(appState.selectedRelease.map { "正在构建 MedDRA \($0.version) 映射索引，原词典目录保持只读。" } ?? "")
+                                Text((appState.pendingRelease ?? appState.selectedRelease).map { "正在构建 MedDRA \($0.version) 映射索引，原词典目录保持只读。" } ?? "")
                                     .font(AppPalette.microFont())
                                     .foregroundStyle(palette.inkMuted)
                                 Spacer()
