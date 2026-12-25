@@ -33,9 +33,13 @@ struct MedDRAAppMain: App {
                     appState.chooseDictionaryFolders()
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-                Button("导入 Data Listing…") {
-                    appState.switchWorkspace(to: .coding)
-                    appState.importListingFile()
+                Button("打开新清单…") {
+                    if appState.activeTab == .audit {
+                        appState.importAuditFile()
+                    } else {
+                        appState.switchWorkspace(to: .coding)
+                        appState.importListingFile()
+                    }
                 }
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(appState.activeReader == nil)

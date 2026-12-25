@@ -1,3 +1,4 @@
+import AppKit
 import MedDRACore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -7,11 +8,11 @@ struct AuditWorkbenchView: View {
     @Environment(\.palette) private var palette
     @Bindable var appState: AppState
     @State private var queryNoteDraft = ""
-    @State private var consistencySelectionKey: String? = nil
-    @State private var consistencyTargetCodeText = ""
     @State private var inspectorDragStart: Double?
-    @State private var showAuditExportSheet = false
     @State private var auditExportRange: CodingState.ResultRange = .filtered
+    @State private var auditExportReceipt: ExportReceipt? = nil
+    @State private var auditExportWasPartial: Bool = false
+    @State private var aiRequestingRowID: ReviewRowID? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -41,7 +42,10 @@ struct AuditWorkbenchView: View {
                 .preferredColorScheme(appState.preferredColorScheme)
                 .sheetToastOverlay(appState: appState)
         }
-        .sheet(isPresented: $showAuditExportSheet) {
+        .sheet(isPresented: $appState.showAuditExportSheet, onDismiss: {
+            auditExportReceipt = nil
+            auditExportWasPartial = false
+        }) {
             auditExportSheet
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
@@ -63,18 +67,39 @@ struct AuditWorkbenchView: View {
                 )
                 .accessibilityIdentifier("audit.viewModes")
 
-                if !appState.auditSourceFilename.isEmpty && appState.auditViewMode != .cutoffDiff {
-                    Text(appState.auditSourceFilename)
-                        .font(AppPalette.compactFont())
-                        .foregroundStyle(palette.inkMuted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                if let audit = appState.audit, !appState.auditSourceFilename.isEmpty, appState.auditViewMode != .cutoffDiff {
+                    DocumentSwitcherCapsule(
+                        appState: appState,
+                        kind: .audit,
+                        filename: appState.auditSourceFilename,
+                        itemCount: audit.rows.count,
+                        isDirty: appState.auditHasUnsavedEdits,
+                        isLocked: false,
+                        sourceURL: appState.auditLastListingURL,
+                        onOpenNew: { appState.importAuditFile() },
+                        onReconfigureMapping: appState.auditLastListingURL != nil ? {
+                            Task { await appState.reopenAuditColumnMapperFromFile() }
+                        } : nil,
+                        onCloseCurrent: { appState.closeCurrentAuditWithConfirm() }
+                    )
+
+                    if appState.auditHasUnsavedEdits {
+                        Button {
+                            auditExportReceipt = nil
+                            auditExportRange = .all
+                            appState.showAuditExportSheet = true
+                        } label: {
+                            SeverityBadge(severity: .p2, text: "未保存")
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击导出审核报告以保存当前处置")
+                    }
                 }
             }
         } trailing: {
             HStack(spacing: 8) {
-                SecondaryActionButton(title: "导入清单", icon: "square.and.arrow.down") {
-                    importAuditFile()
+                SecondaryActionButton(title: "新文件", icon: "plus") {
+                    appState.importAuditFile()
                 }
                 .accessibilityIdentifier("audit.importButton")
 
@@ -83,17 +108,38 @@ struct AuditWorkbenchView: View {
                         undoLastAuditAction()
                     }
                     PrimaryActionButton(title: "导出审核报告", icon: "square.and.arrow.up") {
+                        auditExportReceipt = nil
+                        auditExportWasPartial = false
                         auditExportRange = .filtered
-                        showAuditExportSheet = true
+                        appState.showAuditExportSheet = true
                     }
                     .accessibilityIdentifier("audit.exportButton")
+
+                    CleanDropdownButton {
+                        if appState.auditLastListingURL != nil {
+                            Button("重新配置审核表单…") {
+                                Task { await appState.reopenAuditColumnMapperFromFile() }
+                            }
+                            Button("在访达中显示源文件") {
+                                if let url = appState.auditLastListingURL {
+                                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                                }
+                            }
+                            Divider()
+                        }
+                        Button("关闭当前文件", role: .destructive) {
+                            appState.closeCurrentAuditWithConfirm()
+                        }
+                    } label: {
+                        ToolbarDropdownLabel(title: "更多", icon: "ellipsis", showsChevron: false)
+                    }
                 }
             }
         }
     }
 
     private var emptyAuditView: some View {
-        VStack {
+        VStack(spacing: 16) {
             Spacer()
             GlassSurface(.card, cornerRadius: AppPalette.radiusLG, shadowEnabled: true) {
                 VStack(spacing: 16) {
@@ -103,7 +149,7 @@ struct AuditWorkbenchView: View {
                             .frame(width: 56, height: 56)
                         Image(systemName: "checkmark.shield")
                             .font(.system(size: 24, weight: .medium))
-                            .foregroundStyle(palette.textAccent)
+                            .foregroundStyle(palette.textAccentHover)
                     }
 
                     VStack(spacing: 6) {
@@ -124,7 +170,7 @@ struct AuditWorkbenchView: View {
                         }
                     } else {
                         PrimaryActionButton(title: "导入已编码清单", icon: "square.and.arrow.down", form: true) {
-                            importAuditFile()
+                            appState.importAuditFile()
                         }
                     }
 
@@ -138,6 +184,8 @@ struct AuditWorkbenchView: View {
                 .padding(.vertical, 32)
                 .frame(width: 500)
             }
+
+            RecentTasksEmptyCard(appState: appState)
             Spacer()
         }
         .padding(AppPalette.outerPadding)
@@ -156,12 +204,49 @@ struct AuditWorkbenchView: View {
 
             HStack(spacing: 0) {
                 VStack(spacing: 8) {
+                    if let groupFilter = appState.auditConsistencyFilter {
+                        HStack(spacing: 8) {
+                            Image(systemName: "line.3.horizontal.decrease.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.textAccentHover)
+                            Text("正在查看冲突组：\(groupFilter.title)（\(groupFilter.ids.count) 行）")
+                                .font(AppPalette.compactFont(weight: .medium))
+                                .foregroundStyle(palette.inkPrimary)
+                            Spacer()
+                            GhostActionButton("显示全部", icon: "xmark") {
+                                appState.auditConsistencyFilter = nil
+                                appState.auditRevision &+= 1
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(palette.rowSelected, in: RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous))
+                    } else if appState.auditResolvedOnlyFilter {
+                        HStack(spacing: 8) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.semantic(.ok).fg)
+                            Text("仅显示已处置记录")
+                                .font(AppPalette.compactFont(weight: .medium))
+                                .foregroundStyle(palette.inkPrimary)
+                            Spacer()
+                            GhostActionButton("显示全部", icon: "xmark") {
+                                appState.auditResolvedOnlyFilter = false
+                                appState.auditRevision &+= 1
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous))
+                    }
+
                     // Single-row 30pt filter bar
                     HStack(spacing: 6) {
                         ForEach(AuditRiskFilter.allCases) { f in
                             let active = appState.auditRiskFilter == f
                             let count = countForRiskFilter(f, rows: domainRows)
                             Button {
+                                appState.auditResolvedOnlyFilter = false
                                 appState.auditRiskFilter = (f != .all && active) ? .all : f
                                 appState.auditRevision &+= 1
                             } label: {
@@ -172,7 +257,7 @@ struct AuditWorkbenchView: View {
                                     if f == .all || count > 0 || active {
                                         Text("\(count)")
                                             .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
-                                            .foregroundStyle(active ? palette.textAccent : palette.inkTertiary)
+                                            .foregroundStyle(active ? palette.textAccentHover : palette.inkMuted)
                                     }
                                 }
                                 .foregroundStyle(active ? palette.inkPrimary : palette.inkBody)
@@ -237,6 +322,47 @@ struct AuditWorkbenchView: View {
                                 onSelect: { id in
                                     appState.auditSelectedRowID = id
                                     queryNoteDraft = appState.auditResolutions[id]?.note ?? ""
+                                },
+                                onAcceptSuggested: { row in
+                                    if let llt = row.llt, llt.current {
+                                        applyAuditDecision(audit: audit, ids: [row.id], lltCode: llt.code, note: "审核采纳建议编码")
+                                    }
+                                },
+                                onConfirmOriginal: { row in
+                                    if let orig = row.submittedLLT ?? row.llt?.code {
+                                        applyAuditDecision(audit: audit, ids: [row.id], lltCode: orig, note: "确认原编码")
+                                    }
+                                },
+                                onRecode: { row in
+                                    openAuditRecode(row: row, audit: audit)
+                                },
+                                onRequestAI: { row in
+                                    appState.auditSelectedRowID = row.id
+                                    triggerAuditAI(row: row)
+                                },
+                                onQuery: { row in
+                                    let note = appState.auditResolutions[row.id]?.note ?? ""
+                                    applyAuditDecision(audit: audit, ids: [row.id], lltCode: nil, note: note.isEmpty ? "请核查原记录" : note)
+                                },
+                                onSaveDecision: { row in
+                                    saveAuditDecisionToStore(row: row, audit: audit, note: appState.auditResolutions[row.id]?.note ?? "审核确认")
+                                },
+                                onUndoResolution: { row in
+                                    undoSingleAuditResolution(rowID: row.id, audit: audit)
+                                },
+                                onLocateInTree: { row in
+                                    if let llt = row.llt {
+                                        appState.navigate(to: .term(llt), from: .locateInTree)
+                                    }
+                                },
+                                onCopyVerbatimAndFindings: { row in
+                                    copyAuditSummary(row)
+                                },
+                                onCopyOriginalCode: { row in
+                                    let text = row.submittedLLT.map(String.init) ?? row.original.keys.sorted().compactMap { k in
+                                        row.original[k].map { "\(cleanAuditFieldLabel(k))=\($0)" }
+                                    }.joined(separator: " · ")
+                                    appState.copyToPasteboard(text, toastMessage: "已复制原编码")
                                 }
                             )
 
@@ -272,6 +398,7 @@ struct AuditWorkbenchView: View {
 
     private func auditInspector(row: AuditRow, audit: AuditEngine) -> some View {
         let resolution = appState.auditResolutions[row.id]
+        let aiSuggestion = appState.auditSuggestions[row.id]
         return DataReadingSurface(cornerRadius: AppPalette.radiusLG) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -295,7 +422,6 @@ struct AuditWorkbenchView: View {
                         .font(AppPalette.sectionFont(weight: .semibold))
                         .foregroundStyle(palette.inkPrimary)
 
-                    // Side-by-side comparison cards: Original vs Dictionary lookup
                     VStack(alignment: .leading, spacing: 6) {
                         Text("清单原编码")
                             .font(AppPalette.microFont(weight: .semibold))
@@ -375,6 +501,53 @@ struct AuditWorkbenchView: View {
                         }
                     }
 
+                    // AI Review Card
+                    if let ai = aiSuggestion {
+                        let pt = appState.activeReader?.term(code: ai.llt.parentPT, level: .pt)
+                        let soc = pt.flatMap { appState.activeReader?.term(code: $0.primarySOC, level: .soc) }
+                        DataReadingSurface(cornerRadius: AppPalette.radiusSM) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    SeverityBadge(severity: .p3, text: "AI 复核建议")
+                                    Text(ai.modelName)
+                                        .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(palette.inkBody)
+                                    Text("\(Int((ai.confidence * 100).rounded()))%")
+                                        .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(palette.textAccent)
+                                    Spacer()
+                                    Text("\(ai.firstTokenMS)/\(ai.totalMS) ms")
+                                        .font(AppPalette.codeFont(size: 10))
+                                        .foregroundStyle(palette.inkMuted)
+                                }
+                                Text("LLT \(ai.llt.codeText) · \(ai.llt.displayPrimary(language: appState.language))")
+                                    .font(AppPalette.compactFont(weight: .semibold))
+                                    .foregroundStyle(palette.inkPrimary)
+                                if let pt {
+                                    Text("PT \(pt.displayPrimary(language: appState.language))\(soc.map { " · \($0.displayPrimary(language: appState.language))" } ?? "")")
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.inkMuted)
+                                }
+                                if !ai.rationale.isEmpty {
+                                    Text(ai.rationale)
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.inkBody)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                HStack(spacing: 6) {
+                                    PrimaryActionButton(title: "一键采纳", icon: "checkmark", compact: true) {
+                                        let note = ai.rationale.isEmpty ? "采纳 AI 复核建议（\(ai.modelName)）" : "采纳 AI 复核建议（\(ai.modelName)）：\(ai.rationale)"
+                                        applyAuditDecision(audit: audit, ids: [row.id], lltCode: ai.llt.code, note: note)
+                                    }
+                                    SecondaryActionButton(title: "修改编码", icon: "pencil", compact: true) {
+                                        openAuditRecode(row: row, audit: audit, preselectedLLT: ai.llt, defaultNote: ai.rationale)
+                                    }
+                                }
+                            }
+                            .padding(10)
+                        }
+                    }
+
                     VStack(alignment: .leading, spacing: 6) {
                         Text("质疑批注")
                             .font(AppPalette.microFont(weight: .semibold))
@@ -389,10 +562,22 @@ struct AuditWorkbenchView: View {
                     }
 
                     if let resolution {
-                        SeverityBadge(
-                            severity: resolution.query ? .p1 : .p2,
-                            text: resolution.query ? "已标记待质疑" : "已调整为 \(resolution.lltCode.map(String.init) ?? "")"
-                        )
+                        let sev: SeverityLevel = {
+                            switch resolution.kind {
+                            case .confirmed: return .ok
+                            case .changed: return .p2
+                            case .query: return .p1
+                            }
+                        }()
+                        HStack(spacing: 8) {
+                            SeverityBadge(
+                                severity: sev,
+                                text: resolution.kind.rawValue + (resolution.lltCode.map { " · \($0)" } ?? "")
+                            )
+                            GhostActionButton("撤销本行处置", icon: "arrow.uturn.backward") {
+                                undoSingleAuditResolution(rowID: row.id, audit: audit)
+                            }
+                        }
                     }
 
                     HStack(spacing: 6) {
@@ -409,17 +594,18 @@ struct AuditWorkbenchView: View {
                         }
                     }
 
-                    GhostActionButton("存入决策库", icon: "bookmark", tint: palette.textAccent) {
-                        Task {
-                            do {
-                                try await audit.saveDecision(id: row.id, to: appState.decisionStore, rationale: queryNoteDraft.isEmpty ? "审核确认" : queryNoteDraft)
-                                await MainActor.run {
-                                    appState.notifyDecisionStoreChanged()
-                                    appState.showToast("已存入决策库", severity: .ok)
-                                }
-                            } catch {
-                                await MainActor.run { appState.showToast(error.localizedDescription, severity: .p0) }
-                            }
+                    HStack(spacing: 8) {
+                        SecondaryActionButton(
+                            title: aiRequestingRowID == row.id ? "复核中…" : "发起 AI 复核",
+                            icon: "sparkles",
+                            compact: true
+                        ) {
+                            triggerAuditAI(row: row)
+                        }
+                        .disabled(row.rawTerm.isEmpty || aiRequestingRowID == row.id)
+
+                        GhostActionButton("存入决策库", icon: "bookmark", tint: palette.textAccent) {
+                            saveAuditDecisionToStore(row: row, audit: audit, note: queryNoteDraft.isEmpty ? "审核确认" : queryNoteDraft)
                         }
                     }
                 }
@@ -428,7 +614,7 @@ struct AuditWorkbenchView: View {
         }
     }
 
-    // MARK: - Consistency Pane
+    // MARK: - Consistency Pane (with clickable count drill-down & native right-click menu)
     private func consistencyPane(audit: AuditEngine) -> some View {
         let groups = appState.auditConsistencyGroups
         let byCode = groups.filter { $0.kind == .differentCodes }
@@ -469,19 +655,26 @@ struct AuditWorkbenchView: View {
                     .font(AppPalette.compactFont())
                     .foregroundStyle(palette.inkMuted)
             } else {
-                ForEach(Array(groups.enumerated()), id: \.offset) { idx, group in
+                ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
                     let members = audit.rows.filter { group.ids.contains($0.id) }
                     let uniqueLLTs = Array(Set(members.compactMap { $0.submittedLLT ?? $0.llt?.code })).sorted()
+                    let labelText = members.first?.rawTerm ?? "—"
                     DataReadingSurface(cornerRadius: AppPalette.radiusMD) {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Text(group.domain.shortBadge)
                                     .font(AppPalette.codeFont(size: 11, weight: .semibold))
                                     .foregroundStyle(palette.textAccent)
-                                Text(members.first?.rawTerm ?? "—")
+                                Text(labelText)
                                     .font(AppPalette.bodyFont(weight: .semibold))
                                     .foregroundStyle(palette.inkPrimary)
-                                SeverityBadge(severity: .p2, text: "\(group.ids.count) 行")
+                                Button {
+                                    jumpToConsistencyGroup(group, title: labelText)
+                                } label: {
+                                    SeverityBadge(severity: .p2, text: "\(group.ids.count) 行")
+                                }
+                                .buttonStyle(.plain)
+                                .help("点击在逐行核查中定位这 \(group.ids.count) 行")
                                 Spacer()
                             }
 
@@ -496,9 +689,34 @@ struct AuditWorkbenchView: View {
                         }
                         .padding(12)
                     }
+                    .contextMenu {
+                        ForEach(uniqueLLTs, id: \.self) { code in
+                            let name = appState.activeReader?.term(code: code, level: .llt)?.displayPrimary(language: appState.language) ?? String(code)
+                            Button("统一为 \(name) (\(String(code)))") {
+                                applyAuditDecision(audit: audit, ids: Set(group.ids), lltCode: code, note: "一致性核查统一编码")
+                            }
+                        }
+                        if !uniqueLLTs.isEmpty { Divider() }
+                        Button("在逐行核查中定位这 \(group.ids.count) 行") {
+                            jumpToConsistencyGroup(group, title: labelText)
+                        }
+                        Button("复制冲突摘要") {
+                            let summary = "\(group.kind.labelZh) · \(group.domain.shortBadge) · \(sanitizedVerbatim(labelText)) · 涉及 \(group.ids.count) 行 · 候选 LLT: \(uniqueLLTs.map(String.init).joined(separator: ", "))"
+                            appState.copyToPasteboard(summary, toastMessage: "已复制冲突摘要")
+                        }
+                    }
                 }
             }
         }
+    }
+
+    private func jumpToConsistencyGroup(_ group: ConsistencyGroup, title: String) {
+        appState.auditConsistencyFilter = (title: title, ids: Set(group.ids))
+        appState.auditRiskFilter = .all
+        appState.auditResolvedOnlyFilter = false
+        appState.auditViewMode = .rowCheck
+        appState.auditSelectedRowID = group.ids.first
+        appState.auditRevision &+= 1
     }
 
     // MARK: - Cutoff Diff Tab
@@ -519,7 +737,7 @@ struct AuditWorkbenchView: View {
                     Spacer()
                     Image(systemName: "arrow.left.arrow.right")
                         .font(.system(size: 28))
-                        .foregroundStyle(palette.inkTertiary)
+                        .foregroundStyle(palette.inkMuted)
                     Text(appState.coding.hasActiveSession ? "导入上轮编码清单与当前批量编码会话对比" : "请先在「批量编码」中导入当前清单")
                         .font(AppPalette.sectionFont(weight: .semibold))
                         .foregroundStyle(palette.inkPrimary)
@@ -547,29 +765,69 @@ struct AuditWorkbenchView: View {
         raw.replacingOccurrences(of: #"\s*\[\d+\]$"#, with: "", options: .regularExpression)
     }
 
+    // Clickable bottom status bar (P0 / P1 / P2 / 已处置 all filter and select first row!)
     private func auditStatusBar(total: Int, visible: Int, rows: [AuditRow]) -> some View {
         let p0 = rows.filter { $0.risk == .p0 }.count
         let p1 = rows.filter { $0.risk == .p1 }.count
         let p2 = rows.filter { $0.risk == .p2 }.count
-        var parts = ["共 \(total) 行"]
-        if p0 > 0 { parts.append("P0 \(p0)") }
-        if p1 > 0 { parts.append("P1 \(p1)") }
-        if p2 > 0 { parts.append("P2 \(p2)") }
-        if !appState.auditResolutions.isEmpty { parts.append("已处置 \(appState.auditResolutions.count)") }
-        return HStack {
-            Text(parts.joined(separator: " · "))
-                .font(AppPalette.codeFont(size: 11))
-                .foregroundStyle(palette.inkMuted)
+        let resolvedCount = appState.auditResolutions.count
+
+        func applyFilter(risk: AuditRiskFilter, resolvedOnly: Bool = false) {
+            appState.auditConsistencyFilter = nil
+            appState.auditResolvedOnlyFilter = resolvedOnly
+            appState.auditRiskFilter = risk
+            appState.auditSelectedRowID = appState.auditRows(in: .filtered).first?.id
+            appState.auditRevision &+= 1
+        }
+
+        return HStack(spacing: 8) {
+            auditCountButton("共 \(total) 行", active: appState.auditRiskFilter == .all && !appState.auditResolvedOnlyFilter) {
+                applyFilter(risk: .all)
+            }
+            if p0 > 0 {
+                Text("·").font(AppPalette.codeFont(size: 11)).foregroundStyle(palette.inkMuted)
+                auditCountButton("P0 \(p0)", active: appState.auditRiskFilter == .p0, tint: palette.semantic(.p0).fg) {
+                    applyFilter(risk: .p0)
+                }
+            }
+            if p1 > 0 {
+                Text("·").font(AppPalette.codeFont(size: 11)).foregroundStyle(palette.inkMuted)
+                auditCountButton("P1 \(p1)", active: appState.auditRiskFilter == .p1, tint: palette.semantic(.p1).fg) {
+                    applyFilter(risk: .p1)
+                }
+            }
+            if p2 > 0 {
+                Text("·").font(AppPalette.codeFont(size: 11)).foregroundStyle(palette.inkMuted)
+                auditCountButton("P2 \(p2)", active: appState.auditRiskFilter == .p2, tint: palette.semantic(.p2).fg) {
+                    applyFilter(risk: .p2)
+                }
+            }
+            if resolvedCount > 0 {
+                Text("·").font(AppPalette.codeFont(size: 11)).foregroundStyle(palette.inkMuted)
+                auditCountButton("已处置 \(resolvedCount)", active: appState.auditResolvedOnlyFilter, tint: palette.semantic(.ok).fg) {
+                    applyFilter(risk: .all, resolvedOnly: true)
+                }
+            }
             Spacer()
             if visible != total {
                 Text("当前显示 \(visible) 行")
                     .font(AppPalette.codeFont(size: 11))
-                    .foregroundStyle(palette.inkTertiary)
+                    .foregroundStyle(palette.inkMuted)
             }
         }
         .padding(.horizontal, 12)
         .frame(height: 30)
         .background(palette.dataSubtle)
+    }
+
+    private func auditCountButton(_ text: String, active: Bool, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
+                .font(AppPalette.codeFont(size: 11, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? palette.textAccent : (tint ?? palette.inkMuted))
+        }
+        .buttonStyle(.plain)
+        .help("点击筛选并选中首条记录")
     }
 
     // MARK: - Helpers & Actions
@@ -584,47 +842,34 @@ struct AuditWorkbenchView: View {
         }
     }
 
-    private func importAuditFile() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [
-            UTType(filenameExtension: "xlsx") ?? .data,
-            UTType(filenameExtension: "xlsm") ?? .data,
-            .commaSeparatedText,
-            .tabSeparatedText
-        ]
-        panel.title = "导入已编码清单"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        appState.isStartingAudit = true
-        appState.auditError = nil
+    private func triggerAuditAI(row: AuditRow) {
+        guard appState.aiClient.enabled else {
+            appState.showToast("请先在设置中启用 AI 并确认密钥可用", severity: .p2)
+            appState.settingsSection = .ai
+            appState.switchWorkspace(to: .settings)
+            return
+        }
+        aiRequestingRowID = row.id
         Task {
             do {
-                let doc = try await Task.detached(priority: .userInitiated) {
-                    try ListingParser.parse(url: url)
-                }.value
-                let defaultSheets = doc.defaultAuditSelection()
-                if defaultSheets.isEmpty || (doc.focusGroup.auditCoreSheets.count > 1 && doc.summaries.count > 1) {
-                    appState.coding.document = doc
-                    appState.coding.mapperMode = .auditImport
-                    appState.coding.showColumnMapper = true
-                    appState.isStartingAudit = false
-                    return
+                let suggestion = try await appState.requestAuditAI(rowID: row.id)
+                await MainActor.run {
+                    aiRequestingRowID = nil
+                    appState.showToast(suggestion != nil ? "已完成 AI 复核" : "AI 未返回可用建议", severity: suggestion != nil ? .ok : .p2)
                 }
-                appState.auditSourceFilename = doc.sourceFilename
-                try await appState.startAudit(document: doc, sheets: defaultSheets)
-                if let audit = appState.audit {
-                    appState.auditResolutions = await audit.resolutions
-                    appState.auditConsistencyGroups = await audit.consistency()
-                    appState.auditSelectedRowID = audit.rows.first(where: { $0.risk != .ok })?.id ?? audit.rows.first?.id
-                    appState.auditRevision &+= 1
+            } catch LLMClient.Failure.confirmation {
+                await MainActor.run {
+                    aiRequestingRowID = nil
+                    appState.handleColdLoadConfirmation {
+                        self.triggerAuditAI(row: row)
+                    }
                 }
             } catch {
-                appState.auditError = error.localizedDescription
-                appState.showToast(error.localizedDescription, severity: .p0)
+                await MainActor.run {
+                    aiRequestingRowID = nil
+                    appState.showToast(error.localizedDescription, severity: .p1)
+                }
             }
-            appState.isStartingAudit = false
         }
     }
 
@@ -635,6 +880,7 @@ struct AuditWorkbenchView: View {
                 let res = await audit.resolutions
                 let groups = await audit.consistency()
                 await MainActor.run {
+                    guard appState.audit === audit else { return }
                     appState.auditResolutions = res
                     appState.auditConsistencyGroups = groups
                     appState.auditRevision &+= 1
@@ -646,6 +892,21 @@ struct AuditWorkbenchView: View {
         }
     }
 
+    private func undoSingleAuditResolution(rowID: ReviewRowID, audit: AuditEngine) {
+        Task {
+            await audit.undoResolution(id: rowID)
+            let res = await audit.resolutions
+            let groups = await audit.consistency()
+            await MainActor.run {
+                guard appState.audit === audit else { return }
+                appState.auditResolutions = res
+                appState.auditConsistencyGroups = groups
+                appState.auditRevision &+= 1
+                appState.showToast("已撤销本行处置", severity: .p3)
+            }
+        }
+    }
+
     private func undoLastAuditAction() {
         guard let audit = appState.audit else { return }
         Task {
@@ -653,6 +914,7 @@ struct AuditWorkbenchView: View {
             let res = await audit.resolutions
             let groups = await audit.consistency()
             await MainActor.run {
+                guard appState.audit === audit else { return }
                 appState.auditResolutions = res
                 appState.auditConsistencyGroups = groups
                 appState.auditRevision &+= 1
@@ -661,15 +923,43 @@ struct AuditWorkbenchView: View {
         }
     }
 
-    private func openAuditRecode(row: AuditRow, audit: AuditEngine) {
+    private func saveAuditDecisionToStore(row: AuditRow, audit: AuditEngine, note: String) {
+        Task {
+            do {
+                try await audit.saveDecision(id: row.id, to: appState.decisionStore, rationale: note)
+                await MainActor.run {
+                    guard appState.audit === audit else { return }
+                    appState.notifyDecisionStoreChanged()
+                    appState.showToast("已存入决策库", severity: .ok)
+                }
+            } catch {
+                await MainActor.run { appState.showToast(error.localizedDescription, severity: .p0) }
+            }
+        }
+    }
+
+    private func copyAuditSummary(_ row: AuditRow) {
+        let verbatim = sanitizedVerbatim(row.rawTerm)
+        let findings = row.findings.map(\.reason).joined(separator: "、")
+        let termPart: String = {
+            guard let llt = row.llt else { return row.submittedLLT.map { "原 LLT \($0)" } ?? "无有效 LLT" }
+            let path = appState.activeReader?.pathsPage(for: llt, offset: 0, limit: 1).items.first
+            return formatTermSummary(term: llt, path: path)
+        }()
+        let line = [verbatim, termPart, findings.isEmpty ? "无异常" : "发现：\(findings)"].joined(separator: " · ")
+        appState.copyToPasteboard(line, toastMessage: "已复制原话与审核发现")
+    }
+
+    private func openAuditRecode(row: AuditRow, audit: AuditEngine, preselectedLLT: MedDRATerm? = nil, defaultNote: String? = nil) {
         appState.auditRecodeTarget = RecodeTarget(
             termID: "\(row.id.sheet):\(row.id.row):\(row.id.group)",
             rawTerm: row.rawTerm,
             codingType: row.domain,
             decision: nil,
             suggestion: nil,
+            preselectedLLT: preselectedLLT,
             initialLLTCode: row.llt?.code,
-            initialNote: queryNoteDraft,
+            initialNote: defaultNote ?? queryNoteDraft,
             titleOverride: "修改编码",
             onSaveOverride: { lltCode, _, note in
                 do {
@@ -677,6 +967,7 @@ struct AuditWorkbenchView: View {
                     let res = await audit.resolutions
                     let groups = await audit.consistency()
                     await MainActor.run {
+                        guard appState.audit === audit else { return }
                         appState.auditResolutions = res
                         appState.auditConsistencyGroups = groups
                         appState.auditRevision &+= 1
@@ -692,6 +983,31 @@ struct AuditWorkbenchView: View {
     }
 
     private var auditExportSheet: some View {
+        Group {
+            if let receipt = auditExportReceipt {
+                ExportCompletionCard(
+                    receipt: receipt,
+                    isPartialScope: auditExportWasPartial,
+                    onContinueReview: {
+                        appState.showAuditExportSheet = false
+                    },
+                    onImportNext: {
+                        appState.showAuditExportSheet = false
+                        DispatchQueue.main.async {
+                            appState.importAuditFile()
+                        }
+                    }
+                )
+            } else {
+                auditExportConfigBody
+            }
+        }
+        .padding(20)
+        .frame(width: 540)
+        .background(palette.canvas)
+    }
+
+    private var auditExportConfigBody: some View {
         let filteredRows = appState.auditRows(in: .filtered)
         let domainRows = appState.auditRows(in: .domain)
         let allRows = appState.auditRows(in: .all)
@@ -729,7 +1045,7 @@ struct AuditWorkbenchView: View {
                 SeverityBadge(severity: .p3, text: scopeText)
                 Spacer()
                 GhostActionButton(icon: "xmark", help: "关闭") {
-                    showAuditExportSheet = false
+                    appState.showAuditExportSheet = false
                 }
             }
 
@@ -773,7 +1089,7 @@ struct AuditWorkbenchView: View {
             HStack {
                 Spacer()
                 SecondaryActionButton(title: "取消", form: true) {
-                    showAuditExportSheet = false
+                    appState.showAuditExportSheet = false
                 }
                 PrimaryActionButton(title: "导出报告目录", icon: "folder.badge.plus", form: true) {
                     let exportIDs = Set(targetRows.map(\.id))
@@ -782,13 +1098,11 @@ struct AuditWorkbenchView: View {
                 .disabled(targetRows.isEmpty)
             }
         }
-        .padding(20)
-        .frame(width: 540)
-        .background(palette.canvas)
     }
 
     private func exportAuditBundle(ids: Set<ReviewRowID>) {
         guard let audit = appState.audit, !ids.isEmpty else { return }
+        let fullExport = ids == Set(audit.rows.map(\.id))
         let panel = NSSavePanel()
         let baseName = (appState.auditSourceFilename as NSString).deletingPathExtension
         panel.nameFieldStringValue = "\(baseName)-审核报告"
@@ -796,13 +1110,35 @@ struct AuditWorkbenchView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
             do {
-                try await audit.export(to: url, ids: ids)
-                await MainActor.run {
-                    showAuditExportSheet = false
-                    appState.showToast("已导出 audit_report.csv（\(ids.count) 行）与 queries.csv", severity: .ok)
+                if fullExport {
+                    let receipt = try await appState.exportAndContinue(kind: .audit, to: url)
+                    await MainActor.run {
+                        auditExportWasPartial = false
+                        auditExportReceipt = receipt
+                    }
+                } else {
+                    let actions = await audit.resolutions
+                    let revision = await audit.editRevision
+                    try await audit.export(to: url, ids: ids)
+                    let unresolved = audit.rows.filter { ids.contains($0.id) && $0.risk != .ok && actions[$0.id] == nil }.count
+                    let queries = ids.filter { actions[$0]?.query == true }.count
+                    await MainActor.run {
+                        auditExportWasPartial = true
+                        auditExportReceipt = ExportReceipt(
+                            kind: .audit,
+                            directory: url,
+                            formalCount: ids.count,
+                            exceptionCount: unresolved,
+                            queryCount: queries,
+                            ignoredCount: 0,
+                            revision: revision
+                        )
+                    }
                 }
             } catch {
-                await MainActor.run { appState.showToast(error.localizedDescription, severity: .p0) }
+                await MainActor.run {
+                    appState.showToast(error.localizedDescription, severity: .p0)
+                }
             }
         }
     }

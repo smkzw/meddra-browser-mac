@@ -143,7 +143,7 @@ struct EmptyLibraryView: View {
 
                         Text("不修改原始词典目录")
                             .font(AppPalette.microFont())
-                            .foregroundStyle(palette.inkTertiary)
+                            .foregroundStyle(palette.inkMuted)
                     }
                 }
                 .padding(.horizontal, 36)

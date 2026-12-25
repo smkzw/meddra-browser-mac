@@ -65,8 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "仍有未保存的批量编码人工修改"
-        alert.informativeText = "关闭应用将丢失当前会话的人工审阅决定。建议先导出正式编码清单或保存 .meddra-draft.json 草稿包。"
+        alert.messageText = "仍有未保存的编码、审核或近期任务修改"
+        alert.informativeText = "关闭应用将丢失批量编码、编码审核以及本次会话近期任务中的未保存决定。建议先保存草稿或导出完整报告。"
         alert.addButton(withTitle: "返回保存")
         alert.addButton(withTitle: "直接退出")
         return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
@@ -116,8 +116,8 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "关闭窗口前请确认编码决定"
-        alert.informativeText = "当前批量编码会话包含尚未导出或保存草稿的人工修改，直接关闭后不会自动保留。"
+        alert.messageText = "关闭窗口前请确认编码与审核决定"
+        alert.informativeText = "当前批量编码、编码审核或本次会话的近期任务包含尚未导出或保存草稿的人工修改，直接关闭后不会自动保留。"
         alert.addButton(withTitle: "返回继续")
         alert.addButton(withTitle: "放弃修改并关闭")
         return alert.runModal() == .alertSecondButtonReturn
@@ -470,7 +470,7 @@ struct WindowConfigurator: NSViewRepresentable {
                     let matched = state.coding.domainStats[.matched, default: 0]
                     let attention = state.coding.domainStats[.attention, default: 0]
                     let ignored = state.coding.domainStats[.ignored, default: 0]
-                    print("VERIFY_STATE [\(label)] appearance=\(state.appearance.rawValue) tab=\(state.activeTab.rawValue) subMode=\(state.browse.subMode.rawValue) pathKey=\(pathKey) crumb=\(crumb) sibParent=\(sibParent) gridTotal=\(state.browse.gridPage?.total ?? 0) gridOffset=\(state.browse.gridOffset) smq=\(selSMQ) smqQuery='\(state.browse.smqQuery)' insp=\(inspDesc) topHit=\(topHitCode):\(topHitName) backStack=\(state.navigationBackStack.count) embeddedInsp=\(state.coding.showEmbeddedInspector) selRowLLT=\(selRowLLT) checked=\(state.coding.selectedRowIDs.count) hasSheet=\(window.attachedSheet != nil) rows=\(state.coding.pagedRows.count) totalRows=\(state.coding.totalFilteredRows) allFiltered=\(state.coding.allFilteredRowIDs().count) domains=\(domains) matched=\(matched) attention=\(attention) ignored=\(ignored) mapper=\(state.coding.showColumnMapper) pendingDoc='\(state.coding.document?.sourceFilename ?? "nil")' diffFilter=\(state.coding.diffFilter.rawValue) diffSummary=\(ds) toast='\(state.toast?.message ?? "")' winW=\(Int(window.frame.width)) winH=\(Int(window.frame.height))")
+                    print("VERIFY_STATE [\(label)] isKey=\(window.isKeyWindow) appearance=\(state.appearance.rawValue) tab=\(state.activeTab.rawValue) subMode=\(state.browse.subMode.rawValue) pathKey=\(pathKey) crumb=\(crumb) sibParent=\(sibParent) gridTotal=\(state.browse.gridPage?.total ?? 0) gridOffset=\(state.browse.gridOffset) smq=\(selSMQ) smqQuery='\(state.browse.smqQuery)' insp=\(inspDesc) topHit=\(topHitCode):\(topHitName) backStack=\(state.navigationBackStack.count) embeddedInsp=\(state.coding.showEmbeddedInspector) selRowLLT=\(selRowLLT) checked=\(state.coding.selectedRowIDs.count) hasSheet=\(window.attachedSheet != nil) rows=\(state.coding.pagedRows.count) totalRows=\(state.coding.totalFilteredRows) allFiltered=\(state.coding.allFilteredRowIDs().count) domains=\(domains) matched=\(matched) attention=\(attention) ignored=\(ignored) mapper=\(state.coding.showColumnMapper) pendingDoc='\(state.coding.document?.sourceFilename ?? "nil")' diffFilter=\(state.coding.diffFilter.rawValue) diffSummary=\(ds) toast='\(state.toast?.message ?? "")' winW=\(Int(window.frame.width)) winH=\(Int(window.frame.height))")
                     fflush(stdout)
                 }
 
@@ -831,6 +831,102 @@ struct WindowConfigurator: NSViewRepresentable {
                                 try? await Task.sleep(for: .milliseconds(900))
                             }
                         }
+                        logState(label)
+                    case "activate_window":
+                        NSApp.activate(ignoringOtherApps: true)
+                        window.makeKeyAndOrderFront(nil)
+                        @MainActor
+                        func firstTable(in v: NSView?) -> NSTableView? {
+                            guard let v else { return nil }
+                            if let tv = v as? NSTableView { return tv }
+                            for sub in v.subviews {
+                                if let found = firstTable(in: sub) { return found }
+                            }
+                            return nil
+                        }
+                        if let tv = firstTable(in: window.contentView) {
+                            window.makeFirstResponder(tv)
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 400))
+                        logState(label)
+                    case "capture_rect":
+                        let outPath = step["path"] as? String ?? ""
+                        if !outPath.isEmpty {
+                            let url = URL(fileURLWithPath: outPath)
+                            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                            let screenH = NSScreen.screens.first?.frame.height ?? 1080
+                            let f = window.frame
+                            let cgY = max(0, screenH - f.maxY)
+                            let rectArg = "\(Int(f.minX)),\(Int(cgY)),\(Int(f.width)),\(Int(f.height))"
+                            let proc = Process()
+                            proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                            proc.arguments = ["-x", "-R", rectArg, outPath]
+                            try? proc.run()
+                            proc.waitUntilExit()
+                            print("VERIFY_CAPTURE_RECT status=\(proc.terminationStatus) rect=\(rectArg) path=\(outPath)")
+                            fflush(stdout)
+                        }
+                    case "popup_audit_menu":
+                        let outPath = step["path"] as? String ?? ""
+                        @MainActor
+                        func findAuditTable(in v: NSView?) -> AuditTableRepresentable.AuditNSTableView? {
+                            guard let v else { return nil }
+                            if let tv = v as? AuditTableRepresentable.AuditNSTableView { return tv }
+                            for sub in v.subviews {
+                                if let found = findAuditTable(in: sub) { return found }
+                            }
+                            return nil
+                        }
+                        if let tv = findAuditTable(in: window.contentView),
+                           let coord = tv.coordinator,
+                           !coord.rows.isEmpty {
+                            let targetRow = max(0, min(tv.selectedRow, coord.rows.count - 1))
+                            tv.selectRowIndexes(IndexSet(integer: targetRow), byExtendingSelection: false)
+                            let item = coord.rows[targetRow]
+                            let res = coord.resolutions[item.id]
+                            let menu = coord.buildContextMenu(for: item, resolution: res)
+                            let rowRect = tv.rect(ofRow: targetRow)
+                            let pt = NSPoint(x: min(rowRect.midX, rowRect.minX + 260), y: rowRect.midY)
+                            let screenH = NSScreen.screens.first?.frame.height ?? 1080
+                            let f = window.frame
+                            let cgY = max(0, screenH - f.maxY)
+                            let rectArg = "\(Int(f.minX)),\(Int(cgY)),\(Int(f.width)),\(Int(f.height))"
+                            if !outPath.isEmpty {
+                                let url = URL(fileURLWithPath: outPath)
+                                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.35) {
+                                    let proc = Process()
+                                    proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                                    proc.arguments = ["-x", "-R", rectArg, outPath]
+                                    try? proc.run()
+                                    proc.waitUntilExit()
+                                    print("VERIFY_POPUP_MENU_CAPTURE status=\(proc.terminationStatus) path=\(outPath)")
+                                    fflush(stdout)
+                                }
+                            }
+                            let cancelTimer = Timer(timeInterval: 0.70, target: menu, selector: #selector(NSMenu.cancelTracking), userInfo: nil, repeats: false)
+                            RunLoop.main.add(cancelTimer, forMode: .common)
+                            menu.popUp(positioning: nil, at: pt, in: tv)
+                            cancelTimer.invalidate()
+                        }
+                        try? await Task.sleep(for: .milliseconds(250))
+                        logState(label)
+                    case "trigger_export_completion":
+                        if let dir = step["dir"] as? String {
+                            let targetURL = URL(fileURLWithPath: dir)
+                            try? FileManager.default.removeItem(at: targetURL)
+                            if let receipt = try? await state.exportAndContinue(kind: .coding, to: targetURL) {
+                                NotificationCenter.default.post(
+                                    name: Notification.Name("MedDRAVerifyShowExportReceipt"),
+                                    object: receipt
+                                )
+                                try? await Task.sleep(for: .milliseconds(700))
+                            }
+                        }
+                        logState(label)
+                    case "trigger_ai_probe":
+                        NotificationCenter.default.post(name: Notification.Name("MedDRAVerifyRunAIProbe"), object: nil)
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 3500))
                         logState(label)
                     case "capture":
                         let outPath = step["path"] as? String ?? ""

@@ -654,6 +654,7 @@ enum CodingSourceDisplay {
         default:
             if row.sameNameCount > row.samePTDuplicateCount { return "同名术语归属不同" }
             if row.reasonKind == .exact || row.reasonKind == .standard { return "需核对" }
+            if row.source.contains("精确匹配") || row.source.contains("完全匹配") { return "需核对" }
             return row.source
         }
     }

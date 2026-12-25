@@ -40,7 +40,18 @@ struct SidebarView: View {
                         tab: tab,
                         selected: appState.activeTab == tab,
                         badgeCount: tab == .coding ? attentionCount : (tab == .audit ? auditActionable : 0),
-                        badgeSeverity: tab == .audit ? .p1 : .p2
+                        badgeSeverity: tab == .audit ? .p1 : .p2,
+                        onBadgeTap: tab == .coding ? {
+                            appState.switchWorkspace(to: .coding, animated: true)
+                            appState.coding.statusGroupFilter = .attention
+                        } : (tab == .audit ? {
+                            appState.switchWorkspace(to: .audit, animated: true)
+                            appState.auditViewMode = .rowCheck
+                            appState.auditConsistencyFilter = nil
+                            appState.auditResolvedOnlyFilter = false
+                            appState.auditRiskFilter = .actionable
+                            appState.auditRevision &+= 1
+                        } : nil)
                     ) {
                         appState.switchWorkspace(to: tab, animated: true)
                     }
@@ -127,7 +138,7 @@ struct SidebarView: View {
             } label: {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(appState.isSwitchingRelease ? palette.semantic(.p2).fg : (appState.activeReader != nil ? palette.semantic(.ok).fg : palette.inkTertiary))
+                        .fill(appState.isSwitchingRelease ? palette.semantic(.p2).fg : (appState.activeReader != nil ? palette.semantic(.ok).fg : palette.inkMuted))
                         .frame(width: 6, height: 6)
                     Text(dictLabelText)
                         .font(AppPalette.microFont(weight: .medium))
@@ -137,7 +148,7 @@ struct SidebarView: View {
                     Spacer(minLength: 2)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(palette.inkTertiary)
+                        .foregroundStyle(palette.inkMuted)
                 }
                 .contentShape(Rectangle())
             }
@@ -155,7 +166,7 @@ struct SidebarView: View {
             } label: {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(appState.aiClient.enabled ? palette.semantic(.p3).fg : palette.inkTertiary)
+                        .fill(appState.aiClient.enabled ? palette.semantic(.p3).fg : palette.inkMuted)
                         .frame(width: 6, height: 6)
                     Text(appState.aiStatusSummary)
                         .font(AppPalette.microFont())
@@ -167,7 +178,7 @@ struct SidebarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("点击配置 AI 兜底")
+            .help("点击配置 AI 辅助")
             .accessibilityIdentifier("sidebar.aiStatus")
         }
         .padding(.horizontal, 10)
@@ -194,24 +205,39 @@ private struct SidebarNavRow: View {
     let selected: Bool
     let badgeCount: Int
     let badgeSeverity: SeverityLevel
+    var onBadgeTap: (() -> Void)? = nil
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
-        Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: tab.iconName)
-                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? palette.textAccent : palette.inkMuted)
-                    .frame(width: 17)
-                Text(tab.labelZh)
-                    .font(.system(size: 13, weight: selected ? .semibold : .medium))
-                    .foregroundStyle(selected ? palette.inkPrimary : palette.inkBody)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if badgeCount > 0 {
-                    let s = palette.semantic(badgeSeverity)
+        HStack(spacing: 0) {
+            Button(action: action) {
+                HStack(spacing: 9) {
+                    Image(systemName: tab.iconName)
+                        .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? palette.textAccentHover : palette.inkMuted)
+                        .frame(width: 17)
+                    Text(tab.labelZh)
+                        .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? palette.inkPrimary : palette.inkBody)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if badgeCount == 0 {
+                        Text(tab.shortcutLabel)
+                            .font(AppPalette.codeFont(size: 10))
+                            .foregroundStyle(palette.inkMuted)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if badgeCount > 0 {
+                let s = palette.semantic(badgeSeverity)
+                Button {
+                    if let onBadgeTap { onBadgeTap() } else { action() }
+                } label: {
                     Text("\(badgeCount)")
                         .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
                         .foregroundStyle(s.fg)
@@ -219,20 +245,16 @@ private struct SidebarNavRow: View {
                         .padding(.vertical, 1)
                         .background(s.bg, in: Capsule())
                         .overlay(Capsule().strokeBorder(s.border.opacity(0.6), lineWidth: 0.6))
-                } else {
-                    Text(tab.shortcutLabel)
-                        .font(AppPalette.codeFont(size: 10))
-                        .foregroundStyle(palette.inkTertiary)
-                        .opacity(hovered || selected ? 0.85 : 0.42)
                 }
+                .buttonStyle(.plain)
+                .help(tab == .coding ? "点击筛选需关注项" : "点击筛选需处理项")
             }
-            .padding(.horizontal, 10)
-            .frame(height: 32)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? palette.rowSelected : (hovered ? palette.rowHover : Color.clear), in: shape)
-            .contentShape(shape)
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? palette.rowSelected : (hovered ? palette.rowHover : Color.clear), in: shape)
+        .contentShape(shape)
         .onHover { hovered = $0 }
     }
 }

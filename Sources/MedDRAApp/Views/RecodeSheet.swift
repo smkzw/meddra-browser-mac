@@ -84,7 +84,7 @@ struct RecodeSheet: View {
                         Image(systemName: "nosign")
                             .font(.system(size: 12))
                             .foregroundStyle(p1.fg)
-                        Text("原词对应非当前低位语，请检索并人工选定当前有效 LLT")
+                        Text("原词对应非现行低位语，请检索并人工选定现行有效 LLT")
                             .font(AppPalette.compactFont(weight: .medium))
                             .foregroundStyle(palette.inkPrimary)
                         Spacer()
@@ -102,7 +102,7 @@ struct RecodeSheet: View {
                 let fieldShape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
-                        .foregroundStyle(queryFocused ? palette.primary : palette.inkMuted)
+                        .foregroundStyle(queryFocused ? palette.textAccent : palette.inkMuted)
                     TextField("搜索当前有效 LLT（↑/↓ 选择，↵ 选中，⌘↵ 保存）", text: $query)
                         .textFieldStyle(.plain)
                         .font(AppPalette.bodyFont())
@@ -178,7 +178,7 @@ struct RecodeSheet: View {
                                         } label: {
                                             HStack(spacing: 8) {
                                                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                                    .foregroundStyle(isSelected ? palette.primary : palette.inkTertiary)
+                                                    .foregroundStyle(isSelected ? palette.textAccentHover : palette.inkMuted)
                                                 LevelBadge(level: cand.term.level)
                                                 Text(cand.term.codeText)
                                                     .font(AppPalette.codeFont(size: 11.5))
@@ -250,7 +250,7 @@ struct RecodeSheet: View {
                             LevelBadge(level: .llt)
                             Text("\(cand.term.codeText) \(cand.term.singleLineName(language: appState.language))")
                                 .font(AppPalette.compactFont(weight: .semibold))
-                                .foregroundStyle(palette.primary)
+                                .foregroundStyle(palette.textAccent)
                                 .lineLimit(1)
                             if let pt = parentPT {
                                 Text("→ PT \(pt.codeText)")

@@ -1,3 +1,4 @@
+import AppKit
 import MedDRACore
 import SwiftUI
 
@@ -8,6 +9,9 @@ struct CodingWorkspaceView: View {
     @State private var batchNoteText: String = ""
     @State private var batchNoteState: ReviewState = .querySplit
     @State private var exportRange: CodingState.ResultRange = .filtered
+    @State private var exportReceipt: ExportReceipt? = nil
+    @State private var exportWasPartial: Bool = false
+    @State private var aiRequestingRowID: String? = nil
 
     private var isLocked: Bool { appState.isCodingLocked }
 
@@ -91,7 +95,10 @@ struct CodingWorkspaceView: View {
                 .preferredColorScheme(appState.preferredColorScheme)
                 .sheetToastOverlay(appState: appState)
         }
-        .sheet(isPresented: $appState.coding.showExportSummarySheet) {
+        .sheet(isPresented: $appState.coding.showExportSummarySheet, onDismiss: {
+            exportReceipt = nil
+            exportWasPartial = false
+        }) {
             exportSummarySheet
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
@@ -111,9 +118,16 @@ struct CodingWorkspaceView: View {
                 .preferredColorScheme(appState.preferredColorScheme)
                 .sheetToastOverlay(appState: appState)
         }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MedDRAVerifyShowExportReceipt"))) { note in
+            if let receipt = note.object as? ExportReceipt {
+                exportReceipt = receipt
+                exportWasPartial = false
+                appState.coding.showExportSummarySheet = true
+            }
+        }
     }
 
-    // MARK: - UX-01 Clean PageHeader (at most 2–3 high-frequency actions)
+    // MARK: - UX-01 Clean PageHeader with DocumentSwitcherCapsule
     private var pageHeader: some View {
         PageHeader {
             HStack(spacing: 10) {
@@ -123,23 +137,56 @@ struct CodingWorkspaceView: View {
                     .fixedSize(horizontal: true, vertical: false)
 
                 if appState.coding.hasActiveSession {
-                    Text(appState.coding.sourceFilename)
-                        .font(AppPalette.compactFont())
-                        .foregroundStyle(palette.inkMuted)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    let isDirty = appState.coding.codingDirty || appState.coding.session?.unsaved.value == true
+                    DocumentSwitcherCapsule(
+                        appState: appState,
+                        kind: .coding,
+                        filename: appState.coding.sourceFilename,
+                        itemCount: appState.coding.rowSummaries.count,
+                        isDirty: isDirty,
+                        isLocked: isLocked,
+                        sourceURL: appState.coding.lastListingURL,
+                        onOpenNew: { appState.importListingFile() },
+                        onReconfigureMapping: appState.coding.lastListingURL != nil ? {
+                            Task { await appState.reopenColumnMapperFromFile() }
+                        } : nil,
+                        onCloseCurrent: { appState.closeCurrentCodingWithConfirm() }
+                    )
+
                     if let ver = appState.coding.boundDictionary?.version {
-                        SeverityBadge(severity: isLocked ? .p0 : .p3, text: "v\(ver)")
+                        if isLocked {
+                            Button {
+                                appState.switchBackToVersion(ver)
+                            } label: {
+                                SeverityBadge(severity: .p0, text: "v\(ver) · 切回")
+                            }
+                            .buttonStyle(.plain)
+                            .help("点击切回词典版本 \(ver)")
+                        } else {
+                            SeverityBadge(severity: .p3, text: "v\(ver)")
+                        }
                     }
-                    if appState.coding.hasUnsavedHumanEdits {
-                        SeverityBadge(severity: .p2, text: "未保存")
+
+                    if isDirty {
+                        CleanDropdownButton {
+                            Button("保存草稿…") { appState.saveDraftPack() }
+                            Button("导出编码结果…") {
+                                exportReceipt = nil
+                                exportRange = .all
+                                appState.coding.showExportSummarySheet = true
+                            }
+                            .disabled(isLocked)
+                        } label: {
+                            SeverityBadge(severity: .p2, text: "未保存")
+                        }
+                        .help("点击保存草稿或导出编码结果")
                     }
                 }
             }
         } trailing: {
             if appState.coding.hasActiveSession {
                 HStack(spacing: 8) {
-                    SecondaryActionButton(title: "导入清单", icon: "square.and.arrow.down") {
+                    SecondaryActionButton(title: "新文件", icon: "plus") {
                         appState.importListingFile()
                     }
                     .accessibilityIdentifier("coding.importButton")
@@ -148,6 +195,8 @@ struct CodingWorkspaceView: View {
                         title: "导出编码结果",
                         icon: "square.and.arrow.up"
                     ) {
+                        exportReceipt = nil
+                        exportWasPartial = false
                         exportRange = .filtered
                         appState.coding.showExportSummarySheet = true
                     }
@@ -167,7 +216,15 @@ struct CodingWorkspaceView: View {
     }
 
     private var moreMenuButton: some View {
-        CleanDropdownButton {
+        let attentionCount = appState.coding.domainStats[.attention, default: 0]
+        return CleanDropdownButton {
+            if attentionCount > 0 {
+                Button("AI 补编需关注项 (\(attentionCount))") {
+                    triggerAIBatch()
+                }
+                .disabled(isLocked || appState.coding.isSuggesting)
+                Divider()
+            }
             if appState.coding.lastListingURL != nil {
                 Button("调整列映射…") {
                     Task { await appState.reopenColumnMapperFromFile() }
@@ -189,13 +246,13 @@ struct CodingWorkspaceView: View {
                 appState.openDraftPack()
             }
             Divider()
-            Button("清空自动缓存（保留人工决定）") {
+            Button("重置自动匹配结果（保留人工决定）") {
                 Task {
                     await appState.coding.session?.clearAutomaticCache()
                     if let reader = appState.activeReader, !isLocked {
                         await appState.coding.refreshFromSession(reader: reader, currentIdentity: { appState.activeIdentity })
                     }
-                    appState.showToast("已清空本次自动缓存", severity: .ok)
+                    appState.showToast("已重置本次自动匹配结果", severity: .ok)
                 }
             }
             .disabled(isLocked)
@@ -205,9 +262,9 @@ struct CodingWorkspaceView: View {
         .accessibilityIdentifier("coding.moreMenu")
     }
 
-    // MARK: - Empty Drop Zone
+    // MARK: - Empty Drop Zone + In-memory Recent Tasks
     private var emptyDropZoneView: some View {
-        VStack {
+        VStack(spacing: 16) {
             Spacer()
             GlassSurface(.card, cornerRadius: AppPalette.radiusLG, shadowEnabled: true) {
                 VStack(spacing: 16) {
@@ -217,7 +274,7 @@ struct CodingWorkspaceView: View {
                             .frame(width: 56, height: 56)
                         Image(systemName: "tablecells")
                             .font(.system(size: 24, weight: .medium))
-                            .foregroundStyle(palette.textAccent)
+                            .foregroundStyle(palette.textAccentHover)
                     }
 
                     VStack(spacing: 6) {
@@ -249,12 +306,14 @@ struct CodingWorkspaceView: View {
 
                     Text("不修改原文件 · 隐私字段自动跳过")
                         .font(AppPalette.microFont())
-                        .foregroundStyle(palette.inkTertiary)
+                        .foregroundStyle(palette.inkMuted)
                 }
                 .padding(.horizontal, 36)
                 .padding(.vertical, 32)
                 .frame(width: 480)
             }
+
+            RecentTasksEmptyCard(appState: appState)
             Spacer()
         }
     }
@@ -266,6 +325,7 @@ struct CodingWorkspaceView: View {
         let filteredRows = appState.coding.filteredRowSummaries()
         let stats = appState.coding.domainStats
         let boundVersion = appState.coding.boundDictionary?.version ?? ""
+        let attentionCount = stats[.attention, default: 0]
 
         return VStack(spacing: 8) {
             if case .versionLocked(let reason) = appState.coding.sessionStatus {
@@ -291,7 +351,6 @@ struct CodingWorkspaceView: View {
                 )
             }
 
-            // Domain bar (auto-hidden when single-domain import!)
             if domains.count > 1 {
                 HStack(spacing: 8) {
                     domainSegmentedBar(domains: domains, counts: domainCounts)
@@ -300,17 +359,13 @@ struct CodingWorkspaceView: View {
                 .accessibilityIdentifier("coding.domainBar")
             }
 
-            // Single-row GEOM-01 30pt status filter + search bar
+            // Single-row GEOM-01 30pt status filter + AI batch entry + search bar
             HStack(spacing: 6) {
                 ForEach(CodingStatusGroupFilter.allCases) { group in
                     let active = appState.coding.statusGroupFilter == group
                     let count = statusGroupCount(group, stats: stats)
                     Button {
-                        if group != .all && active {
-                            appState.coding.statusGroupFilter = .all
-                        } else {
-                            appState.coding.statusGroupFilter = group
-                        }
+                        appState.coding.statusGroupFilter = (group != .all && active) ? .all : group
                     } label: {
                         HStack(spacing: 4) {
                             Text(group.labelZh)
@@ -319,7 +374,7 @@ struct CodingWorkspaceView: View {
                             if group == .all || count > 0 || active {
                                 Text("\(count)")
                                     .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(active ? palette.textAccent : palette.inkTertiary)
+                                    .foregroundStyle(active ? palette.textAccentHover : palette.inkMuted)
                             }
                         }
                         .foregroundStyle(active ? palette.inkPrimary : palette.inkBody)
@@ -333,6 +388,19 @@ struct CodingWorkspaceView: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("coding.filter.\(group.rawValue)")
+                }
+
+                if attentionCount > 0 {
+                    SecondaryActionButton(
+                        title: appState.coding.isSuggesting ? "辨析中…" : "AI 补编 (\(attentionCount))",
+                        icon: "sparkles",
+                        compact: true
+                    ) {
+                        triggerAIBatch()
+                    }
+                    .disabled(isLocked || appState.coding.isSuggesting)
+                    .help("对当前需关注项逐条发起 AI 辅助辨析")
+                    .accessibilityIdentifier("coding.aiBatchAttention")
                 }
 
                 Spacer(minLength: 6)
@@ -351,13 +419,13 @@ struct CodingWorkspaceView: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 11))
-                                .foregroundStyle(palette.inkTertiary)
+                                .foregroundStyle(palette.inkMuted)
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 8)
-                .frame(width: 210, height: AppPalette.toolbarControlHeight)
+                .frame(width: 200, height: AppPalette.toolbarControlHeight)
                 .background(palette.dataSurface, in: searchShape)
                 .overlay(searchShape.strokeBorder(palette.borderStrong, lineWidth: 0.85))
             }
@@ -368,7 +436,7 @@ struct CodingWorkspaceView: View {
                         .progressViewStyle(.linear)
                         .tint(palette.primary)
                     Text(appState.coding.supplementingAI
-                         ? "AI 建议 \(prog.completed) / \(prog.total)"
+                         ? "AI 辅助辨析 \(prog.completed) / \(prog.total)"
                          : "本地匹配 \(prog.completed) / \(prog.total)")
                         .font(AppPalette.codeFont(size: 11))
                         .foregroundStyle(palette.inkBody)
@@ -380,6 +448,29 @@ struct CodingWorkspaceView: View {
                 .padding(.horizontal, 12)
                 .frame(height: 30)
                 .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous))
+            } else if let batch = appState.lastAIBatch {
+                let sev: SeverityLevel = batch.failed > 0 ? .p2 : .ok
+                let st = palette.semantic(sev)
+                HStack(spacing: 8) {
+                    Image(systemName: batch.failed > 0 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(st.fg)
+                    Text("AI 补编完成：匹配 \(batch.matched) 条 · 待核建议 \(batch.attention) 条 · 跳过 \(batch.skipped) 条 · 失败 \(batch.failed) 条" + (batch.firstError.map { " · \($0)" } ?? ""))
+                        .font(AppPalette.microFont(weight: .medium))
+                        .foregroundStyle(st.fg)
+                        .lineLimit(1)
+                    Spacer()
+                    GhostActionButton(icon: "xmark", tint: st.fg, help: "收起汇总") {
+                        appState.lastAIBatch = nil
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                .background(st.bg, in: RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
+                        .strokeBorder(st.border, lineWidth: 0.75)
+                )
             }
 
             if let diffSummary = appState.coding.diffSummary {
@@ -422,6 +513,11 @@ struct CodingWorkspaceView: View {
                             language: appState.language,
                             palette: palette,
                             isLocked: isLocked,
+                            canInheritRow: { rowID in
+                                appState.coding.diffSummary != nil
+                                    && appState.coding.diffs[rowID]?.category == .unchangedInherited
+                                    && appState.coding.rowSummaries.first(where: { $0.id == rowID })?.status == .attention
+                            },
                             onSelectRow: { rowID in
                                 appState.coding.selectedTermID = rowID
                                 if appState.coding.showEmbeddedInspector {
@@ -454,6 +550,52 @@ struct CodingWorkspaceView: View {
                             },
                             onCopyRaw: { text in
                                 appState.copyToPasteboard(text, toastMessage: "已复制原话")
+                            },
+                            onCopyVerbatimAndCoding: { row in
+                                appState.copyToPasteboard(formatVerbatimAndCoding(row), toastMessage: "已复制原话与编码")
+                            },
+                            onAcceptDisplayed: { rowID, expectedLLT in
+                                Task {
+                                    do {
+                                        try await appState.acceptDisplayed(id: rowID, expectedLLT: expectedLLT)
+                                        appState.showToast("已采纳 LLT \(String(expectedLLT))", severity: .ok)
+                                    } catch {
+                                        appState.showToast(error.localizedDescription, severity: .p1)
+                                    }
+                                }
+                            },
+                            onRequestAI: { rowID in
+                                triggerSingleAI(rowID: rowID)
+                            },
+                            onApplyInherited: { rowID in
+                                Task {
+                                    do {
+                                        let count = try await appState.applyInheritedDecisions(termIDs: [rowID])
+                                        appState.showToast("已沿用 \(count) 条上轮签核编码", severity: .ok)
+                                    } catch {
+                                        appState.showToast(error.localizedDescription, severity: .p1)
+                                    }
+                                }
+                            },
+                            onBatchQuery: { ids in
+                                appState.coding.selectedRowIDs = Set(ids)
+                                batchNoteState = .querySplit
+                                batchNoteText = ""
+                                appState.coding.showBatchNoteSheet = true
+                            },
+                            onBatchIgnore: { ids in
+                                appState.coding.selectedRowIDs = Set(ids)
+                                Task { await appState.applyBatchDecisionToSelected(state: .rejected, note: "") }
+                            },
+                            onExportSelected: { ids in
+                                appState.coding.selectedRowIDs = Set(ids)
+                                exportReceipt = nil
+                                exportRange = .selected
+                                appState.coding.showExportSummarySheet = true
+                            },
+                            onCopyBatchFormatted: { items in
+                                let text = items.map { formatVerbatimAndCoding($0) }.joined(separator: "\n")
+                                appState.copyToPasteboard(text, toastMessage: "已复制 \(items.count) 条原话与编码")
                             },
                             onRecode: { rowID in openRecode(rowID: rowID) },
                             onQuery: { rowID in markQuery(rowID: rowID) },
@@ -523,45 +665,61 @@ struct CodingWorkspaceView: View {
 
     private func statusGroupCount(_ group: CodingStatusGroupFilter, stats: [CodingStatus: Int]) -> Int {
         switch group {
-        case .all:
-            return stats.values.reduce(0, +)
-        case .attention:
-            return stats[.attention, default: 0]
-        case .matched:
-            return stats[.matched, default: 0]
-        case .adjusted:
-            return stats[.adjusted, default: 0]
-        case .queryOrIgnored:
-            return stats[.query, default: 0] + stats[.ignored, default: 0]
+        case .all: return stats.values.reduce(0, +)
+        case .attention: return stats[.attention, default: 0]
+        case .matched: return stats[.matched, default: 0]
+        case .adjusted: return stats[.adjusted, default: 0]
+        case .queryOrIgnored: return stats[.query, default: 0] + stats[.ignored, default: 0]
         }
     }
 
-    // UX-01: only decision-relevant non-zero counts in bottom bar
+    // Clickable bottom summary bar (every count drills down & scrolls to first row!)
     private func minimalStatusBar(stats: [CodingStatus: Int], visibleCount: Int) -> some View {
         let domainName = appState.coding.codingTypeFilter.map { "\($0.shortBadge) 域" } ?? "全部域"
         let total = stats.values.reduce(0, +)
-        var parts = ["\(domainName) \(total) 条"]
         let matched = stats[.matched, default: 0]
         let adjusted = stats[.adjusted, default: 0]
         let attention = stats[.attention, default: 0]
         let query = stats[.query, default: 0]
         let ignored = stats[.ignored, default: 0]
-        if matched > 0 { parts.append("已匹配 \(matched)") }
-        if adjusted > 0 { parts.append("已调整 \(adjusted)") }
-        if attention > 0 { parts.append("需关注 \(attention)") }
-        if query > 0 { parts.append("待质疑 \(query)") }
-        if ignored > 0 { parts.append("已忽略 \(ignored)") }
 
-        return HStack(spacing: 10) {
-            Text(parts.joined(separator: " · "))
-                .font(AppPalette.codeFont(size: 11))
-                .foregroundStyle(palette.inkMuted)
-                .lineLimit(1)
+        func filterAndJump(_ group: CodingStatusGroupFilter) {
+            appState.coding.statusGroupFilter = group
+            if let first = appState.coding.filteredRowSummaries().first {
+                appState.coding.selectedTermID = first.id
+                appState.coding.pendingScrollRowID = first.id
+            }
+        }
+
+        return HStack(spacing: 8) {
+            statusCountButton("\(domainName) \(total) 条", active: appState.coding.statusGroupFilter == .all) {
+                filterAndJump(.all)
+            }
+            if matched > 0 {
+                statusDot()
+                statusCountButton("已匹配 \(matched)", active: appState.coding.statusGroupFilter == .matched) { filterAndJump(.matched) }
+            }
+            if adjusted > 0 {
+                statusDot()
+                statusCountButton("已调整 \(adjusted)", active: appState.coding.statusGroupFilter == .adjusted) { filterAndJump(.adjusted) }
+            }
+            if attention > 0 {
+                statusDot()
+                statusCountButton("需关注 \(attention)", active: appState.coding.statusGroupFilter == .attention, highlight: true) { filterAndJump(.attention) }
+            }
+            if query > 0 {
+                statusDot()
+                statusCountButton("待质疑 \(query)", active: appState.coding.statusGroupFilter == .queryOrIgnored) { filterAndJump(.queryOrIgnored) }
+            }
+            if ignored > 0 {
+                statusDot()
+                statusCountButton("已忽略 \(ignored)", active: appState.coding.statusGroupFilter == .queryOrIgnored) { filterAndJump(.queryOrIgnored) }
+            }
             Spacer()
             if visibleCount != total {
                 Text("当前显示 \(visibleCount) 条")
                     .font(AppPalette.codeFont(size: 11))
-                    .foregroundStyle(palette.inkTertiary)
+                    .foregroundStyle(palette.inkMuted)
             }
         }
         .padding(.horizontal, 12)
@@ -569,12 +727,29 @@ struct CodingWorkspaceView: View {
         .background(palette.dataSubtle)
     }
 
+    private func statusDot() -> some View {
+        Text("·")
+            .font(AppPalette.codeFont(size: 11))
+            .foregroundStyle(palette.inkMuted)
+    }
+
+    private func statusCountButton(_ text: String, active: Bool, highlight: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
+                .font(AppPalette.codeFont(size: 11, weight: active || highlight ? .semibold : .regular))
+                .foregroundStyle(active ? palette.textAccent : (highlight ? palette.semantic(.p2).fg : palette.inkMuted))
+                .lineLimit(1)
+        }
+        .buttonStyle(.plain)
+        .help("点击筛选并定位至首条记录")
+    }
+
     private var inlineBatchBar: some View {
         let count = appState.coding.snapshotIDs(.selected).count
         return HStack(spacing: 8) {
             Text("已选 \(count) 条")
                 .font(AppPalette.compactFont(weight: .semibold))
-                .foregroundStyle(palette.textAccent)
+                .foregroundStyle(palette.textAccentHover)
             Spacer()
             SecondaryActionButton(title: "批量质疑", icon: "exclamationmark.bubble") {
                 batchNoteState = .querySplit
@@ -587,7 +762,9 @@ struct CodingWorkspaceView: View {
             }
             .disabled(isLocked)
             SecondaryActionButton(title: "导出选中 (\(count))", icon: "square.and.arrow.up") {
-                appState.exportBundle(range: .selected)
+                exportReceipt = nil
+                exportRange = .selected
+                appState.coding.showExportSummarySheet = true
             }
             .disabled(isLocked)
             GhostActionButton("取消") {
@@ -623,12 +800,14 @@ struct CodingWorkspaceView: View {
     private func codingDetailContextCard(_ detail: CodingRowDetail) -> some View {
         let row = detail.summary
         let item = detail.item
+        let expandedOcc = appState.coding.expandedOccurrenceIDs.contains(row.id)
+
         return DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
                     Text(row.domain.shortBadge)
                         .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
-                        .foregroundStyle(palette.textAccent)
+                        .foregroundStyle(palette.textAccentHover)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(palette.primaryTint, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
@@ -637,12 +816,45 @@ struct CodingWorkspaceView: View {
                         .foregroundStyle(palette.inkPrimary)
                         .lineLimit(2)
                     Spacer()
-                    Text("\(row.occurrenceCount) 处")
-                        .font(AppPalette.codeFont(size: 10.5))
-                        .foregroundStyle(palette.inkMuted)
+                    Button {
+                        appState.coding.toggleOccurrenceExpansion(termID: row.id)
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text("\(row.occurrenceCount) 处")
+                                .font(AppPalette.codeFont(size: 10.5, weight: .medium))
+                            Image(systemName: expandedOcc ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
+                        .foregroundStyle(palette.textAccent)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(palette.dataSurface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(palette.borderSubtle, lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                    .help("点击展开/收起出现位置溯源列表 (O)")
                 }
 
-                if let firstOcc = item.term.occurrences.first {
+                if expandedOcc {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(item.term.occurrences.prefix(10).enumerated()), id: \.offset) { _, occ in
+                            let metaText = occ.metadata.filter { !$0.value.isEmpty }.prefix(3).map { "\($0.name): \($0.value)" }.joined(separator: " · ")
+                            Text("\(occ.sheet) 第 \(occ.row) 行\(metaText.isEmpty ? "" : " · \(metaText)")")
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkBody)
+                                .lineLimit(2)
+                        }
+                        if item.term.occurrences.count > 10 {
+                            Text("仅显示前 10 处，共 \(item.term.occurrences.count) 处")
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkMuted)
+                        }
+                    }
+                    .padding(7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 0.7))
+                } else if let firstOcc = item.term.occurrences.first {
                     let metaText = firstOcc.metadata.filter { !$0.value.isEmpty }.prefix(3).map { "\($0.name): \($0.value)" }.joined(separator: " · ")
                     Text("\(firstOcc.sheet) 第 \(firstOcc.row) 行\(metaText.isEmpty ? "" : " · \(metaText)")")
                         .font(AppPalette.microFont())
@@ -693,20 +905,76 @@ struct CodingWorkspaceView: View {
                 }
 
                 if let ai = detail.ai {
-                    HStack(spacing: 6) {
-                        SeverityBadge(severity: .p3, text: "AI 建议")
-                        Text("\(ai.llt.displayPrimary(language: appState.language)) (\(ai.llt.codeText)) · \(Int((ai.confidence * 100).rounded()))%")
-                            .font(AppPalette.microFont())
+                    let pt = appState.activeReader?.term(code: ai.llt.parentPT, level: .pt)
+                    let soc = pt.flatMap { appState.activeReader?.term(code: $0.primarySOC, level: .soc) }
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            SeverityBadge(severity: .p3, text: "AI 建议")
+                            Text(ai.modelName)
+                                .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.inkBody)
+                            Text("\(Int((ai.confidence * 100).rounded()))%")
+                                .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
+                                .foregroundStyle(palette.textAccent)
+                            Spacer()
+                            Text("首字 \(ai.firstTokenMS) ms · 总计 \(ai.totalMS) ms")
+                                .font(AppPalette.codeFont(size: 10))
+                                .foregroundStyle(palette.inkMuted)
+                        }
+                        Text("LLT \(ai.llt.codeText) · \(ai.llt.displayPrimary(language: appState.language))")
+                            .font(AppPalette.compactFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
-                            .lineLimit(1)
+                        if let pt {
+                            Text("PT \(pt.displayPrimary(language: appState.language))\(soc.map { " · \($0.displayPrimary(language: appState.language))" } ?? "")")
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkMuted)
+                                .lineLimit(1)
+                        }
+                        if !ai.rationale.isEmpty {
+                            Text(ai.rationale)
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkBody)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        HStack(spacing: 6) {
+                            PrimaryActionButton(title: "一键采纳", icon: "checkmark", compact: true) {
+                                adoptAISuggestion(ai, for: row, detail: detail)
+                            }
+                            .disabled(isLocked)
+                            SecondaryActionButton(title: "修改编码", icon: "pencil", compact: true) {
+                                appState.coding.recodeTarget = RecodeTarget(
+                                    termID: row.id,
+                                    rawTerm: row.rawTerm,
+                                    codingType: row.domain,
+                                    decision: item.decision,
+                                    suggestion: item.suggestion,
+                                    preselectedLLT: ai.llt,
+                                    defaultNotePrefix: ai.rationale.isEmpty ? "参考 AI 建议（\(ai.modelName)）" : "参考 AI 建议（\(ai.modelName)）：\(ai.rationale)"
+                                )
+                            }
+                            .disabled(isLocked)
+                        }
                     }
+                    .padding(9)
+                    .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous).strokeBorder(palette.semantic(.p3).border, lineWidth: 0.85))
                 }
 
                 HStack(spacing: 6) {
+                    SecondaryActionButton(
+                        title: aiRequestingRowID == row.id ? "辨析中…" : "AI 辅助辨析",
+                        icon: "sparkles",
+                        compact: true
+                    ) {
+                        triggerSingleAI(rowID: row.id)
+                    }
+                    .disabled(isLocked || aiRequestingRowID == row.id || row.sourceKind == .compound)
+
                     SecondaryActionButton(title: "修改编码", icon: "pencil", compact: true) {
                         openRecode(rowID: row.id)
                     }
                     .disabled(isLocked)
+
                     SecondaryActionButton(title: "存决策库", icon: "bookmark", compact: true) {
                         saveDecisionToStore(rowID: row.id)
                     }
@@ -783,7 +1051,7 @@ struct CodingWorkspaceView: View {
                                         .font(.system(size: 9.5, weight: .medium))
                                 }
                             }
-                            .foregroundStyle(isCurrent ? palette.textAccent : palette.inkBody)
+                            .foregroundStyle(isCurrent ? palette.textAccentHover : palette.inkBody)
                             .padding(.horizontal, 6)
                             .frame(height: 20)
                             .background(isCurrent ? palette.primaryTint.opacity(0.65) : palette.dataSubtle, in: chipShape)
@@ -803,6 +1071,92 @@ struct CodingWorkspaceView: View {
     }
 
     // MARK: - Actions
+    private func triggerAIBatch() {
+        guard !isLocked else { return }
+        guard appState.aiClient.enabled else {
+            appState.showToast("请先在设置中启用 AI 并确认密钥可用", severity: .p2)
+            appState.settingsSection = .ai
+            appState.switchWorkspace(to: .settings)
+            return
+        }
+        Task {
+            do {
+                _ = try await appState.runAIBatchForAttention()
+            } catch is CancellationError {
+                return
+            } catch LLMClient.Failure.confirmation {
+                await MainActor.run {
+                    appState.handleColdLoadConfirmation {
+                        self.triggerAIBatch()
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    appState.showToast(error.localizedDescription, severity: .p1)
+                }
+            }
+        }
+    }
+
+    private func triggerSingleAI(rowID: String) {
+        guard !isLocked else { return }
+        guard appState.aiClient.enabled else {
+            appState.showToast("请先在设置中启用 AI 并确认密钥可用", severity: .p2)
+            appState.settingsSection = .ai
+            appState.switchWorkspace(to: .settings)
+            return
+        }
+        aiRequestingRowID = rowID
+        Task {
+            do {
+                let delta = try await appState.requestAI(termID: rowID)
+                if appState.coding.showEmbeddedInspector, appState.coding.selectedTermID == rowID {
+                    await appState.loadCodingRowDetail(id: rowID, lltCode: delta?.row.llt?.code)
+                }
+                await MainActor.run {
+                    aiRequestingRowID = nil
+                    appState.showToast(delta != nil ? "已完成 AI 辨析" : "AI 未返回可用建议", severity: delta != nil ? .ok : .p2)
+                }
+            } catch LLMClient.Failure.confirmation {
+                await MainActor.run {
+                    aiRequestingRowID = nil
+                    appState.handleColdLoadConfirmation {
+                        self.triggerSingleAI(rowID: rowID)
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    aiRequestingRowID = nil
+                    appState.showToast(error.localizedDescription, severity: .p1)
+                }
+            }
+        }
+    }
+
+    private func adoptAISuggestion(_ ai: AIRecommendation, for row: CodingRowSummary, detail: CodingRowDetail) {
+        Task {
+            if row.llt?.code == ai.llt.code && row.risk != .p0 && row.sourceKind != .compound {
+                do {
+                    try await appState.acceptDisplayed(id: row.id, expectedLLT: ai.llt.code)
+                    appState.showToast("已采纳 AI 建议 LLT \(ai.llt.codeText)", severity: .ok)
+                    await appState.loadCodingRowDetail(id: row.id, lltCode: ai.llt.code)
+                } catch {
+                    appState.showToast(error.localizedDescription, severity: .p1)
+                }
+            } else {
+                let note = ai.rationale.isEmpty ? "采纳 AI 建议（\(ai.modelName)）" : "采纳 AI 建议（\(ai.modelName)）：\(ai.rationale)"
+                let ok = await appState.applyCodingDecision(
+                    termID: row.id,
+                    input: DecisionInput(state: .modified, lltCode: ai.llt.code, ptCode: ai.llt.parentPT, note: note),
+                    toastMessage: "已采纳 AI 建议 LLT \(ai.llt.codeText)"
+                )
+                if ok {
+                    await appState.loadCodingRowDetail(id: row.id, lltCode: ai.llt.code)
+                }
+            }
+        }
+    }
+
     private func openRecode(rowID: String) {
         guard !isLocked, appState.coding.isVisible(rowID) else { return }
         if let model = appState.coding.displayModel(for: rowID) {
@@ -922,6 +1276,31 @@ struct CodingWorkspaceView: View {
     }
 
     private var exportSummarySheet: some View {
+        Group {
+            if let receipt = exportReceipt {
+                ExportCompletionCard(
+                    receipt: receipt,
+                    isPartialScope: exportWasPartial,
+                    onContinueReview: {
+                        appState.coding.showExportSummarySheet = false
+                    },
+                    onImportNext: {
+                        appState.coding.showExportSummarySheet = false
+                        DispatchQueue.main.async {
+                            appState.importListingFile()
+                        }
+                    }
+                )
+            } else {
+                exportConfigBody
+            }
+        }
+        .padding(20)
+        .frame(width: 600)
+        .background(palette.canvas)
+    }
+
+    private var exportConfigBody: some View {
         let filteredCount = appState.coding.snapshotIDs(.filtered).count
         let selectedCount = appState.coding.snapshotIDs(.selected).count
         let domainCount = appState.coding.snapshotIDs(.domain).count
@@ -1023,13 +1402,54 @@ struct CodingWorkspaceView: View {
                 .disabled(targetIDs.isEmpty || isLocked)
                 Spacer()
                 PrimaryActionButton(title: "导出清单包", icon: "folder.badge.plus", form: true) {
-                    appState.exportBundle(range: effectiveRange)
+                    exportCodingBundleWithCompletion(targetIDs: targetIDs)
                 }
                 .disabled(targetIDs.isEmpty || isLocked)
             }
         }
-        .padding(20)
-        .frame(width: 600)
-        .background(palette.canvas)
+    }
+
+    private func exportCodingBundleWithCompletion(targetIDs: Set<String>) {
+        guard let session = appState.coding.session else { return }
+        let fullExport = targetIDs == Set(appState.coding.rowSummaries.map(\.id))
+        let panel = NSSavePanel()
+        let baseName = (appState.coding.sourceFilename as NSString).deletingPathExtension
+        let ver = appState.coding.boundDictionary?.version ?? ""
+        panel.nameFieldStringValue = "\(baseName)-MedDRA-\(ver)-导出包"
+        panel.title = "选择导出目录"
+        panel.message = "将在指定位置创建新文件夹，包含 coded.csv、exceptions.csv、ignored.csv 与 manifest.json，不会覆盖已有目录。"
+        panel.prompt = "导出包"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        Task {
+            do {
+                if fullExport {
+                    let receipt = try await appState.exportAndContinue(kind: .coding, to: url)
+                    await MainActor.run {
+                        exportWasPartial = false
+                        exportReceipt = receipt
+                    }
+                } else {
+                    let bundle = try await session.exportBundle(to: url, scope: .ids(targetIDs))
+                    await MainActor.run {
+                        exportWasPartial = true
+                        exportReceipt = ExportReceipt(
+                            kind: .coding,
+                            directory: bundle.directory,
+                            formalCount: bundle.formalCount,
+                            exceptionCount: bundle.exceptionCount,
+                            queryCount: bundle.queryCount,
+                            ignoredCount: bundle.ignoredCount,
+                            revision: bundle.revision
+                        )
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    appState.coding.diagnosticBanner = (title: "导出清单失败", detail: error.localizedDescription, severity: .p0)
+                    appState.showToast("导出失败：\(error.localizedDescription)", severity: .p0)
+                }
+            }
+        }
     }
 }

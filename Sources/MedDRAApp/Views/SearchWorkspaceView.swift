@@ -228,7 +228,7 @@ struct SearchWorkspaceView: View {
                 } label: {
                     Text(level.shortCode)
                         .font(AppPalette.codeFont(size: 11, weight: .semibold))
-                        .foregroundStyle(active ? lStyle.fg : palette.inkTertiary)
+                        .foregroundStyle(active ? lStyle.fg : palette.inkMuted)
                         .padding(.horizontal, 8)
                         .frame(height: AppPalette.toolbarControlHeight)
                         .background(active ? lStyle.bg : palette.dataSubtle.opacity(0.6), in: RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous))
@@ -302,7 +302,7 @@ struct SearchWorkspaceView: View {
                     appState.rerunActiveSearch()
                 }
             )) {
-                Text("含非当前术语")
+                Text("含非现行术语")
                     .font(AppPalette.microFont())
                     .foregroundStyle(palette.inkBody)
             }
@@ -329,7 +329,7 @@ struct SearchWorkspaceView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else if let response = appState.search.response {
             if response.hits.isEmpty && response.compoundAlert == nil && response.smqs.isEmpty {
-                emptyResultsView(title: "未检索到匹配术语", subtitle: "可尝试拼音、缩写、英美拼写变体，或勾选「含非当前术语」。")
+                emptyResultsView(title: "未检索到匹配术语", subtitle: "可尝试拼音、缩写、英美拼写变体，或勾选「含非现行术语」。")
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -357,9 +357,9 @@ struct SearchWorkspaceView: View {
                                     stickySectionHeader(
                                         title: group.channel.labelZh,
                                         count: group.hits.count,
-                                        accent: group.channel == .c0 ? palette.primary : palette.inkPrimary,
-                                        trailing: group.channel == .c5 ? "按二字核心词权重排序" : nil,
-                                        helpText: "检索通道 \(group.channel.shortCode) · \(group.channel.labelZh)"
+                                        accent: group.channel == .c0 ? palette.textAccent : palette.inkPrimary,
+                                        trailing: group.channel == .c5 ? "按临床相关度排序" : nil,
+                                        helpText: "匹配方式：\(group.channel.labelZh)"
                                     )
                                 }
                             }
@@ -489,7 +489,7 @@ struct SearchWorkspaceView: View {
                                                     .foregroundStyle(palette.inkMuted)
                                                 Text(cand.term.displayPrimary(language: appState.language))
                                                     .font(AppPalette.compactFont(weight: isCandSelected ? .semibold : .medium))
-                                                    .foregroundStyle(isCandSelected ? palette.primary : palette.inkPrimary)
+                                                    .foregroundStyle(isCandSelected ? palette.textAccentHover : palette.inkPrimary)
                                                     .lineLimit(1)
                                             }
                                             if let sec = cand.term.displaySecondary(language: appState.language) {
@@ -550,7 +550,7 @@ struct SearchWorkspaceView: View {
             } else {
                 emptyResultsView(
                     title: "布尔高级搜索",
-                    subtitle: "支持 AND / OR / NOT 组合查询，层级多选、SOC 下拉、忽略变音符与非当前术语选项均实时生效。",
+                    subtitle: "支持 AND / OR / NOT 组合查询，层级多选、SOC 下拉、忽略变音符与非现行术语选项均实时生效。",
                     showClinicalSamples: false
                 )
             }
@@ -582,7 +582,7 @@ struct SearchWorkspaceView: View {
             Spacer()
             Image(systemName: "text.magnifyingglass")
                 .font(.system(size: 36))
-                .foregroundStyle(palette.inkTertiary)
+                .foregroundStyle(palette.inkMuted)
             Text(title)
                 .font(AppPalette.sectionFont(weight: .semibold))
                 .foregroundStyle(palette.inkPrimary)
@@ -712,7 +712,7 @@ private struct SearchHitRowView: View {
                     }
                     GhostActionButton(
                         icon: appState.isPinned(hit.term) ? "bookmark.fill" : "bookmark",
-                        tint: appState.isPinned(hit.term) ? palette.primary : palette.inkMuted,
+                        tint: appState.isPinned(hit.term) ? palette.textAccent : palette.inkMuted,
                         help: "收藏术语"
                     ) {
                         appState.togglePin(hit.term)
@@ -722,7 +722,7 @@ private struct SearchHitRowView: View {
             } else if appState.isPinned(hit.term) {
                 Image(systemName: "bookmark.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(palette.primary)
+                    .foregroundStyle(palette.textAccent)
                     .padding(.trailing, 4)
             }
         }
@@ -762,7 +762,7 @@ private struct SearchSMQRowView: View {
                 text: smq.displayPrimary(language: appState.language),
                 query: query,
                 font: AppPalette.bodyFont(weight: .medium),
-                color: isSelected ? palette.primary : palette.inkPrimary
+                color: isSelected ? palette.textAccentHover : palette.inkPrimary
             )
             if let sec = smq.displaySecondary(language: appState.language) {
                 Text(sec)
@@ -819,7 +819,7 @@ private struct AdvancedHitRowView: View {
                     .lineLimit(1)
             }
             if !term.current {
-                SeverityBadge(severity: .p1, text: "非当前")
+                SeverityBadge(severity: .p1, text: "非现行")
             }
             Spacer()
             if let soc = appState.activeReader?.primarySOC(for: term) {
@@ -832,7 +832,7 @@ private struct AdvancedHitRowView: View {
                     }
                     GhostActionButton(
                         icon: appState.isPinned(term) ? "bookmark.fill" : "bookmark",
-                        tint: appState.isPinned(term) ? palette.primary : palette.inkMuted
+                        tint: appState.isPinned(term) ? palette.textAccent : palette.inkMuted
                     ) {
                         appState.togglePin(term)
                     }
@@ -841,7 +841,7 @@ private struct AdvancedHitRowView: View {
             } else if appState.isPinned(term) {
                 Image(systemName: "bookmark.fill")
                     .font(.system(size: 11))
-                    .foregroundStyle(palette.primary)
+                    .foregroundStyle(palette.textAccent)
                     .padding(.trailing, 4)
             }
         }

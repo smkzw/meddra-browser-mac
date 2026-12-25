@@ -1688,6 +1688,10 @@ final class AppState {
             if let domain = auditDomainFilter, row.domain != domain { return false }
             if range == .domain { return true }
             if range == .selected && !selected.contains(row.id) { return false }
+            if range == .filtered {
+                if let group = auditConsistencyFilter, !group.ids.contains(row.id) { return false }
+                if auditResolvedOnlyFilter && auditResolutions[row.id] == nil { return false }
+            }
             switch auditRiskFilter {
             case .all: break
             case .actionable: if row.risk == .ok { return false }
@@ -1704,12 +1708,18 @@ final class AppState {
     var auditSelectedRowID: ReviewRowID? = nil
     var auditResolutions: [ReviewRowID: AuditResolution] = [:]
     var auditConsistencyGroups: [ConsistencyGroup] = []
+    var auditConsistencyFilter: (title: String, ids: Set<ReviewRowID>)? = nil
+    var auditResolvedOnlyFilter: Bool = false
     var auditRevision: UInt64 = 0
     var isStartingAudit: Bool = false
     var auditSourceFilename: String = ""
+    var auditLastListingURL: URL? = nil
     var auditPendingDocument: ListingDocument? = nil
     var auditRecodeTarget: RecodeTarget? = nil
     var auditError: String? = nil
+    var showAuditExportSheet: Bool = false
+    @ObservationIgnored var sessionSourceURLs: [UUID: URL] = [:]
+    var pendingColdLoadPrompt: (revision: UInt64, message: String, retry: () -> Void)? = nil
 
     // Decision Library revision trigger
     var decisionRevision: UInt64 = 0
@@ -1759,8 +1769,31 @@ final class AppState {
         }
     }
     var aiStatusSummary:String {
-        guard aiEnabled else { return "仅本地词典" }
-        return aiClient.enabled ? "AI · \(currentAIPreset.model)" : credentialStatus
+        guard aiEnabled else { return "AI 已关闭" }
+        guard aiClient.enabled else { return credentialStatus }
+        switch endpointID {
+        case .dgx: return "DGX · \(currentAIPreset.model)"
+        case .publicCN: return "国内备用 · \(currentAIPreset.model)"
+        case .publicGlobal: return "境外备用 · \(currentAIPreset.model)"
+        case .custom: return "自定义 · \(currentAIPreset.model)"
+        }
+    }
+    func handleColdLoadConfirmation(retry: @escaping () -> Void) {
+        pendingColdLoadPrompt = (
+            revision: aiConfigRevision,
+            message: "实发测试或切换模型可能需要 1–3 分钟，可能暂时替换 Spark 主力模型，是否继续？",
+            retry: retry
+        )
+    }
+    func confirmPendingColdLoad() {
+        guard let prompt = pendingColdLoadPrompt else { return }
+        pendingColdLoadPrompt = nil
+        do {
+            try confirmColdLoad(for: prompt.revision)
+            prompt.retry()
+        } catch {
+            showToast(error.localizedDescription, severity: .p1)
+        }
     }
     func resetAICredential() { aiApiKey = "" }
     func saveAIOverride(_ key:String?) throws {
@@ -1874,7 +1907,8 @@ final class AppState {
            let parsed = AppAppearance(rawValue: envApp.lowercased()) {
             self.appearance = parsed
         }
-        resolver = credentialResolver ?? (prefsStore.ephemeral ? nil : CredentialResolver())
+        let allowRealInEphemeral = ProcessInfo.processInfo.environment["MEDDRA_ALLOW_REAL_CREDENTIAL_IN_EPHEMERAL"] == "1"
+        resolver = credentialResolver ?? ((prefsStore.ephemeral && !allowRealInEphemeral) ? nil : CredentialResolver())
         endpointID = stored.endpointID
         modelID = DGXModel.find(stored.modelID)?.id ?? "qwen"
         effortByModel = stored.effortByModel
@@ -2974,7 +3008,7 @@ final class AppState {
         Task {
             await library.clearMemoryCache()
             cachedVersions = await library.cachedVersions
-            showToast("已清理内存索引缓存", severity: .ok)
+            showToast("已清理本地词典内存缓存", severity: .ok)
         }
     }
 
@@ -3004,7 +3038,7 @@ final class AppState {
             }
             cachedVersions = await library.cachedVersions
             refreshCacheMetrics()
-            showToast("已清空磁盘 .mdx2 索引缓存", severity: .ok)
+            showToast("已清空本地词典磁盘缓存", severity: .ok)
         }
     }
 
@@ -3264,16 +3298,145 @@ final class AppState {
         }
     }
 
-    // MARK: Unsaved Edit Protection
+    // MARK: Unsaved Edit Protection (3-choice alerts covering Coding, Audit & Recent Tasks)
     func confirmDiscardUnsavedCodingIfNeeded(actionTitle: String) -> Bool {
-        guard hasUnsavedEdits else { return true }
+        let currentDirty = coding.codingDirty || coding.session?.unsaved.value == true
+        guard currentDirty else { return true }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "编码或审核任务有未保存的修改"
-        alert.informativeText = "执行「\(actionTitle)」后，修改仅保留在本次运行的近期任务中。退出前请保存草稿或导出完整报告。"
-        alert.addButton(withTitle: "取消")
+        alert.messageText = "当前批量编码有未保存的修改"
+        alert.informativeText = "执行「\(actionTitle)」后，当前修改仅保留在本次运行的近期任务中。建议先保存草稿，或继续并在退出前导出完整报告。"
+        alert.addButton(withTitle: "返回当前文件")
+        alert.addButton(withTitle: "先保存草稿")
         alert.addButton(withTitle: "保留在近期任务并继续")
-        return alert.runModal() == .alertSecondButtonReturn
+        let response = alert.runModal()
+        if response == .alertSecondButtonReturn {
+            saveDraftPack()
+            return false
+        }
+        return response == .alertThirdButtonReturn
+    }
+
+    func confirmDiscardUnsavedAuditIfNeeded(actionTitle: String) -> Bool {
+        guard auditHasUnsavedEdits else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "当前编码审核有未保存的处置"
+        alert.informativeText = "执行「\(actionTitle)」后，当前处置仅保留在本次运行的近期任务中。建议先导出完整审核报告。"
+        alert.addButton(withTitle: "返回当前文件")
+        alert.addButton(withTitle: "先导出审核报告")
+        alert.addButton(withTitle: "保留在近期任务并继续")
+        let response = alert.runModal()
+        if response == .alertSecondButtonReturn {
+            showAuditExportSheet = true
+            return false
+        }
+        return response == .alertThirdButtonReturn
+    }
+
+    func closeCurrentCodingWithConfirm() {
+        guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "关闭当前文件") else { return }
+        closeCurrentCodingSession()
+    }
+
+    func closeCurrentAuditWithConfirm() {
+        guard confirmDiscardUnsavedAuditIfNeeded(actionTitle: "关闭当前文件") else { return }
+        closeCurrentAuditSession()
+    }
+
+    func switchToRecentSession(id: UUID) {
+        guard let file = taskShelf.files.first(where: { $0.id == id }) else { return }
+        if taskShelf.active[file.kind] == id {
+            activeTab = file.kind == .coding ? .coding : .audit
+            return
+        }
+        if file.kind == .coding {
+            guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "切换至「\(file.filename)」") else { return }
+        } else {
+            guard confirmDiscardUnsavedAuditIfNeeded(actionTitle: "切换至「\(file.filename)」") else { return }
+        }
+        Task {
+            do {
+                try await restoreRecentSession(id: id)
+            } catch {
+                showToast(error.localizedDescription, severity: .p1)
+            }
+        }
+    }
+
+    func importAuditFile() {
+        guard confirmDiscardUnsavedAuditIfNeeded(actionTitle: "导入新审核清单") else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [
+            UTType(filenameExtension: "xlsx") ?? .data,
+            UTType(filenameExtension: "xlsm") ?? .data,
+            .commaSeparatedText,
+            .tabSeparatedText
+        ]
+        panel.title = "导入已编码清单"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        activeTab = .audit
+        isStartingAudit = true
+        auditError = nil
+        Task {
+            do {
+                let doc = try await Task.detached(priority: .userInitiated) {
+                    try ListingParser.parse(url: url)
+                }.value
+                let defaultSheets = doc.defaultAuditSelection()
+                if defaultSheets.isEmpty || (doc.focusGroup.auditCoreSheets.count > 1 && doc.summaries.count > 1) {
+                    coding.document = doc
+                    coding.pendingDocumentURL = url
+                    coding.mapperMode = .auditImport
+                    coding.showColumnMapper = true
+                    isStartingAudit = false
+                    return
+                }
+                auditSourceFilename = doc.sourceFilename
+                try await startAudit(document: doc, sheets: defaultSheets)
+                auditLastListingURL = url
+                if let activeID = taskShelf.active[.audit] {
+                    sessionSourceURLs[activeID] = url
+                }
+                if let audit {
+                    auditResolutions = await audit.resolutions
+                    auditConsistencyGroups = await audit.consistency()
+                    auditSelectedRowID = audit.rows.first(where: { $0.risk != .ok })?.id ?? audit.rows.first?.id
+                    auditRevision &+= 1
+                }
+            } catch {
+                auditError = error.localizedDescription
+                showToast(error.localizedDescription, severity: .p0)
+            }
+            isStartingAudit = false
+        }
+    }
+
+    func reopenAuditColumnMapperFromFile() async {
+        guard let url = auditLastListingURL else {
+            showToast("未记录当前审核文件的原始路径，请重新导入清单", severity: .p2)
+            return
+        }
+        guard confirmDiscardUnsavedAuditIfNeeded(actionTitle: "重新配置审核表单") else { return }
+        isStartingAudit = true
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let doc = try await Task.detached(priority: .userInitiated) {
+                try ListingParser.parse(url: url)
+            }.value
+            coding.document = doc
+            coding.pendingDocumentURL = url
+            coding.mapperMode = .auditImport
+            coding.showColumnMapper = true
+        } catch {
+            auditError = error.localizedDescription
+            showToast(error.localizedDescription, severity: .p0)
+        }
+        isStartingAudit = false
     }
 
     // MARK: Batch Coding Operations (Sprint V2-1 Two-Stage Import + Streaming Draft + Bundle Export)
@@ -3290,7 +3453,7 @@ final class AppState {
             .tabSeparatedText,
             .plainText
         ]
-        panel.title = "导入编码清单 文件（仅本地只读解析）"
+        panel.title = "导入编码清单（仅本地只读解析）"
         panel.prompt = "导入"
         if panel.runModal() == .OK, let url = panel.url {
             Task { await importListing(url: url, openMapperIfNeeded: false) }
@@ -3476,6 +3639,9 @@ final class AppState {
                 guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
                 let session = try CodingSession(listing: extraction, reader: reader)
                 try self.installCoding(session,count:extraction.terms.count)
+                if let activeID = self.taskShelf.active[.coding] {
+                    self.sessionSourceURLs[activeID] = url
+                }
                 self.coding.codingTypeFilter = extraction.terms.first?.codingType
                 self.coding.document = nil
                 self.coding.pendingDocumentURL = nil
@@ -3601,6 +3767,9 @@ final class AppState {
                 guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
                 let session = try CodingSession(listing: extraction, reader: reader)
                 try self.installCoding(session,count:extraction.terms.count)
+                if let activeID = self.taskShelf.active[.coding], let savedURL = pendingURL ?? self.coding.lastListingURL {
+                    self.sessionSourceURLs[activeID] = savedURL
+                }
                 self.coding.codingTypeFilter = extraction.terms.first?.codingType
                 self.coding.document = nil
                 if self.coding.mapperMode != .reconfigureCurrentFile || pendingURL != nil {

@@ -55,7 +55,7 @@ struct CodingBaselineSummaryBar: View {
         HStack(spacing: 6) {
             Image(systemName: "arrow.left.arrow.right.circle.fill")
                 .font(.system(size: 13))
-                .foregroundStyle(palette.primary)
+                .foregroundStyle(palette.textAccent)
             Text("切库基线：")
                 .font(AppPalette.compactFont(weight: .medium))
                 .foregroundStyle(palette.inkMuted)
@@ -96,7 +96,7 @@ struct CodingBaselineSummaryBar: View {
                         .font(AppPalette.microFont(weight: isChangesOnly ? .semibold : .medium))
                         .lineLimit(1)
                 }
-                .foregroundStyle(isChangesOnly ? palette.primary : palette.inkBody)
+                .foregroundStyle(isChangesOnly ? palette.textAccentHover : palette.inkBody)
                 .padding(.horizontal, 8.5)
                 .frame(height: 26)
                 .background(isChangesOnly ? palette.rowSelected : palette.dataSubtle, in: Capsule())
@@ -173,7 +173,7 @@ struct CodingBaselineSummaryBar: View {
 
     private func diffCapsule(filter: DiffFilter, label: String, countText: String, severity: SeverityLevel?) -> some View {
         let active = appState.coding.diffFilter == filter
-        let tintColor = severity.map { palette.semantic($0).fg } ?? palette.primary
+        let tintColor = severity.map { palette.semantic($0).fg } ?? palette.textAccent
         return Button {
             let next: DiffFilter = (filter != .all && active) ? .all : filter
             Task { await appState.coding.setDiffFilter(next, language: appState.language) }
@@ -261,7 +261,7 @@ struct CodingDraftInheritedNoticeBar: View {
                         Text("仅看变动与冲突")
                             .font(AppPalette.microFont(weight: isChangesOnly ? .semibold : .medium))
                     }
-                    .foregroundStyle(isChangesOnly ? palette.primary : palette.inkBody)
+                    .foregroundStyle(isChangesOnly ? palette.textAccentHover : palette.inkBody)
                     .padding(.horizontal, 8)
                     .frame(height: 24)
                     .background(isChangesOnly ? palette.rowSelected : palette.dataSurface, in: Capsule())
@@ -366,7 +366,7 @@ struct CodingDiffDetailStrip: View {
                         .foregroundStyle(palette.inkBody)
                     Text("·")
                         .font(AppPalette.microFont())
-                        .foregroundStyle(palette.inkTertiary)
+                        .foregroundStyle(palette.inkMuted)
                 }
                 Text("历史编码仅供核对参考，不替代当前候选且不可自动沿用。")
                     .font(AppPalette.microFont())
@@ -404,7 +404,7 @@ struct CodingDiffDetailStrip: View {
                 if hasPrevVerbatim && diff.previousLLTCode != nil {
                     Text("·")
                         .font(AppPalette.microFont())
-                        .foregroundStyle(palette.inkTertiary)
+                        .foregroundStyle(palette.inkMuted)
                 }
                 if let prevLLT = diff.previousLLTCode {
                     priorCodeReferenceText(lltCode: prevLLT, ptCode: diff.previousPTCode)
@@ -413,7 +413,7 @@ struct CodingDiffDetailStrip: View {
                     if hasPrevVerbatim || diff.previousLLTCode != nil {
                         Text("·")
                             .font(AppPalette.microFont())
-                            .foregroundStyle(palette.inkTertiary)
+                            .foregroundStyle(palette.inkMuted)
                     }
                     Text("另有新增 \(diff.addedOccurrenceCount) 处")
                         .font(AppPalette.microFont())
@@ -502,7 +502,7 @@ struct BaselineInheritConfirmSheet: View {
         let titleText = isSelectedScope ? "确认沿用所选上轮签核编码" : "确认沿用上轮签核编码"
         let leadText = matchMode == .termMatched
             ? "当前上轮基线缺少受试者编号，系统仅按编码域与原始表述对齐，缺少受试者级核验依据，请二次确认后再沿用。"
-            : "当前上轮基线已按受试者编号、编码域与事件锚点逐条对齐核验，请确认本次沿用范围及核验口径。"
+            : "当前上轮基线已按受试者编号、编码域与事件编号逐条对齐核验，请确认本次沿用范围及核验口径。"
         let scopeLine: String = {
             if !isSelectedScope {
                 return "· 本次范围：沿用未变更且未调整的 \(allEligibleCount) 条记录（当前基线共 \(totalBaseline) 条）；"

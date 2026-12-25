@@ -182,7 +182,7 @@ enum SettingsSectionTab: String, CaseIterable, Identifiable {
     var labelZh: String {
         switch self {
         case .dictionary: return "词典目录"
-        case .ai: return "AI 兜底"
+        case .ai: return "AI 辅助"
         case .appearance: return "外观与快捷键"
         case .rules: return "临床规则"
         case .privacy: return "关于与隐私"

@@ -229,10 +229,8 @@ struct HighlightedText: View {
             .filter { $0.count >= 1 }
         guard !needles.isEmpty else { return result }
 
-        let highlightBg = palette.isDark
-            ? Color.fromToken(ThemeTokens.themes.dark.interactive.tint).opacity(1.25)
-            : Color.fromToken(ThemeTokens.themes.light.semantic.p2.bg)
-        let highlightFg = palette.isDark ? palette.inkPrimary : palette.inkPrimary
+        let highlightBg = palette.highlightBg
+        let highlightFg = palette.highlightFg
 
         for needle in needles {
             var searchStart = text.startIndex
@@ -607,7 +605,7 @@ struct PrimaryActionButton: View {
                     .font(compact ? AppPalette.compactFont(weight: .semibold) : AppPalette.bodyFont(weight: .semibold))
                     .lineLimit(1)
             }
-            .foregroundStyle(palette.onPrimary.opacity(isEnabled ? 1.0 : 0.62))
+            .foregroundStyle(isEnabled ? palette.onPrimary : palette.primaryDisabledFg)
             .padding(.horizontal, compact ? 10 : 13)
             .frame(height: height)
             .background {
@@ -624,11 +622,14 @@ struct PrimaryActionButton: View {
                         )
                     }
                 } else {
-                    shape.fill(palette.primary.opacity(0.36))
+                    shape.fill(palette.primaryDisabledBg)
                 }
             }
             .overlay(
-                shape.strokeBorder(Color.white.opacity(isEnabled ? (palette.isDark ? 0.20 : 0.24) : 0.08), lineWidth: 0.75)
+                shape.strokeBorder(
+                    isEnabled ? Color.white.opacity(palette.isDark ? 0.20 : 0.24) : palette.primaryDisabledBorder,
+                    lineWidth: 0.75
+                )
             )
             .shadow(
                 color: isEnabled ? palette.primary.opacity(hovering ? 0.28 : 0.16) : .clear,
@@ -670,11 +671,11 @@ struct SecondaryActionButton: View {
                     .font(compact ? AppPalette.compactFont(weight: .medium) : AppPalette.bodyFont(weight: .medium))
                     .lineLimit(1)
             }
-            .foregroundStyle(fg.opacity(isEnabled ? 1.0 : 0.42))
+            .foregroundStyle(isEnabled ? fg : palette.secondaryDisabledFg)
             .padding(.horizontal, compact ? 9 : 11)
             .frame(height: height)
-            .background(hovering && isEnabled ? palette.rowHover : palette.dataSurface, in: shape)
-            .overlay(shape.strokeBorder(isEnabled ? palette.borderStrong : palette.borderSubtle, lineWidth: 0.85))
+            .background(isEnabled ? (hovering ? palette.rowHover : palette.dataSurface) : palette.secondaryDisabledBg, in: shape)
+            .overlay(shape.strokeBorder(isEnabled ? palette.borderStrong : palette.secondaryDisabledBorder, lineWidth: 0.85))
             .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
@@ -725,7 +726,7 @@ struct GhostActionButton: View {
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(baseColor.opacity(isEnabled ? 1.0 : 0.36))
+            .foregroundStyle(isEnabled ? baseColor : palette.ghostDisabledFg)
             .padding(.horizontal, title == nil ? (compact ? 6 : 8) : (compact ? 7 : 10))
             .frame(height: compact ? 24 : AppPalette.toolbarControlHeight)
             .background(hovering && isEnabled ? palette.rowHover : Color.clear, in: shape)
@@ -832,6 +833,7 @@ extension View {
 // MARK: - GEOM-01/02 Shared Dropdown Labels (zero square-corner native Pickers)
 struct ToolbarDropdownLabel: View {
     @Environment(\.palette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
     let title: String
     var icon: String? = nil
     var active: Bool = false
@@ -840,28 +842,32 @@ struct ToolbarDropdownLabel: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
+        let textColor = !isEnabled ? palette.secondaryDisabledFg : (active ? palette.textAccentHover : palette.inkPrimary)
+        let iconColor = !isEnabled ? palette.secondaryDisabledFg : (active ? palette.textAccentHover : palette.inkMuted)
+        let bgColor = !isEnabled ? palette.secondaryDisabledBg : (active ? palette.rowSelected : palette.dataSurface)
+        let borderColor = !isEnabled ? palette.secondaryDisabledBorder : (active ? palette.primary.opacity(0.45) : palette.borderStrong)
         HStack(spacing: 5) {
             if let icon {
                 Image(systemName: icon)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(active ? palette.textAccent : palette.inkMuted)
+                    .foregroundStyle(iconColor)
             }
             Text(title)
-                .font(AppPalette.compactFont(weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? palette.textAccent : palette.inkPrimary)
+                .font(AppPalette.compactFont(weight: active && isEnabled ? .semibold : .medium))
+                .foregroundStyle(textColor)
                 .lineLimit(1)
             if showsChevron {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(active ? palette.textAccent : palette.inkMuted)
+                    .foregroundStyle(iconColor)
             }
         }
         .padding(.horizontal, 10)
         .frame(minWidth: minWidth, alignment: .leading)
         .frame(height: AppPalette.toolbarControlHeight)
-        .background(active ? palette.rowSelected : palette.dataSurface, in: shape)
+        .background(bgColor, in: shape)
         .overlay(
-            shape.strokeBorder(active ? palette.primary.opacity(0.45) : palette.borderStrong, lineWidth: 0.85)
+            shape.strokeBorder(borderColor, lineWidth: 0.85)
         )
         .fixedSize(horizontal: minWidth == nil, vertical: false)
     }
@@ -966,7 +972,7 @@ struct RefinedSegmentedControl<Option: Hashable>: View {
                         if let count = item.count {
                             Text("\(count)")
                                 .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
-                                .foregroundStyle(isSelected ? palette.textAccent : palette.inkTertiary)
+                                .foregroundStyle(isSelected ? palette.textAccent : palette.inkMuted)
                         }
                     }
                     .padding(.horizontal, 10)

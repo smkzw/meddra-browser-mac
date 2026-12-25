@@ -17,7 +17,7 @@ struct CommandPaletteSheet: View {
             HStack(spacing: 9) {
                 Image(systemName: "command")
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.primary)
+                    .foregroundStyle(palette.textAccent)
                 TextField("输入 8 位 MedDRA 代码直达、检索术语（↑/↓ 选择，↵ 打开，⌘↵ 在树中定位）…", text: $query)
                     .textFieldStyle(.plain)
                     .font(AppPalette.bodyFont())
@@ -56,7 +56,7 @@ struct CommandPaletteSheet: View {
                                 Spacer()
                                 Text("↵ 查看 · ⌘↵ 树中定位")
                                     .font(.system(size: 10))
-                                    .foregroundStyle(palette.inkTertiary)
+                                    .foregroundStyle(palette.inkMuted)
                             }
                             ForEach(Array(quickHits.enumerated()), id: \.element.term.id) { idx, hit in
                                 let isHighlighted = idx == highlightedIndex
@@ -67,7 +67,7 @@ struct CommandPaletteSheet: View {
                                         .foregroundStyle(palette.inkMuted)
                                     Text(hit.term.displayPrimary(language: appState.language))
                                         .font(AppPalette.compactFont(weight: isHighlighted ? .semibold : .medium))
-                                        .foregroundStyle(isHighlighted ? palette.primary : palette.inkPrimary)
+                                        .foregroundStyle(isHighlighted ? palette.textAccentHover : palette.inkPrimary)
                                         .lineLimit(1)
                                     Spacer()
                                     if let soc = hit.primarySOC {
@@ -105,8 +105,12 @@ struct CommandPaletteSheet: View {
                         paletteRow("决策库", shortcut: "⌘5", icon: "bookmark.square") {
                             appState.switchWorkspace(to: .decisions); dismiss()
                         }
-                        paletteRow("导入 Data Listing 文件…", shortcut: "⌘I", icon: "square.and.arrow.down") {
-                            appState.switchWorkspace(to: .coding); dismiss(); appState.importListingFile()
+                        paletteRow("打开新清单…", shortcut: "⌘I", icon: "square.and.arrow.down") {
+                            if appState.activeTab == .audit {
+                                dismiss(); appState.importAuditFile()
+                            } else {
+                                appState.switchWorkspace(to: .coding); dismiss(); appState.importListingFile()
+                            }
                         }
                         paletteRow("打开收藏夹", shortcut: "⌘B", icon: "bookmark") {
                             appState.openRootSheet(.binAndHistory, binTab: .bin)
@@ -118,7 +122,7 @@ struct CommandPaletteSheet: View {
                             appState.toggleLightDarkAppearance(currentResolvedScheme: palette.scheme)
                             dismiss()
                         }
-                        paletteRow("打开设置（词典 / AI 兜底）", shortcut: "⌘,", icon: "gearshape") {
+                        paletteRow("打开设置（词典 / AI 辅助）", shortcut: "⌘,", icon: "gearshape") {
                             appState.openRootSheet(.settings)
                         }
                     }
@@ -159,7 +163,7 @@ struct CommandPaletteSheet: View {
             HStack(spacing: 9) {
                 Image(systemName: icon)
                     .font(.system(size: 12))
-                    .foregroundStyle(palette.primary)
+                    .foregroundStyle(palette.textAccent)
                     .frame(width: 18)
                 Text(title)
                     .font(AppPalette.bodyFont(weight: .medium))

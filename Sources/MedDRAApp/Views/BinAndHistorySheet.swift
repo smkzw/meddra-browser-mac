@@ -15,32 +15,18 @@ struct BinAndHistorySheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                HStack(spacing: 2) {
-                    ForEach(BinHistoryTab.allCases) { tab in
-                        let active = appState.binHistoryTab == tab
-                        Button {
-                            appState.binHistoryTab = tab
-                        } label: {
-                            HStack(spacing: 5) {
-                                Text(tab.labelZh)
-                                    .font(AppPalette.compactFont(weight: active ? .semibold : .medium))
-                                Text("\(tab == .bin ? appState.pinnedItems.count : appState.historyItems.count)")
-                                    .font(AppPalette.codeFont(size: 10.5))
-                                    .foregroundStyle(active ? palette.primary : palette.inkMuted)
-                            }
-                            .foregroundStyle(active ? palette.primary : palette.inkBody)
-                            .padding(.horizontal, 12)
-                            .frame(height: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                                    .fill(active ? palette.rowSelected : Color.clear)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(2)
-                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
+                RefinedSegmentedControl(
+                    items: BinHistoryTab.allCases.map { tab in
+                        SegmentedItem(
+                            value: tab,
+                            title: tab.labelZh,
+                            count: tab == .bin ? appState.pinnedItems.count : appState.historyItems.count
+                        )
+                    },
+                    selection: $appState.binHistoryTab,
+                    height: AppPalette.toolbarControlHeight,
+                    outerRadius: AppPalette.toolbarControlRadius
+                )
 
                 Spacer()
 
@@ -75,7 +61,7 @@ struct BinAndHistorySheet: View {
             HStack {
                 Text("收藏夹仅保存词典术语/SMQ 代码；操作历史仅保留于当前内存会话，关闭应用即清空，绝不落盘。")
                     .font(AppPalette.microFont())
-                    .foregroundStyle(palette.inkTertiary)
+                    .foregroundStyle(palette.inkMuted)
                 Spacer()
                 SecondaryActionButton(title: "关闭", compact: true) { dismiss() }
             }
@@ -104,8 +90,7 @@ struct BinAndHistorySheet: View {
     }
 
     private var availableGroups: [String] {
-        let tags = Set(appState.pinnedItems.compactMap(\.groupTag)).sorted()
-        return tags
+        Set(appState.pinnedItems.compactMap(\.groupTag)).sorted()
     }
 
     private var effectiveSelectedGroup: String {
@@ -130,7 +115,7 @@ struct BinAndHistorySheet: View {
                     Spacer()
                     Image(systemName: "bookmark")
                         .font(.system(size: 30))
-                        .foregroundStyle(palette.inkTertiary)
+                        .foregroundStyle(palette.inkMuted)
                     Text("收藏夹为空")
                         .font(AppPalette.sectionFont(weight: .semibold))
                         .foregroundStyle(palette.inkPrimary)
@@ -185,37 +170,17 @@ struct BinAndHistorySheet: View {
                                     } label: {
                                         Text(item.groupTag ?? "分组")
                                             .font(AppPalette.microFont())
-                                            .foregroundStyle(item.groupTag != nil ? palette.primary : palette.inkTertiary)
+                                            .foregroundStyle(item.groupTag != nil ? palette.textAccentHover : palette.inkMuted)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
                                             .background(item.groupTag != nil ? palette.primaryTint : palette.dataSubtle, in: Capsule())
                                     }
 
-                                    GhostActionButton("定位", icon: "arrow.up.right.square", help: "在层级树或 SMQ 视图精准定位") {
-                                        guard let reader = appState.activeReader else {
-                                            appState.showToast("请先载入 MedDRA 词典版本", severity: .p2)
-                                            return
-                                        }
-                                        if item.isSMQ {
-                                            if reader.smq(code: item.code, includeNonCurrent: true) != nil {
-                                                appState.navigate(to: .smq(item.code), from: .bookmark)
-                                                dismiss()
-                                            } else {
-                                                appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到 SMQ \(String(item.code))", severity: .p1)
-                                            }
-                                        } else if let lvl = item.level, let term = reader.term(code: item.code, level: lvl) {
-                                            appState.navigate(to: .term(term), from: .bookmark)
-                                            dismiss()
-                                        } else {
-                                            appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到术语 \(String(item.code))", severity: .p1)
-                                        }
+                                    GhostActionButton("定位", icon: "arrow.up.right.square", help: "在 5 级树或 SMQ 视图精准定位") {
+                                        locatePinned(item)
                                     }
-                                    GhostActionButton(icon: "magnifyingglass", help: "在临床检索中打开") {
-                                        appState.switchWorkspace(to: .search)
-                                        appState.search.mode = .clinical
-                                        appState.search.query = String(item.code)
-                                        Task { await appState.performSearchImmediate(query: String(item.code), explicitSubmit: true) }
-                                        dismiss()
+                                    GhostActionButton(icon: "magnifyingglass", help: "在智能检索中打开") {
+                                        openPinnedInSearch(item)
                                     }
                                     GhostActionButton(icon: "trash", tint: palette.semantic(.p1).fg, help: "移除") {
                                         appState.removePinned(id: item.id)
@@ -223,7 +188,35 @@ struct BinAndHistorySheet: View {
                                 }
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
+                                .contentShape(Rectangle())
                                 .interactiveRowStyle(selected: false, cornerRadius: 0, baseBackground: palette.dataSurface, showsPointer: false)
+                                .contextMenu {
+                                    Button(item.isSMQ ? "在 SMQ 视图定位" : "在 5 级树中定位") {
+                                        locatePinned(item)
+                                    }
+                                    Button("在智能检索中查看") {
+                                        openPinnedInSearch(item)
+                                    }
+                                    Divider()
+                                    Button("复制 8 位代码 (\(String(item.code)))") {
+                                        appState.copyToPasteboard(String(item.code), toastMessage: "已复制代码 \(String(item.code))")
+                                    }
+                                    Button("复制名称") {
+                                        let name = item.displayName(language: appState.language)
+                                        appState.copyToPasteboard(name, toastMessage: "已复制名称")
+                                    }
+                                    Menu("设置分组") {
+                                        Button("无分组") { appState.updatePinnedGroup(id: item.id, tag: nil) }
+                                        Divider()
+                                        ForEach(presetGroups, id: \.self) { tag in
+                                            Button(tag) { appState.updatePinnedGroup(id: item.id, tag: tag) }
+                                        }
+                                    }
+                                    Divider()
+                                    Button("从收藏夹移除", role: .destructive) {
+                                        appState.removePinned(id: item.id)
+                                    }
+                                }
                                 if idx < items.count - 1 {
                                     Divider().overlay(palette.borderSubtle)
                                 }
@@ -235,6 +228,34 @@ struct BinAndHistorySheet: View {
         }
     }
 
+    private func locatePinned(_ item: PinnedItem) {
+        guard let reader = appState.activeReader else {
+            appState.showToast("请先载入 MedDRA 词典版本", severity: .p2)
+            return
+        }
+        if item.isSMQ {
+            if reader.smq(code: item.code, includeNonCurrent: true) != nil {
+                appState.navigate(to: .smq(item.code), from: .bookmark)
+                dismiss()
+            } else {
+                appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到 SMQ \(String(item.code))", severity: .p1)
+            }
+        } else if let lvl = item.level, let term = reader.term(code: item.code, level: lvl) {
+            appState.navigate(to: .term(term), from: .bookmark)
+            dismiss()
+        } else {
+            appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到术语 \(String(item.code))", severity: .p1)
+        }
+    }
+
+    private func openPinnedInSearch(_ item: PinnedItem) {
+        appState.switchWorkspace(to: .search)
+        appState.search.mode = .clinical
+        appState.search.query = String(item.code)
+        Task { await appState.performSearchImmediate(query: String(item.code), explicitSubmit: true) }
+        dismiss()
+    }
+
     private func groupChip(id: String, label: String) -> some View {
         let active = effectiveSelectedGroup == id
         return Button {
@@ -242,7 +263,7 @@ struct BinAndHistorySheet: View {
         } label: {
             Text(label)
                 .font(AppPalette.microFont(weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? palette.primary : palette.inkBody)
+                .foregroundStyle(active ? palette.textAccentHover : palette.inkBody)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
                 .background(active ? palette.rowSelected : palette.dataSurface, in: Capsule())
@@ -258,7 +279,7 @@ struct BinAndHistorySheet: View {
                     Spacer()
                     Image(systemName: "clock.arrow.circlepath")
                         .font(.system(size: 30))
-                        .foregroundStyle(palette.inkTertiary)
+                        .foregroundStyle(palette.inkMuted)
                     Text("当前会话暂无操作历史")
                         .font(AppPalette.sectionFont(weight: .semibold))
                         .foregroundStyle(palette.inkPrimary)
@@ -281,10 +302,10 @@ struct BinAndHistorySheet: View {
                                     .foregroundStyle(palette.inkMuted)
                                 Text(entry.timestamp, style: .time)
                                     .font(AppPalette.codeFont(size: 10.5))
-                                    .foregroundStyle(palette.inkTertiary)
+                                    .foregroundStyle(palette.inkMuted)
                                 if entry.kind == .term, let code = entry.code, let raw = entry.levelRaw, let lvl = TermLevel(rawValue: raw),
                                    let term = appState.activeReader?.term(code: code, level: lvl) {
-                                    GhostActionButton(icon: "arrow.up.right.square", help: "在层级树中定位") {
+                                    GhostActionButton(icon: "arrow.up.right.square", help: "在 5 级树中定位") {
                                         appState.navigate(to: .term(term), from: .history)
                                         dismiss()
                                     }
@@ -295,48 +316,15 @@ struct BinAndHistorySheet: View {
                             .contentShape(Rectangle())
                             .interactiveRowStyle(selected: false, cornerRadius: 0, baseBackground: palette.dataSurface)
                             .onTapGesture {
-                                switch entry.kind {
-                                case .search:
-                                    appState.switchWorkspace(to: .search)
-                                    if let adv = entry.advancedPayload {
-                                        appState.search.mode = .advanced
-                                        appState.search.advFirstText = adv.firstText
-                                        appState.search.advFirstOp = adv.firstOp
-                                        appState.search.advBoolOp = adv.boolOp
-                                        appState.search.advSecondText = adv.secondText
-                                        appState.search.advSecondOp = adv.secondOp
-                                        appState.runAdvancedSearch()
-                                    } else {
-                                        appState.search.mode = .clinical
-                                        appState.search.query = entry.title
-                                        Task { await appState.performSearchImmediate(query: entry.title, explicitSubmit: true) }
-                                    }
-                                    dismiss()
-                                case .term:
-                                    guard let reader = appState.activeReader else {
-                                        appState.showToast("请先载入 MedDRA 词典版本", severity: .p2)
-                                        return
-                                    }
-                                    if let code = entry.code, let raw = entry.levelRaw, let lvl = TermLevel(rawValue: raw),
-                                       let term = reader.term(code: code, level: lvl) {
-                                        appState.navigate(to: .term(term), from: .history)
-                                        dismiss()
-                                    } else {
-                                        let codeText = entry.code.map(String.init) ?? entry.title
-                                        appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到术语 \(codeText)", severity: .p1)
-                                    }
-                                case .smq:
-                                    guard let reader = appState.activeReader else {
-                                        appState.showToast("请先载入 MedDRA 词典版本", severity: .p2)
-                                        return
-                                    }
-                                    if let code = entry.code, reader.smq(code: code, includeNonCurrent: true) != nil {
-                                        appState.navigate(to: .smq(code), from: .history)
-                                        dismiss()
-                                    } else {
-                                        let codeText = entry.code.map(String.init) ?? entry.title
-                                        appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到 SMQ \(codeText)", severity: .p1)
-                                    }
+                                reopenHistoryEntry(entry)
+                            }
+                            .contextMenu {
+                                Button("重新打开") {
+                                    reopenHistoryEntry(entry)
+                                }
+                                Button("复制内容") {
+                                    let text = entry.subtitle.isEmpty ? entry.title : "\(entry.title) · \(entry.subtitle)"
+                                    appState.copyToPasteboard(text, toastMessage: "已复制历史记录")
                                 }
                             }
                             if idx < appState.historyItems.count - 1 {
@@ -345,6 +333,52 @@ struct BinAndHistorySheet: View {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private func reopenHistoryEntry(_ entry: HistoryItem) {
+        switch entry.kind {
+        case .search:
+            appState.switchWorkspace(to: .search)
+            if let adv = entry.advancedPayload {
+                appState.search.mode = .advanced
+                appState.search.advFirstText = adv.firstText
+                appState.search.advFirstOp = adv.firstOp
+                appState.search.advBoolOp = adv.boolOp
+                appState.search.advSecondText = adv.secondText
+                appState.search.advSecondOp = adv.secondOp
+                appState.runAdvancedSearch()
+            } else {
+                appState.search.mode = .clinical
+                appState.search.query = entry.title
+                Task { await appState.performSearchImmediate(query: entry.title, explicitSubmit: true) }
+            }
+            dismiss()
+        case .term:
+            guard let reader = appState.activeReader else {
+                appState.showToast("请先载入 MedDRA 词典版本", severity: .p2)
+                return
+            }
+            if let code = entry.code, let raw = entry.levelRaw, let lvl = TermLevel(rawValue: raw),
+               let term = reader.term(code: code, level: lvl) {
+                appState.navigate(to: .term(term), from: .history)
+                dismiss()
+            } else {
+                let codeText = entry.code.map(String.init) ?? entry.title
+                appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到术语 \(codeText)", severity: .p1)
+            }
+        case .smq:
+            guard let reader = appState.activeReader else {
+                appState.showToast("请先载入 MedDRA 词典版本", severity: .p2)
+                return
+            }
+            if let code = entry.code, reader.smq(code: code, includeNonCurrent: true) != nil {
+                appState.navigate(to: .smq(code), from: .history)
+                dismiss()
+            } else {
+                let codeText = entry.code.map(String.init) ?? entry.title
+                appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到 SMQ \(codeText)", severity: .p1)
             }
         }
     }

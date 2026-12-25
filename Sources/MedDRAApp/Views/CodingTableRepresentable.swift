@@ -16,6 +16,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
     let language: TermLanguage
     let palette: AppPalette
     let isLocked: Bool
+    let canInheritRow: (String) -> Bool
 
     let onSelectRow: (String) -> Void
     let onMultiSelectChange: (Set<String>) -> Void
@@ -23,6 +24,14 @@ struct CodingTableRepresentable: NSViewRepresentable {
     let onDoubleClickLLT: (String) -> Void
     let onCopyCode: (UInt32) -> Void
     let onCopyRaw: (String) -> Void
+    let onCopyVerbatimAndCoding: (CodingRowSummary) -> Void
+    let onAcceptDisplayed: (String, UInt32) -> Void
+    let onRequestAI: (String) -> Void
+    let onApplyInherited: (String) -> Void
+    let onBatchQuery: ([String]) -> Void
+    let onBatchIgnore: ([String]) -> Void
+    let onExportSelected: ([String]) -> Void
+    let onCopyBatchFormatted: ([CodingRowSummary]) -> Void
     let onRecode: (String) -> Void
     let onQuery: (String) -> Void
     let onIgnore: (String) -> Void
@@ -137,7 +146,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
             table.reloadData()
         }
 
-        // Sync selection without feedback loop
+        // Sync selection without feedback loop (still refreshes changed rows' actions & subLabel color!)
         coord.syncSelection(selectedTermID: selectedTermID, selectedRowIDs: selectedRowIDs, in: table)
 
         // Restore saved scroll row or jump to keyboard-selected row
@@ -154,7 +163,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
         }
     }
 
-    // MARK: - Custom NSTableView (single NSTrackingArea for hover + dynamic context menu)
+    // MARK: - Custom NSTableView (single NSTrackingArea for hover + dynamic value-captured context menu)
     final class CodingNSTableView: NSTableView {
         weak var coordinator: Coordinator?
         private var trackingAreaRef: NSTrackingArea?
@@ -209,38 +218,17 @@ struct CodingTableRepresentable: NSViewRepresentable {
             if !selectedRowIndexes.contains(r) {
                 selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
             }
+            let sel = selectedRowIndexes
+            if sel.count >= 2 {
+                let items = sel.compactMap { $0 < coord.rows.count ? coord.rows[$0] : nil }
+                return coord.buildMultiContextMenu(for: items)
+            }
             return coord.buildContextMenu(for: coord.rows[r])
         }
     }
 
-    // MARK: - Custom Row View (KV v1.1 amber tint selection, LG-02 ZERO left edge bar!)
-    final class CodingTableRowView: NSTableRowView {
-        var palette: AppPalette = AppPalette(scheme: .light) {
-            didSet { needsDisplay = true }
-        }
-        var isHovered: Bool = false {
-            didSet { if oldValue != isHovered { needsDisplay = true } }
-        }
-
-        override func drawBackground(in dirtyRect: NSRect) {
-            if isHovered && !isSelected {
-                palette.nsRowHover.setFill()
-            } else {
-                palette.nsDataSurface.setFill()
-            }
-            dirtyRect.fill()
-
-            palette.nsBorderSubtle.withAlphaComponent(0.75).setFill()
-            NSRect(x: 0, y: bounds.height - 0.5, width: bounds.width, height: 0.5).fill()
-        }
-
-        override func drawSelection(in dirtyRect: NSRect) {
-            palette.nsRowSelected.setFill()
-            bounds.fill()
-            palette.nsBorderSubtle.withAlphaComponent(0.85).setFill()
-            NSRect(x: 0, y: bounds.height - 0.5, width: bounds.width, height: 0.5).fill()
-        }
-    }
+    // MARK: - Custom Row View (inherits MedDRATableRowView blocking `.emphasized` white-on-white!)
+    final class CodingTableRowView: MedDRATableRowView {}
 
     // MARK: - Clickable LLT Link Button (hover turns textAccent + underline; Coordinator handles click/double-click window)
     final class ClickableLLTButton: NSView {
@@ -312,7 +300,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
         }
     }
 
-    // MARK: - Reusable Cells
+    // MARK: - Reusable Cells (LLTCellView & ActionsCellView internal for ContrastAuditTests)
     private final class StatusCellView: NSTableCellView {
         let dot = NSView()
         override init(frame: NSRect) {
@@ -356,9 +344,9 @@ struct CodingTableRepresentable: NSViewRepresentable {
         required init?(coder: NSCoder) { fatalError() }
     }
 
-    private final class LLTCellView: NSTableCellView {
+    final class LLTCellView: NSTableCellView {
         let lltButton = ClickableLLTButton()
-        let codeButton = NSButton()
+        let codeButton = TablePillButton()
         let subLabel = NSTextField(labelWithString: "")
         var onCopyCode: (() -> Void)?
 
@@ -368,11 +356,6 @@ struct CodingTableRepresentable: NSViewRepresentable {
             lltButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             lltButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
 
-            codeButton.isBordered = false
-            codeButton.wantsLayer = true
-            codeButton.layer?.cornerRadius = 4
-            codeButton.layer?.borderWidth = 0.75
-            codeButton.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
             codeButton.translatesAutoresizingMaskIntoConstraints = false
             codeButton.target = self
             codeButton.action = #selector(copyClicked)
@@ -447,21 +430,15 @@ struct CodingTableRepresentable: NSViewRepresentable {
         required init?(coder: NSCoder) { fatalError() }
     }
 
-    private final class ActionsCellView: NSTableCellView {
-        let recodeBtn = NSButton()
-        let queryBtn = NSButton()
+    final class ActionsCellView: NSTableCellView {
+        let recodeBtn = TablePillButton()
+        let queryBtn = TablePillButton()
         var onRecode: (() -> Void)?
         var onQuery: (() -> Void)?
 
         override init(frame: NSRect) {
             super.init(frame: frame)
-            for (btn, title, action) in [(recodeBtn, "改码", #selector(recodeClicked)), (queryBtn, "质疑", #selector(queryClicked))] {
-                btn.title = title
-                btn.isBordered = false
-                btn.wantsLayer = true
-                btn.layer?.cornerRadius = 5
-                btn.layer?.borderWidth = 0.75
-                btn.font = .systemFont(ofSize: 11, weight: .medium)
+            for (btn, action) in [(recodeBtn, #selector(recodeClicked)), (queryBtn, #selector(queryClicked))] {
                 btn.translatesAutoresizingMaskIntoConstraints = false
                 btn.target = self
                 btn.action = action
@@ -497,6 +474,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
         var lastIsLocked: Bool = false
         var lastScrollNonce: UUID?
         private var isSyncingSelection = false
+        private var previousSelectedIndexes = IndexSet()
         private var pendingLLTSingleClick: (rowID: String, work: DispatchWorkItem)?
         private var lastLLTClick: (rowID: String, timestamp: TimeInterval)?
 
@@ -526,9 +504,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 cancelPendingLLTClick()
                 lastLLTClick = nil
                 if let table = tableView, let idx = idToIndex[rowID], idx < rows.count {
-                    isSyncingSelection = true
-                    table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
-                    isSyncingSelection = false
+                    selectIndexProgrammatically(idx, in: table)
                 }
                 parent.onDoubleClickLLT(rowID)
                 return
@@ -536,9 +512,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
 
             guard event.clickCount == 1 else { return }
             if let table = tableView, let idx = idToIndex[rowID], idx < rows.count {
-                isSyncingSelection = true
-                table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
-                isSyncingSelection = false
+                selectIndexProgrammatically(idx, in: table)
             }
             lastLLTClick = (rowID: rowID, timestamp: event.timestamp)
             cancelPendingLLTClick()
@@ -551,6 +525,20 @@ struct CodingTableRepresentable: NSViewRepresentable {
             }
             pendingLLTSingleClick = (rowID: rowID, work: work)
             DispatchQueue.main.asyncAfter(deadline: .now() + doubleClickWindow, execute: work)
+        }
+
+        private func selectIndexProgrammatically(_ idx: Int, in table: NSTableView) {
+            let previous = table.selectedRowIndexes
+            let target = IndexSet(integer: idx)
+            guard previous != target else { return }
+            isSyncingSelection = true
+            table.selectRowIndexes(target, byExtendingSelection: false)
+            isSyncingSelection = false
+            previousSelectedIndexes = target
+            let changed = previous.symmetricDifference(target).filteredIndexSet { $0 < table.numberOfRows }
+            if !changed.isEmpty {
+                table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+            }
         }
 
         @objc func handleTableDoubleClick(_ sender: NSTableView) {
@@ -600,10 +588,16 @@ struct CodingTableRepresentable: NSViewRepresentable {
             } else if let id = selectedTermID, let idx = idToIndex[id] {
                 target.insert(idx)
             }
-            guard table.selectedRowIndexes != target else { return }
+            let previous = table.selectedRowIndexes
+            guard previous != target else { return }
             isSyncingSelection = true
             table.selectRowIndexes(target, byExtendingSelection: false)
             isSyncingSelection = false
+            previousSelectedIndexes = target
+            let changed = previous.symmetricDifference(target).filteredIndexSet { $0 < table.numberOfRows }
+            if !changed.isEmpty {
+                table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+            }
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -624,6 +618,8 @@ struct CodingTableRepresentable: NSViewRepresentable {
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !isSyncingSelection, let table = tableView else { return }
             let idxs = table.selectedRowIndexes
+            let changed = previousSelectedIndexes.symmetricDifference(idxs).filteredIndexSet { $0 < table.numberOfRows }
+            previousSelectedIndexes = idxs
             if idxs.count == 1, let r = idxs.first, r < rows.count {
                 if let pending = pendingLLTSingleClick, pending.rowID != rows[r].id {
                     cancelPendingLLTClick()
@@ -641,9 +637,8 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 cancelPendingLLTClick()
                 parent.onMultiSelectChange([])
             }
-            let actionCol = table.column(withIdentifier: .init("actions"))
-            if actionCol >= 0 {
-                table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<table.numberOfRows), columnIndexes: IndexSet(integer: actionCol))
+            if !changed.isEmpty {
+                table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
             }
         }
 
@@ -651,6 +646,8 @@ struct CodingTableRepresentable: NSViewRepresentable {
             guard row < rows.count, let id = tableColumn?.identifier else { return nil }
             let item = rows[row]
             let pal = parent.palette
+            let isSelected = tableView.selectedRowIndexes.contains(row)
+            let subColor = isSelected ? pal.nsSelectedSubLabel : pal.nsInkMuted
 
             switch id.rawValue {
             case "status":
@@ -658,13 +655,13 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 v.identifier = id
                 switch item.status {
                 case .matched:
-                    v.dot.layer?.backgroundColor = pal.nsInkTertiary.withAlphaComponent(0.28).cgColor
+                    v.dot.layer?.backgroundColor = pal.nsInkMuted.withAlphaComponent(0.35).cgColor
                 case .adjusted:
                     v.dot.layer?.backgroundColor = pal.nsPrimary.cgColor
                 case .query:
                     v.dot.layer?.backgroundColor = pal.nsSemantic(.p1).fg.cgColor
                 case .ignored:
-                    v.dot.layer?.backgroundColor = pal.nsInkTertiary.withAlphaComponent(0.45).cgColor
+                    v.dot.layer?.backgroundColor = pal.nsInkMuted.withAlphaComponent(0.55).cgColor
                 case .attention:
                     v.dot.layer?.backgroundColor = (item.risk == .p2 ? pal.nsPrimary : pal.nsSemantic(item.risk.severity).fg).cgColor
                 }
@@ -683,7 +680,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
                     parts.append(change.compactBadgeZh)
                 }
                 v.subLabel.stringValue = parts.joined(separator: " · ")
-                v.subLabel.textColor = item.change == .dictionaryConflict ? pal.nsSemantic(.p0).fg : pal.nsInkMuted
+                v.subLabel.textColor = item.change == .dictionaryConflict ? pal.nsSemantic(.p0).fg : subColor
                 return v
 
             case "llt":
@@ -694,7 +691,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
                     v.lltButton.rowID = item.id
                     v.lltButton.text = display
                     v.lltButton.baseColor = pal.nsInkPrimary
-                    v.lltButton.hoverColor = pal.nsTextAccent
+                    v.lltButton.hoverColor = pal.nsTextAccentHover
                     v.lltButton.isInteractive = true
                     v.lltButton.onMouseDown = { [weak self] id, event in
                         self?.handleLLTMouseDown(rowID: id, event: event)
@@ -702,10 +699,13 @@ struct CodingTableRepresentable: NSViewRepresentable {
                     v.lltButton.invalidateIntrinsicContentSize()
 
                     v.codeButton.isHidden = false
-                    v.codeButton.title = " \(llt.code) "
-                    v.codeButton.contentTintColor = pal.nsInkBody
-                    v.codeButton.layer?.backgroundColor = pal.nsDataSubtle.cgColor
-                    v.codeButton.layer?.borderColor = pal.nsBorderSubtle.cgColor
+                    v.codeButton.isEnabled = true
+                    v.codeButton.configure(
+                        title: "\(llt.code)",
+                        font: .monospacedSystemFont(ofSize: 11, weight: .medium),
+                        palette: pal,
+                        style: .codeChip
+                    )
                     let codeVal = llt.code
                     v.onCopyCode = { [weak self] in self?.parent.onCopyCode(codeVal) }
                 } else {
@@ -723,10 +723,10 @@ struct CodingTableRepresentable: NSViewRepresentable {
                     let ptName = (parent.language == .en && !pt.secondary.isEmpty) ? pt.secondary : pt.primary
                     let socShort = item.soc.map { MedDRASOCShortNames.shortName(code: $0.code, zh: $0.primary, en: $0.secondary, language: parent.language) } ?? ""
                     v.subLabel.stringValue = socShort.isEmpty ? "PT \(ptName)" : "PT \(ptName) · \(socShort)"
-                    v.subLabel.textColor = pal.nsInkMuted
+                    v.subLabel.textColor = subColor
                 } else {
                     v.subLabel.stringValue = item.sameNameCount > 1 ? "\(item.sameNameCount) 个同名 LLT" : ""
-                    v.subLabel.textColor = pal.nsInkTertiary
+                    v.subLabel.textColor = subColor
                 }
                 return v
 
@@ -741,7 +741,6 @@ struct CodingTableRepresentable: NSViewRepresentable {
 
                 switch item.status {
                 case .matched:
-                    // Silent by default! Only lightly tag non-rule origin.
                     if item.sourceKind == .aiMatch {
                         let s = pal.nsSemantic(.p3)
                         badgeText = item.source; fg = s.fg; bg = s.bg; border = s.border
@@ -755,7 +754,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
                     let s = pal.nsSemantic(.p1)
                     badgeText = "待质疑"; fg = s.fg; bg = s.bg; border = s.border
                 case .ignored:
-                    badgeText = "已忽略"; fg = pal.nsInkTertiary; bg = pal.nsDataSubtle; border = pal.nsBorderSubtle
+                    badgeText = "已忽略"; fg = pal.nsInkMuted; bg = pal.nsDataSubtle; border = pal.nsBorderSubtle
                 case .attention:
                     let sev = item.risk.severity
                     let s = pal.nsSemantic(sev)
@@ -774,23 +773,21 @@ struct CodingTableRepresentable: NSViewRepresentable {
                     v.badgeBox.isHidden = true
                 }
                 v.subLabel.stringValue = subText
-                v.subLabel.textColor = pal.nsInkMuted
+                v.subLabel.textColor = subColor
                 return v
 
             case "actions":
                 let v = (tableView.makeView(withIdentifier: id, owner: self) as? ActionsCellView) ?? ActionsCellView()
                 v.identifier = id
                 let isHovered = (tableView as? CodingNSTableView)?.hoveredRow == row
-                let isSelected = tableView.selectedRowIndexes.contains(row)
                 let visible = isHovered || isSelected
                 v.recodeBtn.isHidden = !visible
                 v.queryBtn.isHidden = !visible
-                for btn in [v.recodeBtn, v.queryBtn] {
-                    btn.isEnabled = !parent.isLocked
-                    btn.contentTintColor = pal.nsInkBody
-                    btn.layer?.backgroundColor = pal.nsDataSurface.cgColor
-                    btn.layer?.borderColor = pal.nsBorderStrong.cgColor
-                }
+                let btnFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+                v.recodeBtn.configure(title: "改码", font: btnFont, palette: pal, style: .action)
+                v.queryBtn.configure(title: "质疑", font: btnFont, palette: pal, style: .action)
+                v.recodeBtn.isEnabled = !parent.isLocked
+                v.queryBtn.isEnabled = !parent.isLocked
                 let rowID = item.id
                 v.onRecode = { [weak self] in self?.parent.onRecode(rowID) }
                 v.onQuery = { [weak self] in self?.parent.onQuery(rowID) }
@@ -809,7 +806,26 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 mi.isEnabled = enabled
                 menu.addItem(mi)
             }
+
+            let canAccept = !locked
+                && item.llt != nil
+                && item.risk != .p0
+                && item.sourceKind != .compound
+                && item.sourceKind != .nonCurrent
+            if let llt = item.llt {
+                add("采纳当前编码 (\(llt.code))", enabled: canAccept) { [weak self] in
+                    self?.parent.onAcceptDisplayed(item.id, llt.code)
+                }
+            }
+            if parent.canInheritRow(item.id) {
+                add("沿用上轮签核", enabled: !locked) { [weak self] in
+                    self?.parent.onApplyInherited(item.id)
+                }
+            }
             add("修改编码…   E", enabled: !locked) { [weak self] in self?.parent.onRecode(item.id) }
+            add("发起 AI 辅助辨析", enabled: !locked && item.sourceKind != .compound) { [weak self] in
+                self?.parent.onRequestAI(item.id)
+            }
             add("标记待质疑", enabled: !locked) { [weak self] in self?.parent.onQuery(item.id) }
             add("忽略   R", enabled: !locked) { [weak self] in self?.parent.onIgnore(item.id) }
             add("清除人工决定   U", enabled: !locked && (item.status == .adjusted || item.status == .query || item.status == .ignored)) { [weak self] in
@@ -820,22 +836,37 @@ struct CodingTableRepresentable: NSViewRepresentable {
             add("查看详情   D", enabled: true) { [weak self] in self?.parent.onClickLLT(item.id) }
             add("在 5 级树中定位", enabled: !locked && item.llt != nil) { [weak self] in self?.parent.onLocateInTree(item.id) }
             menu.addItem(.separator())
+            add("复制原话与编码") { [weak self] in self?.parent.onCopyVerbatimAndCoding(item) }
             add("复制原话") { [weak self] in self?.parent.onCopyRaw(item.rawTerm) }
             if let code = item.llt?.code {
                 add("复制 8 位代码 (\(String(code)))") { [weak self] in self?.parent.onCopyCode(code) }
             }
             return menu
         }
-    }
-}
 
-private final class ClosureMenuItem: NSMenuItem {
-    private let handler: () -> Void
-    init(title: String, handler: @escaping () -> Void) {
-        self.handler = handler
-        super.init(title: title, action: #selector(invoke), keyEquivalent: "")
-        target = self
+        func buildMultiContextMenu(for items: [CodingRowSummary]) -> NSMenu {
+            let menu = NSMenu()
+            let locked = parent.isLocked
+            let ids = items.map(\.id)
+            func add(_ title: String, enabled: Bool = true, _ action: @escaping () -> Void) {
+                let mi = ClosureMenuItem(title: title, handler: action)
+                mi.isEnabled = enabled
+                menu.addItem(mi)
+            }
+            add("批量待质疑（\(items.count) 条）…", enabled: !locked) { [weak self] in
+                self?.parent.onBatchQuery(ids)
+            }
+            add("批量忽略（\(items.count) 条）", enabled: !locked) { [weak self] in
+                self?.parent.onBatchIgnore(ids)
+            }
+            add("导出选中项（\(items.count) 条）…", enabled: !locked) { [weak self] in
+                self?.parent.onExportSelected(ids)
+            }
+            menu.addItem(.separator())
+            add("复制选中原话与编码（\(items.count) 条）") { [weak self] in
+                self?.parent.onCopyBatchFormatted(items)
+            }
+            return menu
+        }
     }
-    required init(coder: NSCoder) { fatalError() }
-    @objc private func invoke() { handler() }
 }

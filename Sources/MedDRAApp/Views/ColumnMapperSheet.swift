@@ -76,7 +76,6 @@ struct ColumnMapperSheet: View {
                             }
                         }
 
-                        // Collapsible footer row for the remaining irrelevant sheets (bidirectional toggle!)
                         if !remainingCollapsed.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 Button {
@@ -228,6 +227,16 @@ struct ColumnMapperSheet: View {
         return "开始编码（\(activeSheetCount) 张表）"
     }
 
+    private func disabledPillBadge() -> some View {
+        Text("未启用")
+            .font(AppPalette.microFont(weight: .medium))
+            .foregroundStyle(palette.inkMuted)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(palette.dataSurface, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.borderSubtle, lineWidth: 0.75))
+    }
+
     private func auditSheetCard(sheet: SheetSummary, samplesMap: [ColumnReference: [String]]) -> some View {
         let isEnabled = enabledSheets.contains(sheet.name)
         let codingCols = sheet.columns.filter { !$0.isSensitive && $0.role == .existingCoding }
@@ -244,7 +253,7 @@ struct ColumnMapperSheet: View {
                     HStack(spacing: 6) {
                         Text(sheet.name)
                             .font(AppPalette.sectionFont(weight: .semibold))
-                            .foregroundStyle(palette.inkPrimary)
+                            .foregroundStyle(isEnabled ? palette.inkPrimary : palette.inkMuted)
                         Text("约 \(sheet.dataRowCount) 行")
                             .font(AppPalette.codeFont(size: 11))
                             .foregroundStyle(palette.inkMuted)
@@ -252,6 +261,9 @@ struct ColumnMapperSheet: View {
                 }
                 .toggleStyle(.checkbox)
 
+                if !isEnabled {
+                    disabledPillBadge()
+                }
                 Spacer()
                 if !codingCols.isEmpty {
                     SeverityBadge(severity: .p3, text: "\(codingCols.count) 列已有编码")
@@ -262,7 +274,6 @@ struct ColumnMapperSheet: View {
                 Text("未检测到标准编码列（手动选入）")
                     .font(AppPalette.compactFont())
                     .foregroundStyle(palette.inkMuted)
-                    .opacity(isEnabled ? 1 : 0.45)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(codingCols, id: \.index) { col in
@@ -271,30 +282,29 @@ struct ColumnMapperSheet: View {
                         HStack(spacing: 8) {
                             Text(columnLabel(col, in: sheet))
                                 .font(AppPalette.microFont(weight: .medium))
-                                .foregroundStyle(palette.inkPrimary)
+                                .foregroundStyle(isEnabled ? palette.inkPrimary : palette.inkMuted)
                                 .padding(.horizontal, 7)
                                 .frame(height: 24)
-                                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .background(isEnabled ? palette.dataSubtle : palette.dataSurface, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 0.75))
 
                             ForEach(Array(samples.prefix(3).enumerated()), id: \.offset) { _, s in
                                 Text(s)
                                     .font(AppPalette.microFont())
-                                    .foregroundStyle(palette.inkBody)
+                                    .foregroundStyle(isEnabled ? palette.inkBody : palette.inkMuted)
                                     .lineLimit(1)
                                     .padding(.horizontal, 7)
                                     .frame(height: 24)
-                                    .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .background(isEnabled ? palette.dataSubtle : palette.dataSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             }
                             Spacer(minLength: 0)
                         }
                     }
                 }
-                .opacity(isEnabled ? 1 : 0.45)
             }
         }
         .padding(14)
-        .background(palette.dataSurface, in: shape)
+        .background(isEnabled ? palette.dataSurface : palette.dataSubtle, in: shape)
         .overlay(
             shape.strokeBorder(isEnabled ? palette.borderStrong : palette.borderSubtle, lineWidth: isEnabled ? 0.95 : 0.75)
         )
@@ -329,13 +339,17 @@ struct ColumnMapperSheet: View {
                     HStack(spacing: 6) {
                         Text(sheet.name)
                             .font(AppPalette.sectionFont(weight: .semibold))
-                            .foregroundStyle(palette.inkPrimary)
+                            .foregroundStyle(isEnabled ? palette.inkPrimary : palette.inkMuted)
                         Text("约 \(sheet.dataRowCount) 行")
                             .font(AppPalette.codeFont(size: 11))
                             .foregroundStyle(palette.inkMuted)
                     }
                 }
                 .toggleStyle(.checkbox)
+
+                if !isEnabled {
+                    disabledPillBadge()
+                }
 
                 if selectedInSheet.count > 1 {
                     SeverityBadge(severity: .p3, text: "\(selectedInSheet.count) 列待编码")
@@ -358,7 +372,7 @@ struct ColumnMapperSheet: View {
                 }
             }
 
-            // Row 2: Verbatim column rows (supports multiple domains/columns per sheet)
+            // Row 2: Verbatim column rows (supports multiple domains/columns per sheet + selectionHint)
             if listedCols.isEmpty {
                 HStack(spacing: 8) {
                     Text("尚未选择原话列，点击右侧「选择原话列」手动指定。")
@@ -375,11 +389,10 @@ struct ColumnMapperSheet: View {
                                 }
                             }
                         } label: {
-                            ToolbarDropdownLabel(title: "选择原话列", active: true)
+                            ToolbarDropdownLabel(title: "选择原话列", active: isEnabled)
                         }
                     }
                 }
-                .opacity(isEnabled ? 1 : 0.45)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(listedCols, id: \.index) { col in
@@ -391,62 +404,75 @@ struct ColumnMapperSheet: View {
                         let baseDomains: [CodingType] = [.ae, .mh, .sh, .pr, .allergy, .ds, .other]
                         let domainChoices = baseDomains.contains(displayDomain) ? baseDomains : baseDomains + [displayDomain]
 
-                        HStack(spacing: 8) {
-                            Toggle(isOn: Binding(
-                                get: { isColChecked },
-                                set: { on in
-                                    if on {
-                                        selectedColumns[ref] = col.suggestedCodingType ?? .other
-                                        enabledSheets.insert(sheet.name)
-                                    } else {
-                                        selectedColumns.removeValue(forKey: ref)
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 8) {
+                                Toggle(isOn: Binding(
+                                    get: { isColChecked },
+                                    set: { on in
+                                        if on {
+                                            selectedColumns[ref] = col.suggestedCodingType ?? .other
+                                            enabledSheets.insert(sheet.name)
+                                        } else {
+                                            selectedColumns.removeValue(forKey: ref)
+                                        }
                                     }
+                                )) {
+                                    Text(columnLabel(col, in: sheet))
+                                        .font(AppPalette.compactFont(weight: .medium))
+                                        .foregroundStyle(isEnabled && isColChecked ? palette.inkPrimary : palette.inkMuted)
+                                        .lineLimit(1)
                                 }
-                            )) {
-                                Text(columnLabel(col, in: sheet))
-                                    .font(AppPalette.compactFont(weight: .medium))
-                                    .foregroundStyle(palette.inkPrimary)
-                                    .lineLimit(1)
-                            }
-                            .toggleStyle(.checkbox)
-                            .frame(minWidth: 132, maxWidth: 210, alignment: .leading)
+                                .toggleStyle(.checkbox)
+                                .frame(minWidth: 132, maxWidth: 210, alignment: .leading)
 
-                            CleanDropdownButton {
-                                ForEach(domainChoices, id: \.self) { t in
-                                    Button {
-                                        selectedColumns[ref] = t
-                                        enabledSheets.insert(sheet.name)
-                                    } label: {
-                                        HStack {
-                                            Text(t.labelZh)
-                                            if displayDomain == t && isColChecked { Image(systemName: "checkmark") }
+                                CleanDropdownButton {
+                                    ForEach(domainChoices, id: \.self) { t in
+                                        Button {
+                                            selectedColumns[ref] = t
+                                            enabledSheets.insert(sheet.name)
+                                        } label: {
+                                            HStack {
+                                                Text(t.labelZh)
+                                                if displayDomain == t && isColChecked { Image(systemName: "checkmark") }
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    ToolbarDropdownLabel(title: displayDomain.labelZh, active: isEnabled && isColChecked, minWidth: 126)
+                                }
+                                .disabled(!isColChecked)
+
+                                if !samples.isEmpty {
+                                    HStack(spacing: 4) {
+                                        ForEach(Array(samples.prefix(3).enumerated()), id: \.offset) { _, s in
+                                            Text(s)
+                                                .font(AppPalette.microFont())
+                                                .foregroundStyle(isEnabled ? palette.inkBody : palette.inkMuted)
+                                                .lineLimit(1)
+                                                .padding(.horizontal, 7)
+                                                .frame(height: 24)
+                                                .background(isEnabled ? palette.dataSubtle : palette.dataSurface, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                                         }
                                     }
                                 }
-                            } label: {
-                                ToolbarDropdownLabel(title: displayDomain.labelZh, active: isEnabled && isColChecked, minWidth: 126)
+                                Spacer(minLength: 0)
                             }
-                            .disabled(!isColChecked)
-                            .opacity(isColChecked ? 1 : 0.5)
 
-                            if !samples.isEmpty {
-                                HStack(spacing: 4) {
-                                    ForEach(Array(samples.prefix(3).enumerated()), id: \.offset) { _, s in
-                                        Text(s)
-                                            .font(AppPalette.microFont())
-                                            .foregroundStyle(palette.inkBody)
-                                            .lineLimit(1)
-                                            .padding(.horizontal, 7)
-                                            .frame(height: 24)
-                                            .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                    }
+                            if let hint = col.selectionHint {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "info.circle")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(palette.semantic(.p2).fg)
+                                    Text("\(hint)，如仅作检验项目可取消勾选")
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.inkMuted)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
+                                .padding(.leading, 22)
                             }
-                            Spacer(minLength: 0)
                         }
                     }
                 }
-                .opacity(isEnabled ? 1 : 0.45)
             }
 
             // Row 3: Compact metadata chips + bidirectional expand/collapse button
@@ -459,11 +485,11 @@ struct ColumnMapperSheet: View {
                 if sheetMetas.isEmpty {
                     Text("无")
                         .font(AppPalette.microFont())
-                        .foregroundStyle(palette.inkTertiary)
+                        .foregroundStyle(palette.inkMuted)
                 } else {
                     Text(sheetMetas.prefix(5).map { cleanColumnTitle($0.name) }.joined(separator: " · ") + (sheetMetas.count > 5 ? " 等 \(sheetMetas.count) 列" : ""))
                         .font(AppPalette.microFont())
-                        .foregroundStyle(palette.inkBody)
+                        .foregroundStyle(isEnabled ? palette.inkBody : palette.inkMuted)
                         .lineLimit(1)
                 }
 
@@ -480,14 +506,13 @@ struct ColumnMapperSheet: View {
                 } label: {
                     Text(isExpanded ? "收起" : "调整列")
                         .font(AppPalette.microFont(weight: .medium))
-                        .foregroundStyle(palette.textAccent)
+                        .foregroundStyle(palette.textAccentHover)
                         .padding(.horizontal, 8)
                         .frame(height: 24)
                         .background(palette.primaryTint.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
-            .opacity(isEnabled ? 1 : 0.45)
 
             if isExpanded {
                 Divider().overlay(palette.borderSubtle)
@@ -503,6 +528,7 @@ struct ColumnMapperSheet: View {
                         )) {
                             Text(columnLabel(col, in: sheet))
                                 .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkBody)
                                 .lineLimit(1)
                         }
                         .toggleStyle(.checkbox)
@@ -512,7 +538,7 @@ struct ColumnMapperSheet: View {
             }
         }
         .padding(14)
-        .background(palette.dataSurface, in: shape)
+        .background(isEnabled ? palette.dataSurface : palette.dataSubtle, in: shape)
         .overlay(
             shape.strokeBorder(isEnabled ? palette.borderStrong : palette.borderSubtle, lineWidth: isEnabled ? 0.95 : 0.75)
         )
@@ -602,7 +628,12 @@ struct ColumnMapperSheet: View {
                 appState.isStartingAudit = true
                 appState.auditSourceFilename = doc.sourceFilename
                 do {
+                    let pendingURL = appState.coding.pendingDocumentURL ?? appState.auditLastListingURL
                     try await appState.startAudit(document: doc, sheets: sheets)
+                    appState.auditLastListingURL = pendingURL
+                    if let activeID = appState.taskShelf.active[.audit], let pendingURL {
+                        appState.sessionSourceURLs[activeID] = pendingURL
+                    }
                     if let audit = appState.audit {
                         appState.auditResolutions = await audit.resolutions
                         appState.auditConsistencyGroups = await audit.consistency()
@@ -611,6 +642,7 @@ struct ColumnMapperSheet: View {
                     }
                     appState.coding.showColumnMapper = false
                     appState.coding.document = nil
+                    appState.coding.pendingDocumentURL = nil
                     appState.activeTab = .audit
                     appState.showToast("审核完成", severity: .ok)
                     dismiss()

@@ -101,9 +101,7 @@ struct BrowseWorkspaceView: View {
                             .font(AppPalette.compactFont(weight: .semibold))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(palette.primary)
-                    .padding(.horizontal, 10)
-                    .frame(height: 25)
+                    .foregroundStyle(palette.textAccentHover)
                     .background(palette.primaryTint, in: Capsule())
                     .overlay(Capsule().strokeBorder(palette.primary.opacity(0.28), lineWidth: 0.85))
                 }
@@ -189,7 +187,7 @@ struct BrowseWorkspaceView: View {
                                 }
                             }
                         )) {
-                            Text("显示非当前 / 非活动")
+                            Text("显示非现行 / 非活动")
                                 .font(AppPalette.microFont())
                                 .foregroundStyle(palette.inkMuted)
                         }
@@ -199,11 +197,11 @@ struct BrowseWorkspaceView: View {
                         if appState.browse.subMode == .tree {
                             Text("官方序")
                                 .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(palette.inkTertiary)
+                                .foregroundStyle(palette.inkMuted)
                         } else {
                             Text("\(appState.browse.smqHits.count) 项")
                                 .font(AppPalette.codeFont(size: 10))
-                                .foregroundStyle(palette.inkTertiary)
+                                .foregroundStyle(palette.inkMuted)
                         }
                     }
                 }
@@ -316,7 +314,7 @@ struct BrowseWorkspaceView: View {
                 HStack(spacing: 4) {
                     Text(term.displayPrimary(language: appState.language))
                         .font(AppPalette.compactFont(weight: isSelected ? .semibold : .regular))
-                        .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
+                        .foregroundStyle(isSelected ? palette.textAccentHover : palette.inkPrimary)
                         .lineLimit(1)
                     if showInlineEn, !term.en.isEmpty {
                         Text(term.en)
@@ -332,7 +330,7 @@ struct BrowseWorkspaceView: View {
                 if let totalCount, canExpand {
                     Text("\(totalCount)")
                         .font(AppPalette.codeFont(size: 9.5))
-                        .foregroundStyle(palette.inkTertiary)
+                        .foregroundStyle(palette.inkMuted)
                 }
             }
             .padding(.horizontal, 5)
@@ -377,7 +375,7 @@ struct BrowseWorkspaceView: View {
             } label: {
                 Text("加载更多（已显示 \(shown) / \(total)）")
                     .font(AppPalette.microFont(weight: .medium))
-                    .foregroundStyle(palette.primary)
+                    .foregroundStyle(palette.textAccent)
                     .padding(.leading, CGFloat(row.depth) * 12 + 22)
                     .padding(.vertical, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -439,7 +437,7 @@ struct BrowseWorkspaceView: View {
                                         }
                                         Text(smq.displayPrimary(language: appState.language))
                                             .font(AppPalette.compactFont(weight: selected ? .semibold : .medium))
-                                            .foregroundStyle(selected ? palette.primary : palette.inkPrimary)
+                                            .foregroundStyle(selected ? palette.textAccentHover : palette.inkPrimary)
                                             .lineLimit(1)
                                     }
                                     .padding(.horizontal, 9)
@@ -518,7 +516,7 @@ struct BrowseWorkspaceView: View {
                     VStack(spacing: 10) {
                         Image(systemName: hasSMQQuery ? "magnifyingglass" : "square.stack.3d.up")
                             .font(.system(size: 30))
-                            .foregroundStyle(palette.inkTertiary)
+                            .foregroundStyle(palette.inkMuted)
                         Text(hasSMQQuery ? "当前筛选无匹配 SMQ" : "从左侧选择一个 SMQ 查看元数据与成员表")
                             .font(AppPalette.bodyFont())
                             .foregroundStyle(palette.inkMuted)
@@ -565,7 +563,7 @@ struct BrowseWorkspaceView: View {
                                         .font(AppPalette.compactFont(weight: appState.browse.breadcrumb.isEmpty ? .semibold : .medium))
                                         .lineLimit(1)
                                 }
-                                .foregroundStyle(appState.browse.breadcrumb.isEmpty ? palette.primary : palette.inkBody)
+                                .foregroundStyle(appState.browse.breadcrumb.isEmpty ? palette.textAccent : palette.inkBody)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 3)
                                 .fixedSize(horizontal: true, vertical: false)
@@ -579,7 +577,7 @@ struct BrowseWorkspaceView: View {
                                 let isLast = idx == appState.browse.breadcrumb.count - 1
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 9))
-                                    .foregroundStyle(palette.inkTertiary)
+                                    .foregroundStyle(palette.inkMuted)
                                 Button {
                                     if let reader = appState.activeReader {
                                         let subChain = Array(appState.browse.breadcrumb.prefix(idx + 1))
@@ -592,7 +590,7 @@ struct BrowseWorkspaceView: View {
                                         LevelBadge(level: crumb.level)
                                         Text(crumb.displayPrimary(language: appState.language))
                                             .font(AppPalette.compactFont(weight: isLast ? .semibold : .regular))
-                                            .foregroundStyle(isLast ? palette.primary : palette.inkBody)
+                                            .foregroundStyle(isLast ? palette.textAccent : palette.inkBody)
                                             .lineLimit(1)
                                     }
                                     .padding(.horizontal, 4)
@@ -720,7 +718,7 @@ struct BrowseWorkspaceView: View {
                     LevelBadge(level: .pt)
                     Text("同父 PT 下的全部兄弟低位语（LLT）· \(parentPT.codeText) \(parentPT.displayPrimary(language: appState.language))")
                         .font(AppPalette.microFont(weight: .semibold))
-                        .foregroundStyle(palette.primary)
+                        .foregroundStyle(palette.textAccentHover)
                         .lineLimit(1)
                     Spacer()
                     Text("共 \(appState.browse.gridPage?.total ?? 0) 项")
@@ -828,7 +826,7 @@ private struct DrillDownCardView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 Spacer()
                 if !term.current {
-                    SeverityBadge(severity: .p1, text: "非当前")
+                    SeverityBadge(severity: .p1, text: "非现行")
                 } else if let count = childCount, let lbl = childLevelLabel {
                     Text("\(count) \(lbl)")
                         .font(AppPalette.codeFont(size: 10, weight: .semibold))
@@ -842,7 +840,7 @@ private struct DrillDownCardView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(term.displayPrimary(language: appState.language))
                     .font(AppPalette.bodyFont(weight: .semibold))
-                    .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
+                    .foregroundStyle(isSelected ? palette.textAccentHover : palette.inkPrimary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 if let sec = term.displaySecondary(language: appState.language) {
@@ -866,7 +864,7 @@ private struct DrillDownCardView: View {
                     }
                     GhostActionButton(
                         icon: appState.isPinned(term) ? "bookmark.fill" : "bookmark",
-                        tint: appState.isPinned(term) ? palette.primary : palette.inkMuted,
+                        tint: appState.isPinned(term) ? palette.textAccent : palette.inkMuted,
                         help: appState.isPinned(term) ? "取消收藏" : "收藏"
                     ) {
                         appState.togglePin(term)
@@ -921,7 +919,7 @@ private struct DrillDownListRowView: View {
             }
             Text(term.displayPrimary(language: appState.language))
                 .font(AppPalette.bodyFont(weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
+                .foregroundStyle(isSelected ? palette.textAccentHover : palette.inkPrimary)
                 .lineLimit(1)
             if let sec = term.displaySecondary(language: appState.language) {
                 Text(sec)
@@ -930,7 +928,7 @@ private struct DrillDownListRowView: View {
                     .lineLimit(1)
             }
             if !term.current {
-                SeverityBadge(severity: .p1, text: "非当前")
+                SeverityBadge(severity: .p1, text: "非现行")
             }
             Spacer()
             if let childCount, term.level != .llt {
@@ -945,7 +943,7 @@ private struct DrillDownListRowView: View {
                 }
                 GhostActionButton(
                     icon: appState.isPinned(term) ? "bookmark.fill" : "bookmark",
-                    tint: appState.isPinned(term) ? palette.primary : palette.inkMuted
+                    tint: appState.isPinned(term) ? palette.textAccent : palette.inkMuted
                 ) {
                     appState.togglePin(term)
                 }

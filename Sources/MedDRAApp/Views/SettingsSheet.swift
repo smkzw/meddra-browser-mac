@@ -11,6 +11,19 @@ struct SettingsView: View {
     @State private var ruleTierFilter: String = "ALL"
     @State private var ruleSearch: String = ""
     @State private var aiDiagnosticGen: UInt64 = 0
+    @State private var catalogProbe: CatalogProbe? = nil
+    @State private var pendingEvictionClient: LLMClient? = nil
+    @State private var pendingEvictionRevision: UInt64 = 0
+    @State private var showEvictionAlert = false
+    @State private var keychainFeedback: (text: String, severity: SeverityLevel)? = nil
+
+    private var appVersion: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.3.0"
+    }
+
+    private var selectedDGXModel: DGXModel? {
+        DGXModel.find(appState.modelID) ?? DGXModel.all.first
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -49,6 +62,24 @@ struct SettingsView: View {
                let tab = SettingsSectionTab(rawValue: initial) {
                 appState.settingsSection = tab
             }
+        }
+        .onChange(of: appState.aiConfigRevision) { _, _ in
+            catalogProbe = nil
+            pendingEvictionClient = nil
+            keychainFeedback = nil
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MedDRAVerifyRunAIProbe"))) { _ in
+            runTwoStageProbe()
+        }
+        .alert("确认实发探活？", isPresented: $showEvictionAlert) {
+            Button("取消", role: .cancel) {
+                pendingEvictionClient = nil
+            }
+            Button("继续测试") {
+                runConfirmedFirstTokenProbe()
+            }
+        } message: {
+            Text("实发测试可能需要 1–3 分钟，可能暂时替换 Spark 主力模型，是否继续？")
         }
     }
 
@@ -150,7 +181,7 @@ struct SettingsView: View {
                     }
                 }
 
-                Text("索引缓存")
+                Text("本地词典缓存")
                     .font(AppPalette.compactFont(weight: .semibold))
                     .foregroundStyle(palette.inkPrimary)
 
@@ -163,7 +194,7 @@ struct SettingsView: View {
                             Spacer()
                         }
                         HStack(spacing: 8) {
-                            SecondaryActionButton(title: "重建当前索引", icon: "arrow.clockwise") {
+                            SecondaryActionButton(title: "重建当前缓存", icon: "arrow.clockwise") {
                                 appState.rebuildCurrentIndex()
                             }
                             .disabled(appState.selectedRelease == nil)
@@ -182,19 +213,80 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - AI Fallback (4 presets + memory-only API key + test/models)
+    // MARK: - AI-01 Unified DGX Cluster Settings, 7 Models, Dynamic Effort & Two-Stage Safe Probe
+    private func endpointTitle(_ id: EndpointID) -> String {
+        switch id {
+        case .dgx: return "DGX 集群（推荐 · 跨机直连）"
+        case .publicCN: return "公网回落 · 国内备用"
+        case .publicGlobal: return "公网回落 · 境外备用"
+        case .custom: return "自定义接口"
+        }
+    }
+
+    private func endpointSubtitle(_ id: EndpointID) -> String? {
+        switch id {
+        case .dgx: return "跨机直连默认首选，自动识别本机环境密钥"
+        case .publicCN, .publicGlobal: return "离网备用端点，需独立配置钥匙串密钥"
+        case .custom: return "仅接受 HTTPS 地址，按地址隔离钥匙串密钥"
+        }
+    }
+
+    private func modelDisplayTitle(_ model: DGXModel) -> String {
+        let base: String
+        switch model.id {
+        case "qwen": base = "qwen · 推荐默认 · 常驻主力"
+        case "deepseek": base = "deepseek · 常驻主力 · 深度推理"
+        case "lingsante": base = "lingsante · 医疗多模态"
+        case "deepseek-x": base = "deepseek-x · 切模备选"
+        case "glm": base = "glm · 切模备选"
+        case "glm:fast": base = "glm:fast · 非思考快答"
+        case "inkling": base = "inkling · 5 档思考"
+        default: base = model.id
+        }
+        if let st = catalogProbe?.status[model.id] {
+            return "\(base)（\(st.rawValue)）"
+        }
+        return base
+    }
+
+    private func effortLabel(_ effort: String) -> String {
+        switch effort {
+        case "off", "none": return "关闭"
+        case "minimal": return "极简"
+        case "low": return "轻度"
+        case "medium": return "中等"
+        case "high": return "深度"
+        case "xhigh": return "超深"
+        case "max": return "极限"
+        default: return effort
+        }
+    }
+
+    private var credentialBadgeSeverity: SeverityLevel {
+        if !appState.aiApiKey.isEmpty { return .p3 }
+        switch appState.credentialSource {
+        case .envFile, .environment: return .ok
+        case .keychainOverride: return .p3
+        case .missing: return .p2
+        case .permissionError: return .p0
+        }
+    }
+
     private var aiSection: some View {
-        let presets = LLMPreset.builtins.enumerated().map { ($0.offset,$0.element.name) } + [(3,"自定义接口")]
+        let residentModels = DGXModel.all.filter { $0.group == .resident }
+        let medicalModels = DGXModel.all.filter { $0.group == .medical }
+        let alternateModels = DGXModel.all.filter { $0.group == .alternate }
+
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 DataReadingSurface(cornerRadius: AppPalette.radiusMD) {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("启用 AI 兜底")
+                                Text("启用 AI 辅助")
                                     .font(AppPalette.bodyFont(weight: .semibold))
                                     .foregroundStyle(palette.inkPrimary)
-                                Text("仅对未命中或低置信术语发送脱敏原话与本地候选，结果经词典校验后再采用。")
+                                Text("仅对未命中或需关注术语发送脱敏原话与本地候选，结果经本地词典核验后再采用。")
                                     .font(AppPalette.microFont())
                                     .foregroundStyle(palette.inkMuted)
                             }
@@ -203,38 +295,50 @@ struct SettingsView: View {
                                 .labelsHidden()
                                 .toggleStyle(.switch)
                                 .tint(palette.primary)
+                                .accessibilityIdentifier("settings.ai.enabledToggle")
                         }
 
                         Divider().overlay(palette.borderSubtle)
 
-                        HStack(spacing: 12) {
-                            Text("模型预设")
+                        // Endpoint preset selector
+                        HStack(alignment: .top, spacing: 12) {
+                            Text("服务端点")
                                 .font(AppPalette.bodyFont(weight: .medium))
                                 .foregroundStyle(palette.inkPrimary)
-                                .frame(width: 80, alignment: .leading)
+                                .frame(width: 84, alignment: .leading)
+                                .padding(.top, 7)
 
-                            CleanDropdownButton {
-                                ForEach(presets, id: \.0) { idx, title in
-                                    Button {
-                                        appState.aiPresetIndex = idx
-                                    } label: {
-                                        HStack {
-                                            Text(title)
-                                            if appState.aiPresetIndex == idx { Image(systemName: "checkmark") }
+                            VStack(alignment: .leading, spacing: 5) {
+                                CleanDropdownButton {
+                                    ForEach(EndpointID.allCases, id: \.self) { id in
+                                        Button {
+                                            appState.endpointID = id
+                                        } label: {
+                                            HStack {
+                                                Text(endpointTitle(id))
+                                                if appState.endpointID == id { Image(systemName: "checkmark") }
+                                            }
                                         }
                                     }
+                                } label: {
+                                    FormDropdownLabel(title: endpointTitle(appState.endpointID), expand: true)
                                 }
-                            } label: {
-                                FormDropdownLabel(title: appState.currentAIPreset.name, expand: true)
+                                .accessibilityIdentifier("settings.ai.presetPicker")
+
+                                if let sub = endpointSubtitle(appState.endpointID) {
+                                    Text(sub)
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.inkMuted)
+                                }
                             }
-                            .accessibilityIdentifier("settings.ai.presetPicker")
                         }
 
-                        if appState.aiPresetIndex == 3 {
+                        if appState.endpointID == .custom {
                             HStack(spacing: 12) {
                                 Text("接口地址")
                                     .font(AppPalette.bodyFont(weight: .medium))
-                                    .frame(width: 80, alignment: .leading)
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .frame(width: 84, alignment: .leading)
                                 TextField("https://.../v1", text: $appState.aiCustomURL)
                                     .textFieldStyle(.plain)
                                     .font(AppPalette.codeFont(size: 12))
@@ -246,7 +350,8 @@ struct SettingsView: View {
                             HStack(spacing: 12) {
                                 Text("模型名称")
                                     .font(AppPalette.bodyFont(weight: .medium))
-                                    .frame(width: 80, alignment: .leading)
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .frame(width: 84, alignment: .leading)
                                 TextField("model-id", text: $appState.aiCustomModel)
                                     .textFieldStyle(.plain)
                                     .font(AppPalette.codeFont(size: 12))
@@ -254,66 +359,204 @@ struct SettingsView: View {
                                     .frame(height: AppPalette.formControlHeight)
                                     .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
-                                    .onChange(of: appState.aiCustomModel) { _, _ in appState.rebuildAIClient() }
                             }
                         } else {
                             HStack(spacing: 12) {
                                 Text("接口地址")
                                     .font(AppPalette.bodyFont(weight: .medium))
-                                    .frame(width: 80, alignment: .leading)
-                                Text(appState.currentAIPreset.baseURL.absoluteString)
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .frame(width: 84, alignment: .leading)
+                                Text(appState.endpointID.url()?.absoluteString ?? "")
                                     .font(AppPalette.codeFont(size: 12))
                                     .foregroundStyle(palette.inkMuted)
+                                    .textSelection(.enabled)
                                 Spacer()
-                                Text(appState.currentAIPreset.model)
-                                    .font(AppPalette.codeFont(size: 11.5))
-                                    .foregroundStyle(palette.inkBody)
-                                    .padding(.horizontal, 8)
-                                    .frame(height: 24)
-                                    .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             }
-                        }
 
-                        HStack(spacing: 8) {
-                            Text("API Key")
-                                .font(AppPalette.bodyFont(weight: .medium))
-                                .frame(width: 80, alignment: .leading)
-                            SecureField("仅驻留当前内存，不写入磁盘", text: $appState.aiApiKey)
-                                .id(appState.endpointID)
-                                .textFieldStyle(.plain)
-                                .font(AppPalette.codeFont(size: 12))
-                                .padding(.horizontal, 10)
-                                .frame(height: AppPalette.formControlHeight)
-                                .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
+                            // Grouped 7-model picker
+                            HStack(alignment: .top, spacing: 12) {
+                                Text("对话模型")
+                                    .font(AppPalette.bodyFont(weight: .medium))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .frame(width: 84, alignment: .leading)
+                                    .padding(.top, 7)
 
-                            if appState.aiPresetIndex == 0 {
-                                SecondaryActionButton(title: "一键读本地 Key", form: true) {
-                                    appState.resetAICredential()
+                                VStack(alignment: .leading, spacing: 6) {
+                                    CleanDropdownButton {
+                                        Section("常驻主力 · 零切模（推荐）") {
+                                            ForEach(residentModels) { m in
+                                                Button {
+                                                    appState.modelID = m.id
+                                                } label: {
+                                                    HStack {
+                                                        Text(modelDisplayTitle(m))
+                                                        if appState.modelID == m.id { Image(systemName: "checkmark") }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Section("按需医疗多模态 · 首次加载约 1–2 分钟") {
+                                            ForEach(medicalModels) { m in
+                                                Button {
+                                                    appState.modelID = m.id
+                                                } label: {
+                                                    HStack {
+                                                        Text(modelDisplayTitle(m))
+                                                        if appState.modelID == m.id { Image(systemName: "checkmark") }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Section("按需切模 · 会暂替 Spark 主力") {
+                                            ForEach(alternateModels) { m in
+                                                Button {
+                                                    appState.modelID = m.id
+                                                } label: {
+                                                    HStack {
+                                                        Text(modelDisplayTitle(m))
+                                                        if appState.modelID == m.id { Image(systemName: "checkmark") }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        FormDropdownLabel(
+                                            title: selectedDGXModel.map(modelDisplayTitle) ?? appState.modelID,
+                                            active: true,
+                                            expand: true
+                                        )
+                                    }
+                                    .accessibilityIdentifier("settings.ai.modelPicker")
+
+                                    if let model = selectedDGXModel, !model.isAlwaysResident {
+                                        HStack(spacing: 5) {
+                                            Image(systemName: "exclamationmark.circle")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(palette.semantic(.p2).fg)
+                                            Text(model.group.rawValue)
+                                                .font(AppPalette.microFont())
+                                                .foregroundStyle(palette.inkBody)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Dynamic Thinking Effort Segmented Control (34pt matching form height)
+                            if let model = selectedDGXModel {
+                                HStack(spacing: 12) {
+                                    Text("思考深度")
+                                        .font(AppPalette.bodyFont(weight: .medium))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .frame(width: 84, alignment: .leading)
+
+                                    if model.efforts.isEmpty {
+                                        Text("非思考快答模式（不支持思考深度）")
+                                            .font(AppPalette.compactFont())
+                                            .foregroundStyle(palette.inkMuted)
+                                            .padding(.horizontal, 12)
+                                            .frame(height: AppPalette.formControlHeight)
+                                            .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous)
+                                                    .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
+                                            )
+                                    } else {
+                                        let currentEffort = appState.effortByModel[model.id] ?? model.defaultEffort ?? model.efforts[0]
+                                        RefinedSegmentedControl(
+                                            items: model.efforts.map { SegmentedItem(value: $0, title: effortLabel($0)) },
+                                            selection: Binding(
+                                                get: { currentEffort },
+                                                set: { appState.effortByModel[model.id] = $0 }
+                                            ),
+                                            height: AppPalette.formControlHeight,
+                                            outerRadius: AppPalette.formControlRadius
+                                        )
+                                        .accessibilityIdentifier("settings.ai.effortPicker")
+                                    }
+                                    Spacer()
                                 }
                             }
                         }
 
+                        Divider().overlay(palette.borderSubtle)
+
+                        // Credential source badge + empty override SecureField (never echoes auto-read key!)
+                        HStack(alignment: .top, spacing: 12) {
+                            Text("密钥状态")
+                                .font(AppPalette.bodyFont(weight: .medium))
+                                .foregroundStyle(palette.inkPrimary)
+                                .frame(width: 84, alignment: .leading)
+                                .padding(.top, 7)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    SeverityBadge(severity: credentialBadgeSeverity, text: appState.credentialStatus)
+                                    if appState.credentialSource == .keychainOverride {
+                                        GhostActionButton("恢复环境自动识别", icon: "arrow.uturn.backward") {
+                                            do {
+                                                try appState.saveAIOverride(nil)
+                                                keychainFeedback = ("已移除钥匙串覆盖，恢复环境自动识别", .ok)
+                                            } catch {
+                                                keychainFeedback = (error.localizedDescription, .p0)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HStack(spacing: 8) {
+                                    SecureField("输入覆盖密钥（留空则自动读取本机环境）", text: $appState.aiApiKey)
+                                        .id(appState.endpointID)
+                                        .textFieldStyle(.plain)
+                                        .font(AppPalette.codeFont(size: 12))
+                                        .padding(.horizontal, 10)
+                                        .frame(height: AppPalette.formControlHeight)
+                                        .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
+
+                                    if !appState.aiApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        SecondaryActionButton(title: "保存到钥匙串", form: true) {
+                                            do {
+                                                try appState.saveAIOverride(appState.aiApiKey)
+                                                keychainFeedback = ("已安全保存至系统钥匙串", .ok)
+                                            } catch {
+                                                keychainFeedback = (error.localizedDescription, .p0)
+                                            }
+                                        }
+                                        GhostActionButton("清空", compact: false) {
+                                            appState.resetAICredential()
+                                        }
+                                    }
+                                }
+
+                                if let fb = keychainFeedback {
+                                    Text(fb.text)
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.semantic(fb.severity).fg)
+                                }
+                            }
+                        }
+
+                        // Two-stage safe test buttons
                         HStack(spacing: 8) {
-                            Spacer().frame(width: 80)
+                            Spacer().frame(width: 84)
                             PrimaryActionButton(
                                 title: appState.aiTesting ? "测试中…" : "测试连通",
                                 icon: "bolt.horizontal",
                                 form: true
                             ) {
-                                testAIConnection()
+                                runTwoStageProbe()
                             }
                             .disabled(!appState.aiEnabled || appState.aiTesting)
                             .accessibilityIdentifier("settings.ai.testButton")
 
-                            SecondaryActionButton(title: "拉取模型列表", form: true) {
-                                fetchAIModels()
+                            SecondaryActionButton(title: "刷新模型目录", icon: "arrow.clockwise", form: true) {
+                                refreshCatalogOnly()
                             }
                             .disabled(!appState.aiEnabled || appState.aiTesting)
                             .accessibilityIdentifier("settings.ai.modelsButton")
 
                             if !appState.aiEnabled {
-                                Text("开启 AI 兜底后可测试连通与拉取模型列表")
+                                Text("开启 AI 辅助后可测试连通与刷新模型目录")
                                     .font(AppPalette.microFont())
                                     .foregroundStyle(palette.inkMuted)
                             }
@@ -321,23 +564,59 @@ struct SettingsView: View {
 
                         if let status = appState.aiTestStatus {
                             Text(status)
-                                .font(AppPalette.compactFont())
-                                .foregroundStyle(palette.inkBody)
+                                .font(AppPalette.compactFont(weight: .medium))
+                                .foregroundStyle(palette.inkPrimary)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
+                                .padding(.vertical, 8)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 0.75)
+                                )
+                                .accessibilityIdentifier("settings.ai.probeStatus")
                         }
 
-                        if !appState.aiAvailableModels.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 6) {
-                                    ForEach(appState.aiAvailableModels.prefix(20), id: \.self) { m in
-                                        Text(m)
-                                            .font(AppPalette.codeFont(size: 11))
-                                            .padding(.horizontal, 8)
-                                            .frame(height: 26)
-                                            .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        if let probe = catalogProbe, !probe.models.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("实时模型状态（目录响应 \(probe.elapsedMS) ms · 已鉴权）")
+                                    .font(AppPalette.microFont(weight: .semibold))
+                                    .foregroundStyle(palette.inkMuted)
+                                ScrollView(.horizontal, showsIndicators: false) {
+                                    HStack(spacing: 6) {
+                                        ForEach(probe.models, id: \.self) { m in
+                                            let st = probe.status[m] ?? .unknown
+                                            let isCurrent = appState.modelID == m
+                                            let stColor: Color = {
+                                                switch st {
+                                                case .resident: return palette.semantic(.ok).fg
+                                                case .loaded: return palette.semantic(.p3).fg
+                                                case .unloaded, .unknown: return palette.inkMuted
+                                                }
+                                            }()
+                                            Button {
+                                                if DGXModel.find(m) != nil {
+                                                    appState.modelID = m
+                                                }
+                                            } label: {
+                                                HStack(spacing: 5) {
+                                                    Text(m)
+                                                        .font(AppPalette.codeFont(size: 11, weight: isCurrent ? .semibold : .medium))
+                                                        .foregroundStyle(isCurrent ? palette.textAccentHover : palette.inkPrimary)
+                                                    Text(st.rawValue)
+                                                        .font(AppPalette.microFont(weight: .medium))
+                                                        .foregroundStyle(stColor)
+                                                }
+                                                .padding(.horizontal, 9)
+                                                .frame(height: 26)
+                                                .background(isCurrent ? palette.rowSelected : palette.dataSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                        .strokeBorder(isCurrent ? palette.primary.opacity(0.45) : palette.borderSubtle, lineWidth: 0.8)
+                                                )
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
                                     }
                                 }
                             }
@@ -350,7 +629,7 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Appearance & Shortcuts (zero square native Pickers!)
+    // MARK: - Appearance & Shortcuts
     private var appearanceSection: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -398,6 +677,7 @@ struct SettingsView: View {
                     let rows: [(String, String)] = [
                         ("⌘1 / ⌘2 / ⌘3", "查阅 / 快捷编码 / 批量编码"),
                         ("⌘4 / ⌘5 / ⌘6", "编码审核 / 决策库 / 设置"),
+                        ("⌘I", "打开新清单（自动适配批量编码或审核页）"),
                         ("⌘⇧L", "一键切换浅色 / 深色外观"),
                         ("⌘[ / ⌘]", "导航后退 / 前进（5 级树秒回批量编码）"),
                         ("⌥⌘I / Esc", "展开或收起右侧检查器"),
@@ -460,7 +740,7 @@ struct SettingsView: View {
                     } label: {
                         Text(label)
                             .font(AppPalette.compactFont(weight: active ? .semibold : .medium))
-                            .foregroundStyle(active ? palette.textAccent : palette.inkBody)
+                            .foregroundStyle(active ? palette.textAccentHover : palette.inkBody)
                             .padding(.horizontal, 9)
                             .frame(height: AppPalette.toolbarControlHeight)
                             .background(active ? palette.rowSelected : palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous))
@@ -532,7 +812,7 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - About & Local Privacy
+    // MARK: - About & Local Privacy (dynamic Bundle.main version)
     private var privacySection: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -542,7 +822,7 @@ struct SettingsView: View {
                         Text("MedDRA 智能编码")
                             .font(AppPalette.titleFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
-                        Text("macOS 原生医学编码工作站 · v2.2.0")
+                        Text("macOS 原生医学编码工作站 · v\(appVersion)")
                             .font(AppPalette.compactFont())
                             .foregroundStyle(palette.inkMuted)
                     }
@@ -550,9 +830,9 @@ struct SettingsView: View {
 
                 DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("· 词典目录严格只读，索引缓存独立保存在系统缓存目录。")
+                        Text("· 词典目录严格只读，本地词典缓存独立保存在系统缓存目录。")
                         Text("· 未开启 AI 时全程离线；开启后仅发送脱敏原话、域与最多 12 个本地候选。")
-                        Text("· API Key 仅驻留内存，不写入偏好设置或日志。")
+                        Text("· 自动读取本机环境密钥或系统钥匙串覆盖密钥，不写入偏好设置或日志。")
                         Text("· 导出清单沿用 WHODrug 16 个标准互通列。")
                     }
                     .font(AppPalette.compactFont())
@@ -562,60 +842,105 @@ struct SettingsView: View {
 
                 Text("MedDRA® 注册商标归 ICH 所有；本软件不含亦不分发词典数据。")
                     .font(AppPalette.microFont())
-                    .foregroundStyle(palette.inkTertiary)
+                    .foregroundStyle(palette.inkMuted)
             }
             .padding(20)
         }
     }
 
-    // MARK: - AI Network Tests (user-initiated only)
-    private func testAIConnection() {
+    // MARK: - Two-Stage Safe DGX Probe (user-initiated only)
+    private func runTwoStageProbe() {
         guard appState.aiEnabled else { return }
         aiDiagnosticGen &+= 1
         let gen = aiDiagnosticGen
-        let presetID = appState.aiPresetID
-        appState.aiTesting = true
-        appState.aiTestStatus = nil
+        let rev = appState.aiConfigRevision
         let client = appState.aiClient
+        appState.aiTesting = true
+        appState.aiTestStatus = "正在核对模型目录与鉴权状态…"
         Task {
             do {
-                let res = try await client.testConnection()
+                let cat = try await client.probeCatalog()
                 await MainActor.run {
-                    guard self.aiDiagnosticGen == gen, self.appState.aiPresetID == presetID else { return }
-                    appState.aiTestStatus = "连通成功 · 模型 \(res.model.isEmpty ? client.preset.model : res.model) · \(String(format: "%.2f", res.seconds)) 秒"
-                    appState.aiTesting = false
+                    guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
+                    self.catalogProbe = cat
+                    self.appState.aiAvailableModels = cat.models
+                    let st = cat.status[client.preset.model]?.rawValue ?? "未知"
+                    self.appState.aiTestStatus = "目录已连通（\(cat.elapsedMS) ms · \(cat.models.count) 个对话模型 · 当前 \(client.preset.model)：\(st)），正在验证首字响应…"
+                }
+                let tok = try await client.probeFirstToken(confirmedEviction: false)
+                await MainActor.run {
+                    guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
+                    switch tok {
+                    case .success(let ms):
+                        self.appState.aiTestStatus = "测通成功 · 目录 \(cat.elapsedMS) ms · 首字 \(ms) ms"
+                    case .requiresConfirmation:
+                        self.appState.aiTestStatus = "目录测通成功（\(cat.elapsedMS) ms）· 当前模型未加载，确认后可执行实发探活"
+                        self.pendingEvictionClient = client
+                        self.pendingEvictionRevision = rev
+                        self.showEvictionAlert = true
+                    }
+                    self.appState.aiTesting = false
                 }
             } catch {
                 await MainActor.run {
-                    guard self.aiDiagnosticGen == gen, self.appState.aiPresetID == presetID else { return }
-                    appState.aiTestStatus = "连接失败：\(error.localizedDescription)"
-                    appState.aiTesting = false
+                    guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
+                    self.appState.aiTestStatus = "连接失败：\(error.localizedDescription)"
+                    self.appState.aiTesting = false
                 }
             }
         }
     }
 
-    private func fetchAIModels() {
-        guard appState.aiEnabled else { return }
+    private func runConfirmedFirstTokenProbe() {
+        guard let client = pendingEvictionClient, pendingEvictionRevision == appState.aiConfigRevision else { return }
+        pendingEvictionClient = nil
         aiDiagnosticGen &+= 1
         let gen = aiDiagnosticGen
-        let presetID = appState.aiPresetID
+        let rev = appState.aiConfigRevision
         appState.aiTesting = true
-        let client = appState.aiClient
+        appState.aiTestStatus = "正在唤醒模型并等待首字响应（最长可能需要 1–3 分钟）…"
         Task {
             do {
-                let list = try await client.models()
+                let tok = try await client.probeFirstToken(confirmedEviction: true)
                 await MainActor.run {
-                    guard self.aiDiagnosticGen == gen, self.appState.aiPresetID == presetID else { return }
-                    appState.aiAvailableModels = list
-                    appState.aiTestStatus = "已拉取 \(list.count) 个模型"
-                    appState.aiTesting = false
+                    guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
+                    if case .success(let ms) = tok {
+                        self.appState.aiTestStatus = "测通成功 · 首字 \(ms) ms"
+                    }
+                    self.appState.aiTesting = false
                 }
             } catch {
                 await MainActor.run {
-                    guard self.aiDiagnosticGen == gen, self.appState.aiPresetID == presetID else { return }
-                    appState.aiTestStatus = "拉取失败：\(error.localizedDescription)"
-                    appState.aiTesting = false
+                    guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
+                    self.appState.aiTestStatus = "实发探活失败：\(error.localizedDescription)"
+                    self.appState.aiTesting = false
+                }
+            }
+        }
+    }
+
+    private func refreshCatalogOnly() {
+        guard appState.aiEnabled else { return }
+        aiDiagnosticGen &+= 1
+        let gen = aiDiagnosticGen
+        let rev = appState.aiConfigRevision
+        let client = appState.aiClient
+        appState.aiTesting = true
+        Task {
+            do {
+                let cat = try await client.probeCatalog()
+                await MainActor.run {
+                    guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
+                    self.catalogProbe = cat
+                    self.appState.aiAvailableModels = cat.models
+                    self.appState.aiTestStatus = "已刷新 \(cat.models.count) 个对话模型 · \(cat.elapsedMS) ms"
+                    self.appState.aiTesting = false
+                }
+            } catch {
+                await MainActor.run {
+                    guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
+                    self.appState.aiTestStatus = "刷新失败：\(error.localizedDescription)"
+                    self.appState.aiTesting = false
                 }
             }
         }
@@ -630,7 +955,7 @@ struct SettingsSheet: View {
 
     var body: some View {
         SettingsView(appState: appState, showCloseButton: true, onClose: { dismiss() })
-            .frame(width: 840, height: 580)
+            .frame(width: 840, height: 610)
             .background(palette.canvas)
     }
 }

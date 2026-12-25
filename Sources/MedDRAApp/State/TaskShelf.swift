@@ -127,6 +127,9 @@ extension AppState {
     auditRecodeTarget = nil
     auditError = nil
     auditSourceFilename = ""
+    auditLastListingURL = nil
+    auditConsistencyFilter = nil
+    auditResolvedOnlyFilter = false
     auditPendingDocument = nil
     auditSuggestions.removeAll()
   }
@@ -159,6 +162,7 @@ extension AppState {
       closeCurrentCodingSession()
       taskShelf.activate(id)
       coding.session = session
+      coding.lastListingURL = sessionSourceURLs[id]
       await session.updateActiveDictionary(reader)
       guard coding.session === session, activeReader === reader else {
         throw CodingError.superseded
@@ -188,6 +192,7 @@ extension AppState {
       taskShelf.activate(id)
       audit = engine
       auditSourceFilename = file.filename
+      auditLastListingURL = sessionSourceURLs[id]
       auditDomainFilter = v.domain
       auditRiskFilter = v.auditRisk
       auditSearch = v.search

@@ -161,7 +161,31 @@ struct AppPalette {
         Color.fromToken(isDark ? ThemeTokens.themes.dark.interactive.rowSelected : ThemeTokens.themes.light.interactive.rowSelected)
     }
 
+    // MARK: High-contrast semantic helpers (VIS-01: disabled buttons, highlight, selected sublabel)
+    var primaryDisabledBg: Color { Color.fromToken(isDark ? "#2B251B" : "#F4E4C8") }
+    var primaryDisabledBorder: Color { Color.fromToken(isDark ? "#4A3D28" : "#E5C794") }
+    var primaryDisabledFg: Color { Color.fromToken(isDark ? "#C4AE84" : "#5C431C") }
+
+    var secondaryDisabledBg: Color { Color.fromToken(isDark ? "#1B1F28" : "#F6F8FA") }
+    var secondaryDisabledBorder: Color { Color.fromToken(isDark ? "#262C38" : "#E5E9EF") }
+    var secondaryDisabledFg: Color { Color.fromToken(isDark ? "#969FAD" : "#596069") }
+
+    var ghostDisabledFg: Color { Color.fromToken(isDark ? "#8E96A4" : "#64676B") }
+
+    var highlightBg: Color { Color.fromToken(isDark ? "#523B14" : "#FDE68A") }
+    var highlightFg: Color { inkPrimary }
+
     // MARK: AppKit NSColor helpers (zero color drift for NSTableView)
+    var nsPrimaryDisabledBg: NSColor { NSColor.fromToken(isDark ? "#2B251B" : "#F4E4C8") }
+    var nsPrimaryDisabledBorder: NSColor { NSColor.fromToken(isDark ? "#4A3D28" : "#E5C794") }
+    var nsPrimaryDisabledFg: NSColor { NSColor.fromToken(isDark ? "#C4AE84" : "#5C431C") }
+
+    var nsSecondaryDisabledBg: NSColor { NSColor.fromToken(isDark ? "#1B1F28" : "#F6F8FA") }
+    var nsSecondaryDisabledBorder: NSColor { NSColor.fromToken(isDark ? "#262C38" : "#E5E9EF") }
+    var nsSecondaryDisabledFg: NSColor { NSColor.fromToken(isDark ? "#969FAD" : "#596069") }
+
+    var nsSelectedSubLabel: NSColor { isDark ? nsInkBody : nsInkMuted }
+
     var nsCanvas: NSColor {
         NSColor.fromToken(isDark ? ThemeTokens.themes.dark.bg.canvas : ThemeTokens.themes.light.bg.canvas)
     }

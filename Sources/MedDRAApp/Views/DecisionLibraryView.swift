@@ -3,7 +3,7 @@ import MedDRACore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// ⌘5 决策库: Persistent human-confirmed decisions (strictly separated from automatic session cache).
+/// ⌘5 决策库: Persistent human-confirmed decisions (strictly separated from automatic match results).
 struct DecisionLibraryView: View {
     @Environment(\.palette) private var palette
     @Bindable var appState: AppState
@@ -15,6 +15,7 @@ struct DecisionLibraryView: View {
     @State private var selectedID: String? = nil
     @State private var editRationale = ""
     @State private var deletingEntry: SavedDecision? = nil
+    @FocusState private var rationaleFocused: Bool
 
     private var availableVersions: [String] {
         Array(Set(entries.map(\.dictionaryVersion))).sorted(by: { $0.compare($1, options: .numeric) == .orderedDescending })
@@ -107,16 +108,16 @@ struct DecisionLibraryView: View {
                 }
 
                 CleanDropdownButton {
-                    Button("导入 JSON…") { importJSON() }
-                    Button("导出 JSON…") { exportJSON() }
+                    Button("导入决策库备份…") { importJSON() }
+                    Button("导出决策库备份…") { exportJSON() }
                     Divider()
-                    Button("清空本次自动缓存（不伤决策库）") {
+                    Button("重置自动匹配结果（不伤决策库）") {
                         Task {
                             await appState.coding.session?.clearAutomaticCache()
                             if let reader = appState.activeReader, !appState.isCodingLocked {
                                 await appState.coding.refreshFromSession(reader: reader, currentIdentity: { appState.activeIdentity })
                             }
-                            appState.showToast("已清空本次自动缓存", severity: .ok)
+                            appState.showToast("已重置自动匹配结果", severity: .ok)
                         }
                     }
                 } label: {
@@ -147,7 +148,7 @@ struct DecisionLibraryView: View {
                         Spacer()
                         Image(systemName: "bookmark.square")
                             .font(.system(size: 30))
-                            .foregroundStyle(palette.inkTertiary)
+                            .foregroundStyle(palette.inkMuted)
                         Text("决策库为空")
                             .font(AppPalette.sectionFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
@@ -172,18 +173,18 @@ struct DecisionLibraryView: View {
                                             .lineLimit(1)
                                         Text(entry.domain.shortBadge)
                                             .font(AppPalette.codeFont(size: 10, weight: .semibold))
-                                            .foregroundStyle(palette.inkMuted)
+                                            .foregroundStyle(active ? (palette.isDark ? palette.inkBody : palette.inkMuted) : palette.inkMuted)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
 
                                     Text(String(entry.lltCode))
                                         .font(AppPalette.codeFont(size: 12, weight: .medium))
-                                        .foregroundStyle(palette.textAccent)
+                                        .foregroundStyle(active ? palette.textAccentHover : palette.textAccent)
                                         .frame(width: 90, alignment: .leading)
 
                                     Text("v\(entry.dictionaryVersion)")
                                         .font(AppPalette.codeFont(size: 11))
-                                        .foregroundStyle(palette.inkMuted)
+                                        .foregroundStyle(active ? (palette.isDark ? palette.inkBody : palette.inkMuted) : palette.inkMuted)
                                         .frame(width: 60, alignment: .center)
                                 }
                                 .padding(.horizontal, 14)
@@ -193,6 +194,35 @@ struct DecisionLibraryView: View {
                                 .onTapGesture {
                                     selectedID = entry.id
                                     editRationale = entry.rationale
+                                }
+                                .contextMenu {
+                                    Button("复制 8 位 LLT 代码 (\(String(entry.lltCode)))") {
+                                        appState.copyToPasteboard(String(entry.lltCode), toastMessage: "已复制代码 \(String(entry.lltCode))")
+                                    }
+                                    Button("复制原话与编码（LLT · PT · SOC）") {
+                                        copyDecisionSummary(entry)
+                                    }
+                                    Divider()
+                                    Button("在 5 级树中定位") {
+                                        locateTerm(code: entry.lltCode, level: .llt)
+                                    }
+                                    .disabled(appState.activeReader?.term(code: entry.lltCode, level: .llt) == nil)
+                                    Button("在智能检索中查看") {
+                                        appState.switchWorkspace(to: .search)
+                                        appState.setLookupSubTab(.search)
+                                        appState.search.mode = .clinical
+                                        appState.search.query = String(entry.lltCode)
+                                        Task { await appState.performSearchImmediate(query: String(entry.lltCode), explicitSubmit: true) }
+                                    }
+                                    Divider()
+                                    Button("编辑决策说明") {
+                                        selectedID = entry.id
+                                        editRationale = entry.rationale
+                                        rationaleFocused = true
+                                    }
+                                    Button("删除此条决策…", role: .destructive) {
+                                        deletingEntry = entry
+                                    }
                                 }
                                 Divider().overlay(palette.borderSubtle)
                             }
@@ -227,10 +257,10 @@ struct DecisionLibraryView: View {
                         .foregroundStyle(palette.inkPrimary)
 
                     DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            detailRow("LLT", "\(entry.lltCode) \(llt?.displayPrimary(language: appState.language) ?? "")")
-                            detailRow("PT", "\(entry.ptCode) \(pt?.displayPrimary(language: appState.language) ?? "")")
-                            detailRow("主 SOC", "\(entry.socCode) \(soc?.displayPrimary(language: appState.language) ?? "")")
+                        VStack(alignment: .leading, spacing: 7) {
+                            clickableCodeRow("LLT", code: entry.lltCode, level: .llt, name: llt?.displayPrimary(language: appState.language) ?? "")
+                            clickableCodeRow("PT", code: entry.ptCode, level: .pt, name: pt?.displayPrimary(language: appState.language) ?? "")
+                            clickableCodeRow("主 SOC", code: entry.socCode, level: .soc, name: soc?.displayPrimary(language: appState.language) ?? "")
                             detailRow("更新时间", entry.updatedAt.formatted(date: .abbreviated, time: .shortened))
                         }
                         .padding(12)
@@ -245,6 +275,7 @@ struct DecisionLibraryView: View {
                             .scrollContentBackground(.hidden)
                             .padding(8)
                             .frame(height: 88)
+                            .focused($rationaleFocused)
                             .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
                     }
@@ -275,16 +306,63 @@ struct DecisionLibraryView: View {
         }
     }
 
-    private func detailRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
+    private func clickableCodeRow(_ label: String, code: UInt32, level: TermLevel, name: String) -> some View {
+        let canLocate = appState.activeReader?.term(code: code, level: level) != nil
+        return HStack(alignment: .top, spacing: 6) {
             Text(label)
                 .font(AppPalette.microFont())
                 .foregroundStyle(palette.inkMuted)
-                .frame(width: 52, alignment: .leading)
+                .frame(width: 48, alignment: .leading)
+            Button {
+                locateTerm(code: code, level: level)
+            } label: {
+                Text("\(code) \(name)")
+                    .font(AppPalette.codeFont(size: 11.5))
+                    .foregroundStyle(canLocate ? palette.textAccent : palette.inkPrimary)
+                    .multilineTextAlignment(.leading)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canLocate)
+            .help(canLocate ? "点击在 5 级树中定位" : "")
+            Spacer(minLength: 2)
+            GhostActionButton(icon: "doc.on.doc", help: "复制代码 \(String(code))") {
+                appState.copyToPasteboard(String(code), toastMessage: "已复制代码 \(String(code))")
+            }
+        }
+    }
+
+    private func detailRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(label)
+                .font(AppPalette.microFont())
+                .foregroundStyle(palette.inkMuted)
+                .frame(width: 48, alignment: .leading)
             Text(value)
                 .font(AppPalette.codeFont(size: 11.5))
                 .foregroundStyle(palette.inkPrimary)
             Spacer(minLength: 0)
+        }
+    }
+
+    private func locateTerm(code: UInt32, level: TermLevel) {
+        guard let term = appState.activeReader?.term(code: code, level: level) else {
+            appState.showToast("当前词典未找到代码 \(String(code))", severity: .p2)
+            return
+        }
+        appState.navigate(to: .term(term), from: .locateInTree)
+    }
+
+    private func copyDecisionSummary(_ entry: SavedDecision) {
+        let verbatim = sanitizedVerbatim(entry.normalizedRawTerm)
+        if let reader = appState.activeReader, let term = reader.term(code: entry.lltCode, level: .llt) {
+            let path = reader.pathsPage(for: term, offset: 0, limit: 1).items.first
+            let summary = formatTermSummary(term: term, path: path)
+            appState.copyToPasteboard("\(verbatim) · \(summary)", toastMessage: "已复制原话与编码")
+        } else {
+            appState.copyToPasteboard(
+                "\(verbatim) · LLT \(entry.lltCode) · PT \(entry.ptCode) · SOC \(entry.socCode)",
+                toastMessage: "已复制原话与编码"
+            )
         }
     }
 
@@ -346,7 +424,7 @@ struct DecisionLibraryView: View {
             do {
                 let data = try await appState.decisionStore.exportJSON()
                 try data.write(to: url, options: .atomic)
-                await MainActor.run { appState.showToast("已导出决策库", severity: .ok) }
+                await MainActor.run { appState.showToast("已导出决策库备份", severity: .ok) }
             } catch {
                 await MainActor.run { appState.showToast(error.localizedDescription, severity: .p0) }
             }
@@ -364,7 +442,7 @@ struct DecisionLibraryView: View {
                 try await appState.decisionStore.importJSON(data)
                 await MainActor.run {
                     appState.notifyDecisionStoreChanged()
-                    appState.showToast("已导入决策库", severity: .ok)
+                    appState.showToast("已导入决策库备份", severity: .ok)
                 }
             } catch {
                 await MainActor.run { appState.showToast(error.localizedDescription, severity: .p0) }

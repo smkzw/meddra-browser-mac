@@ -10,6 +10,7 @@ struct QuickCodeView: View {
     @State private var selectedRowID: String? = nil
     @State private var showInspector = false
     @State private var inspectorDragStart: Double? = nil
+    @State private var aiRequestingID: String? = nil
 
     private var lineCount: Int {
         appState.quickInputText.split(whereSeparator: \.isNewline).filter {
@@ -51,13 +52,14 @@ struct QuickCodeView: View {
                     }
                     .accessibilityIdentifier("quick.paste")
 
-                    SecondaryActionButton(title: "复制 TSV", icon: "doc.on.doc") {
+                    SecondaryActionButton(title: "复制表格结果", icon: "doc.on.doc") {
                         Task {
                             guard let quick = appState.quick else { return }
                             let tsv = await quick.tsv()
-                            appState.copyToPasteboard(tsv, toastMessage: "已复制 \(appState.quickRows.count) 行 TSV")
+                            appState.copyToPasteboard(tsv, toastMessage: "已复制 \(appState.quickRows.count) 行表格结果")
                         }
                     }
+                    .help("制表符分隔，可直接粘贴至 Excel")
                     .disabled(appState.quickRows.isEmpty || appState.quick == nil)
                     .accessibilityIdentifier("quick.copyTSV")
 
@@ -136,7 +138,7 @@ struct QuickCodeView: View {
                     if lineCount > 0 {
                         Text("\(lineCount) 行")
                             .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
-                            .foregroundStyle(palette.textAccent)
+                            .foregroundStyle(palette.textAccentHover)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(palette.primaryTint, in: Capsule())
@@ -174,7 +176,7 @@ struct QuickCodeView: View {
                             Text("每行一条原话\nTab 第二列可指定域，如：\n阑尾切除术\tSH\n高血压\tMH")
                                 .font(AppPalette.compactFont())
                                 .lineSpacing(4)
-                                .foregroundStyle(palette.inkTertiary)
+                                .foregroundStyle(palette.inkMuted)
                                 .padding(.horizontal, 13)
                                 .padding(.vertical, 12)
                                 .allowsHitTesting(false)
@@ -189,9 +191,9 @@ struct QuickCodeView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Text("支持按原序复制 TSV 直接贴回 Excel。")
+                Text("支持按原序复制表格结果，直接粘贴至 Excel。")
                     .font(AppPalette.microFont())
-                    .foregroundStyle(palette.inkTertiary)
+                    .foregroundStyle(palette.inkMuted)
             }
             .padding(12)
         }
@@ -223,7 +225,7 @@ struct QuickCodeView: View {
                         Spacer()
                         Image(systemName: "bolt.fill")
                             .font(.system(size: 30))
-                            .foregroundStyle(palette.inkTertiary)
+                            .foregroundStyle(palette.inkMuted)
                         Text("粘贴多行原话，秒出 LLT / PT / 主 SOC")
                             .font(AppPalette.sectionFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
@@ -256,7 +258,7 @@ struct QuickCodeView: View {
         return HStack(spacing: 10) {
             Text("\(index + 1)")
                 .font(AppPalette.codeFont(size: 11))
-                .foregroundStyle(palette.inkTertiary)
+                .foregroundStyle(palette.inkMuted)
                 .frame(width: 28, alignment: .trailing)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -274,18 +276,11 @@ struct QuickCodeView: View {
                 HStack(spacing: 6) {
                     if let llt = row.llt, let title = lltText {
                         Button {
-                            if selectedRowID == row.id && showInspector {
-                                withAnimation(.easeOut(duration: 0.14)) { showInspector = false }
-                                selectedRowID = nil
-                            } else if let term = appState.activeReader?.term(code: llt.code, level: .llt) {
-                                selectedRowID = row.id
-                                appState.inspect(term: term)
-                                withAnimation(.easeOut(duration: 0.16)) { showInspector = true }
-                            }
+                            inspectQuickRow(row)
                         } label: {
                             Text(title)
                                 .font(AppPalette.bodyFont(weight: .medium))
-                                .foregroundStyle(palette.textAccent)
+                                .foregroundStyle(isSelected ? palette.textAccentHover : palette.textAccent)
                                 .lineLimit(1)
                         }
                         .buttonStyle(.plain)
@@ -305,14 +300,19 @@ struct QuickCodeView: View {
                     let socName = row.soc.map { MedDRASOCShortNames.shortName(code: $0.code, zh: $0.primary, en: $0.secondary, language: appState.language) } ?? ""
                     Text("PT \(ptName)\(socName.isEmpty ? "" : " · \(socName)")")
                         .font(AppPalette.microFont())
-                        .foregroundStyle(palette.inkMuted)
+                        .foregroundStyle(isSelected ? (palette.isDark ? palette.inkBody : palette.inkMuted) : palette.inkMuted)
                         .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
             Group {
-                if row.status == .matched {
+                if aiRequestingID == row.id {
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini)
+                        Text("辨析中").font(AppPalette.microFont()).foregroundStyle(palette.inkMuted)
+                    }
+                } else if row.status == .matched {
                     if row.sourceKind == .aiMatch {
                         SeverityBadge(severity: .p3, text: row.source)
                     } else if row.sourceKind == .saved || row.sourceKind == .inherited {
@@ -325,10 +325,16 @@ struct QuickCodeView: View {
                 } else if row.status == .query {
                     SeverityBadge(severity: .p1, text: "待质疑")
                 } else if row.status == .ignored {
-                    Text("已忽略").font(AppPalette.microFont()).foregroundStyle(palette.inkTertiary)
+                    Text("已忽略").font(AppPalette.microFont()).foregroundStyle(palette.inkMuted)
                 } else {
                     let cleanSource = CodingSourceDisplay.label(row)
-                    SeverityBadge(severity: row.risk.severity, text: cleanSource.isEmpty ? "需关注" : cleanSource)
+                    Button {
+                        openQuickRecode(for: row)
+                    } label: {
+                        SeverityBadge(severity: row.risk.severity, text: cleanSource.isEmpty ? "需关注" : cleanSource)
+                    }
+                    .buttonStyle(.plain)
+                    .help("点击修改编码")
                 }
             }
             .frame(width: 112, alignment: .leading)
@@ -347,6 +353,95 @@ struct QuickCodeView: View {
         .padding(.horizontal, 14)
         .frame(height: 54)
         .background(isSelected ? palette.rowSelected : (index % 2 == 1 ? palette.dataSubtle.opacity(0.35) : palette.dataSurface))
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("修改编码…") {
+                openQuickRecode(for: row)
+            }
+            Button("发起 AI 辅助辨析") {
+                requestQuickAI(for: row)
+            }
+            .disabled(row.sourceKind == .compound)
+            Button("存入决策库") {
+                saveQuickDecision(for: row)
+            }
+            .disabled(row.llt == nil)
+            Divider()
+            Button("查看详情") {
+                inspectQuickRow(row)
+            }
+            .disabled(row.llt == nil)
+            Button("在 5 级树中定位") {
+                if let code = row.llt?.code, let term = appState.activeReader?.term(code: code, level: .llt) {
+                    appState.navigate(to: .term(term), from: .locateInTree)
+                }
+            }
+            .disabled(row.llt == nil)
+            Divider()
+            if let code = row.llt?.code {
+                Button("复制 8 位编码 (\(String(code)))") {
+                    appState.copyToPasteboard(String(code), toastMessage: "已复制代码 \(String(code))")
+                }
+            }
+            Button("复制原话与编码") {
+                appState.copyToPasteboard(formatVerbatimAndCoding(row), toastMessage: "已复制原话与编码")
+            }
+            if let code = row.llt?.code, let term = appState.activeReader?.term(code: code, level: .llt) {
+                Button("复制 PT · LLT · SOC") {
+                    let path = appState.activeReader?.pathsPage(for: term, offset: 0, limit: 1).items.first
+                    appState.copyToPasteboard(formatTermSummary(term: term, path: path), toastMessage: "已复制 PT · LLT · SOC")
+                }
+            }
+        }
+    }
+
+    private func inspectQuickRow(_ row: CodingRowSummary) {
+        guard let llt = row.llt else { return }
+        if selectedRowID == row.id && showInspector {
+            withAnimation(.easeOut(duration: 0.14)) { showInspector = false }
+            selectedRowID = nil
+        } else if let term = appState.activeReader?.term(code: llt.code, level: .llt) {
+            selectedRowID = row.id
+            appState.inspect(term: term)
+            withAnimation(.easeOut(duration: 0.16)) { showInspector = true }
+        }
+    }
+
+    private func requestQuickAI(for row: CodingRowSummary) {
+        guard let quick = appState.quick else { return }
+        guard appState.aiClient.enabled else {
+            appState.showToast("请先在设置中启用 AI 并确认密钥可用", severity: .p2)
+            appState.settingsSection = .ai
+            appState.switchWorkspace(to: .settings)
+            return
+        }
+        aiRequestingID = row.id
+        let client = appState.aiClient
+        Task {
+            do {
+                _ = try await quick.session.requestAI(id: row.id, client: client)
+                let updated = await quick.rows()
+                await MainActor.run {
+                    if appState.quick?.session === quick.session {
+                        appState.quickRows = updated
+                    }
+                    aiRequestingID = nil
+                    appState.showToast("已完成 AI 辨析：\(row.rawTerm)", severity: .ok)
+                }
+            } catch LLMClient.Failure.confirmation {
+                await MainActor.run {
+                    aiRequestingID = nil
+                    appState.handleColdLoadConfirmation {
+                        self.requestQuickAI(for: row)
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    aiRequestingID = nil
+                    appState.showToast(error.localizedDescription, severity: .p1)
+                }
+            }
+        }
     }
 
     private func runQuickCoding() {

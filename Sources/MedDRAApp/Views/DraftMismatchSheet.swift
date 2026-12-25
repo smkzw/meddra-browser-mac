@@ -16,7 +16,7 @@ struct DraftMismatchSheet: View {
             HStack(spacing: 10) {
                 SeverityBadge(
                     severity: .p0,
-                    text: isVersionMismatch ? "词典版本不匹配" : "索引签名不匹配",
+                    text: isVersionMismatch ? "词典版本不匹配" : "词典源文件已变更",
                     icon: "exclamationmark.triangle.fill"
                 )
                 Text("无法直接恢复旧审阅决定")
