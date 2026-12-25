@@ -94,3 +94,42 @@
 - 隐私过滤基于中文/英文表头及 OID，不是自由文本脱敏服务。原始文件/共享字符串解析缓冲短暂包含输入值，返回的行结构、溯源、草稿与 CSV 不包含已识别隐私列值。备注和原话中的个人信息需要输入侧审阅。
 - 120 条查询是开发回归集，不是独立医学专家盲审。建议、分数与通过测试均不能替代人工医学审阅。
 - 后续仅剩 Neon 原生 UI 与视觉验收，以及之后的打包/全量应用验证；M2-B 后端无占位实现。没有 push、Tag/远端改动或 /Applications 写入。
+
+## M3 原生 SwiftUI + AppKit 界面与实机视觉验收
+
+2026-12-25；分支 `smkzw/meddra-swift-rebuild`；零第三方 SwiftPM 依赖；未修改 `Sources/MedDRACore/`、`Tests/MedDRACoreTests/`、`ThemeTokens.swift`、`scripts/dmg/tokens.css` 或 `Package.swift`。
+
+### 已交付模块
+
+- **主题与原子组件（`Sources/MedDRAApp/Theme/`）**：`AppTheme.swift`（单源解析 `ThemeTokens` 的浅/深色、四档圆角、系统无衬线 + 等宽 `tabular-nums`、MedDRA 五级暖棕与 SMQ 岩蓝、P0–P3/OK 告警色）、`MedDRALocalization.swift`（全中文临床文案映射，消除裸露英文枚举）、`DesignComponents.swift`（矢量琥珀白线家族微标、`GlassSurface` 按系统版本自动切 macOS 26 `.glassEffect(.regular)` / `.regularMaterial` + 1px rim、`DataReadingSurface` 高散射纯净阅读面、`LevelBadge`/`SMQBadge`/`CodeChip`/`PrimarySOCChip`/`SeverityBadge`/单主 CTA 按钮层级/`ToastOverlay`）。
+- **状态与隐私安全（`Sources/MedDRAApp/State/`）**：`AppPreferences.swift`、`AppState.swift`（对接 `MedDRALibrary`，默认缓存目录 `~/Library/Caches/MedDRABrowser/`，支持 `MEDDRA_CACHE_DIR`/`MEDDRA_SOURCE_ROOT` 环境变量；仅持久化非敏感偏好与收藏代码；切版同步通知 `CodingSession.updateActiveDictionary` 并清零 `Browse` 树缓存与面包屑栈；`UITermPage`/`UIBuildProgress`/`UISuggestionProgress` 为 UI 层轻量包装，不改动后端内部构造器）。
+- **融合玻璃顶栏与窗口骨架（`Sources/MedDRAApp/Shell/` 与 `MedDRAAppMain.swift`）**：`WindowBridge.swift`（`.hiddenTitleBar`、外观切换、未保存修改关闭/退出原生 `NSAlert` 保护、快捷键与批量编码单键 `A/E/R/U/D/O`）、`MergedToolbarView.swift`（54pt 单行玻璃顶栏）、`RootWindowView.swift`（支持文件拖拽导入、弹层与 Toast）。
+- **三大核心工作区与辅助面板（`Sources/MedDRAApp/Views/`）**：
+  - `EmptyLibraryView.swift`：无词典空态引导卡（单一深钴蓝主按钮）与构建进度条/取消。
+  - `SearchWorkspaceView.swift`：临床智能检索与布尔高级搜索（共享层级/SOC/变音符/非当前过滤条均实时传入 `SearchOptions`）、150 ms 防抖与取消、`QueryPlan.removedModifiers` 提示条、`CompoundAlert` 复合不良事件警示卡与子项候选、C0–C7 分组高密度纯净列表。
+  - `BrowseWorkspaceView.swift`：官方序（`intl_ord`）SOC 5 级树懒加载（50/页）与可搜索 SMQ 列表、面包屑与无主按钮下钻卡片网格；SMQ 模式下避免左右双栏重复展示同一 SMQ，点击成员术语在右侧联动检查器。
+  - `TermInspectorView.swift`（含 `SMQDetailView`）：4 列固定横排统计（`<340pt` 自动规整折为 `2×2`）、主/次 SOC 层级路径、直接子级分页、SMQ 反查；SMQ 详情含范围/Category/活动筛选、完整 `Category` 列与成员 CSV 导出。
+  - `CodingWorkspaceView.swift`、`ColumnMapperSheet.swift`、`RecodeSheet.swift`、`DraftMismatchSheet.swift`：严格单主 CTA 切换（无会话「导入 Data Listing」，有已编码记录后「导出正式编码清单」）、锁版 `P0` 警示条与一键切回、可展开出现位置（隐私列屏蔽不出现）、复合事件禁用一键接受并支持质疑拆分或填据改码、四重条件批量接受确认 Sheet、列映射配置、受控 `.meddra-draft.json` 草稿包错版预览与重新审阅、双 CSV 分离导出。
+  - `CommandPaletteSheet.swift`（`⌘K`）、`BinAndHistorySheet.swift`（`⌘4`/`⌘5`）、`SettingsSheet.swift`（`⌘,` 含只读 `ClinicalLinguistics.rules` 检视器与缓存管理）。
+- **DMG 视觉模板（`scripts/dmg/`）**：更新 `background.html` 与 `guide.html`，引入 `tokens.css`，彻底移除暖纸色、旧砖红、`.patch` 白块遮盖与 `border-left` 色条，文案更新为原生 macOS 14+ 工作站指引（注明 Windows 便携用户可沿用 `v0.3.3` Release）。
+
+### 构建、测试与深/浅双色实机截图验收
+
+- **Token 防漂移**：`python3 scripts/sync_tokens.py --check` 返回 `TOKENS_OK`。
+- **构建**：`swift build`（Debug）与 `swift build -c release --product MedDRAApp`（Release）均通过，最终 Release 0 错误 0 警告。
+- **测试**：`swift test` 26 项执行、0 失败（默认环境下 3 项真实词典测试按预期跳过，未改动后端源码）。
+- **实机截图验收（MedDRA 29.1 只读目录 + 独立临时缓存，合成临床 Listing CSV 含隐私列 `患者姓名`）**：共截取 6 张 Retina PNG 并逐张调用 `read_file` 目视复核，位于 `/Users/smkzw/Library/Application Support/orca/agy-sessions/1fe5968106cf166a90184fb48acd3554/brain/fd86b50c-40f1-4c41-9507-23e11475b1ef/scratch/screenshots/`：
+  - `01-search-compound-light.png`（浅色：临床检索 `恶心呕吐`，P0 复合警示分项卡 + C5 结果 + 4 格统计检查器）
+  - `02-search-fuzzy-dark.png`（深色：冷曜石 `右侧轻度膝关节疼痛` 修饰语剥离 + C3 结果 + 检查器）
+  - `03-browse-tree-light.png`（浅色：官方序 5 级树 + 面包屑 + 无主按钮下钻卡片 + 2410 路径检查器）
+  - `04-browse-smq-dark.png`（深色：SMQ 列表 + `心力衰竭 (SMQ)` 成员表显式 `Category` 列 + 右侧联动 `LLT 10024102 左心衰` 详情）
+  - `05-coding-review-light.png`（浅色：批量编码表含接受/改码/待质疑/复合拆分参考/展开出现位置且隐私列已过滤/单主按钮）
+  - `06-coding-review-dark.png`（深色：批量编码表冷曜石抬升、轻钴蓝选中态、零边条）
+- **目视 QA 修复项**：修复了启动场景未等待 `buildTask` 完成的竞态、顶栏安全区偏移（`.ignoresSafeArea(.container, edges: .top)`）、SMQ 模式下左右重复展示同一 SMQ、`共 N 项` 窄栏折行及硬编码 SOC 总数。
+- **环境与词典完整性**：验证后临时缓存目录已删除，无残留 `MedDRAApp` 进程；词典目录 `/Users/smkzw/Documents/指导原则及临床试验规范合集/MedDRA` 全部 `.asc` 校验和前后完全一致（`11106a5da88e8ec9c8e620857d18a6a15d669afa4aa2bb1fdc003cf6bab24b11`）。
+
+### 未验证与后续工作
+
+- `WindowBridge.swift` 的交通灯居中辅助在 macOS 27 原生标题栏布局下仍由系统维持默认左上位置，界面无遮挡重叠。
+- 本阶段未执行最终 `.app` Bundle 打包、签名、DMG 构建与发布级端到端验收，留待 M4 完成。
+- 无 `git push`、无 Tag 变更、无 `/Applications` 写入。
