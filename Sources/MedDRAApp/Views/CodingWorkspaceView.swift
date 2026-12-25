@@ -112,8 +112,10 @@ struct CodingWorkspaceView: View {
                 .preferredColorScheme(appState.preferredColorScheme)
                 .sheetToastOverlay(appState: appState)
         }
-        .sheet(isPresented: $appState.coding.showTermMatchInheritSheet) {
-            TermMatchInheritConfirmSheet(appState: appState)
+        .sheet(isPresented: $appState.coding.showTermMatchInheritSheet, onDismiss: {
+            appState.coding.inheritConfirmScope = .allEligible
+        }) {
+            BaselineInheritConfirmSheet(appState: appState)
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
                 .sheetToastOverlay(appState: appState)
@@ -881,9 +883,9 @@ struct CodingWorkspaceView: View {
                 .disabled(isLocked)
                 if appState.coding.diffSummary != nil {
                     SecondaryActionButton(title: "沿用选中项", icon: "checkmark.shield", compact: true, tint: palette.semantic(.ok).fg) {
-                        appState.runApplySelectedInheritedDecisions()
+                        appState.presentInheritConfirmation(scope: .selected(termIDs: Array(appState.coding.selectedRowIDs)))
                     }
-                    .disabled(isLocked || appState.coding.isBaselineBusy)
+                    .disabled(isLocked || appState.coding.isBaselineBusy || appState.coding.selectedRowIDs.isEmpty)
                     .help("仅对所选「未变更可沿用」且待审的记录执行沿用，混入其他记录将整批拒绝")
                     .accessibilityIdentifier("coding.batch.applyInherited")
                 }

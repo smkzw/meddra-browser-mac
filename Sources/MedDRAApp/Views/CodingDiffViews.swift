@@ -118,11 +118,7 @@ struct CodingBaselineSummaryBar: View {
                 compact: true,
                 tint: diffSummary.eligible > 0 && !isLocked ? palette.semantic(.ok).fg : nil
             ) {
-                if matchMode == .termMatched {
-                    appState.coding.showTermMatchInheritSheet = true
-                } else {
-                    appState.runApplyAllInheritedDecisions()
-                }
+                appState.presentInheritConfirmation(scope: .allEligible)
             }
             .disabled(isLocked || diffSummary.eligible == 0 || appState.coding.isBaselineBusy)
             .accessibilityIdentifier("coding.diff.applyInherited")
@@ -459,52 +455,143 @@ struct CodingDiffDetailStrip: View {
     }
 }
 
-// MARK: - Confirmation Sheet for Term-Only Baseline Inheritance
+// MARK: - Unified Confirmation Sheet for Baseline Inheritance (All / Selected)
 
-struct TermMatchInheritConfirmSheet: View {
+struct BaselineInheritConfirmSheet: View {
     @Environment(\.palette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Bindable var appState: AppState
 
     var body: some View {
-        let eligible = appState.coding.diffSummary?.eligible ?? 0
+        let matchMode = appState.coding.baselineMatchMode ?? .termMatched
+        let scope = appState.coding.inheritConfirmScope
+        let totalBaseline = appState.coding.diffSummary?.total ?? 0
+        let allEligibleCount = appState.coding.diffSummary?.eligible ?? 0
+        let isSelectedScope: Bool
+        let selectedIDs: [String]
+        switch scope {
+        case .allEligible:
+            isSelectedScope = false
+            selectedIDs = []
+        case .selected(let ids):
+            isSelectedScope = true
+            selectedIDs = ids
+        }
+
+        let eligibleSelectedCount: Int = {
+            guard isSelectedScope else { return 0 }
+            let modelsByID = Dictionary(uniqueKeysWithValues: appState.coding.allCachedModels().map { ($0.id, $0) })
+            return selectedIDs.reduce(0) { acc, id in
+                guard let model = modelsByID[id],
+                      let diff = appState.coding.diffs[id],
+                      diff.category == .unchangedInherited,
+                      model.decision.state == .pending,
+                      let prevState = diff.previousState,
+                      prevState == .accepted || prevState == .modified,
+                      diff.inheritedOccurrenceCount == model.occurrenceCount else {
+                    return acc
+                }
+                return acc + 1
+            }
+        }()
+        let ineligibleSelectedCount = max(0, selectedIDs.count - eligibleSelectedCount)
+        let canConfirm = isSelectedScope
+            ? (eligibleSelectedCount > 0 && ineligibleSelectedCount == 0)
+            : (allEligibleCount > 0)
+
+        let titleText = isSelectedScope ? "确认沿用所选上轮签核编码" : "确认沿用上轮签核编码"
+        let leadText = matchMode == .termMatched
+            ? "当前上轮基线缺少受试者编号，系统仅按编码域与原始表述对齐，缺少受试者级核验依据，请二次确认后再沿用。"
+            : "当前上轮基线已按受试者编号、编码域与事件锚点逐条对齐核验，请确认本次沿用范围及核验口径。"
+        let scopeLine: String = {
+            if !isSelectedScope {
+                return "· 本次范围：全量沿用未变更且仍为「待人工确认」的 \(allEligibleCount) 条记录（当前基线共 \(totalBaseline) 条）；"
+            }
+            if ineligibleSelectedCount == 0 {
+                return "· 本次范围：已勾选的 \(selectedIDs.count) 条选中记录（均未变更且仍为「待人工确认」）；"
+            }
+            return "· 本次范围：已勾选 \(selectedIDs.count) 条选中记录（其中 \(eligibleSelectedCount) 条符合沿用条件，\(ineligibleSelectedCount) 条不符合沿用条件）；"
+        }()
+        let thirdLine = matchMode == .termMatched
+            ? "· 若同一原词在不同受试者存在临床背景差异，请改为人工逐条核验。"
+            : "· 已有人工审阅决定的记录不会被覆盖；沿用后仍可在工作表中逐条复核或改码。"
+        let confirmTitle: String = {
+            if !isSelectedScope {
+                return "确认沿用 \(allEligibleCount) 条"
+            }
+            return ineligibleSelectedCount == 0
+                ? "确认沿用所选 \(eligibleSelectedCount) 条"
+                : "确认沿用所选 \(selectedIDs.count) 条"
+        }()
+
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                SeverityBadge(severity: .p2, text: "仅按术语对齐", icon: "exclamationmark.circle.fill")
-                Text("确认沿用上轮签核编码")
+                SeverityBadge(severity: matchMode.severity, text: matchMode.badgeZh, icon: matchMode.iconName)
+                Text(titleText)
                     .font(AppPalette.titleFont(weight: .semibold))
                     .foregroundStyle(palette.inkPrimary)
                 Spacer()
                 GhostActionButton(icon: "xmark", help: "关闭") { dismiss() }
             }
 
-            Text("当前上轮基线缺少受试者编号，系统仅按编码域与原始表述对齐，缺少受试者级核验依据。")
+            Text(leadText)
                 .font(AppPalette.bodyFont())
                 .foregroundStyle(palette.inkBody)
+                .fixedSize(horizontal: false, vertical: true)
 
             DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("· 本次将仅沿用未变更且仍为「待人工确认」的 \(eligible) 条记录；")
-                    Text("· 词典升级冲突、原话或临床字段变更、本轮新增及复合事件均自动跳过；")
-                    Text("· 若同一原词在不同受试者存在临床背景差异，请改为人工逐条核验。")
+                    Text(scopeLine)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("· 新增项、原话或临床字段变更项、词典升级冲突项，以及无实质人工改码依据的复合事件均会自动跳过；仅上轮已由人工改码并保留实质审阅依据的复合事件才允许核验沿用。")
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(thirdLine)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .font(AppPalette.compactFont())
                 .foregroundStyle(palette.inkBody)
                 .padding(12)
             }
 
+            if isSelectedScope && ineligibleSelectedCount > 0 {
+                let p1 = palette.semantic(.p1)
+                let shape = RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                HStack(alignment: .top, spacing: 7) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p1.fg)
+                        .padding(.top, 1)
+                    Text("多选沿用执行整批核验：当前勾选混入了 \(ineligibleSelectedCount) 条不符合沿用条件的记录，禁止部分沿用。请先取消勾选不符合项，再执行沿用。")
+                        .font(AppPalette.compactFont(weight: .medium))
+                        .foregroundStyle(p1.fg)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(p1.bg, in: shape)
+                .overlay(shape.strokeBorder(p1.border, lineWidth: 0.85))
+            }
+
             HStack {
                 Spacer()
                 SecondaryActionButton(title: "取消") { dismiss() }
-                PrimaryActionButton(title: "确认沿用 \(eligible) 条", icon: "checkmark.shield") {
+                    .accessibilityIdentifier("coding.inheritConfirm.cancel")
+                PrimaryActionButton(title: confirmTitle, icon: "checkmark.shield") {
                     dismiss()
-                    appState.runApplyAllInheritedDecisions()
+                    if isSelectedScope {
+                        appState.runApplySelectedInheritedDecisions(termIDs: selectedIDs)
+                    } else {
+                        appState.runApplyAllInheritedDecisions()
+                    }
                 }
-                .disabled(eligible == 0 || appState.isCodingLocked || appState.coding.isBaselineBusy)
+                .disabled(!canConfirm || appState.isCodingLocked || appState.coding.isBaselineBusy)
+                .accessibilityIdentifier("coding.inheritConfirm.confirm")
             }
         }
         .padding(20)
-        .frame(width: 500)
+        .frame(width: 540)
         .background(palette.canvas)
+        .accessibilityIdentifier("coding.inheritConfirm.sheet")
+        .onAppear { appState.dismissToast() }
     }
 }

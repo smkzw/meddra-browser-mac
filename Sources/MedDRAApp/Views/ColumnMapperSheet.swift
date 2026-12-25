@@ -16,6 +16,28 @@ struct ColumnMapperSheet: View {
         Set(codingMap.keys.map(\.sheetName))
     }
 
+    private var effectiveMetaSet: Set<ColumnReference> {
+        let activeSheets = selectedSheetNames
+        return metaSet.filter { activeSheets.contains($0.sheetName) }
+    }
+
+    private func setCodingType(_ type: CodingType?, for ref: ColumnReference, in doc: ListingDocument) {
+        let wasActive = selectedSheetNames.contains(ref.sheetName)
+        if let type {
+            codingMap[ref] = type
+        } else {
+            codingMap.removeValue(forKey: ref)
+        }
+        let isActive = selectedSheetNames.contains(ref.sheetName)
+        if !isActive {
+            metaSet = metaSet.filter { $0.sheetName != ref.sheetName }
+        } else if !wasActive, let sheet = doc.summaries.first(where: { $0.name == ref.sheetName }) {
+            for col in sheet.columns where col.suggestedMetadata && !col.isSensitive {
+                metaSet.insert(ColumnReference(sheetName: sheet.name, columnIndex: col.index))
+            }
+        }
+    }
+
     private var unverifiedSelectedSheets: Set<String> {
         guard let doc = appState.coding.document else { return [] }
         let selected = selectedSheetNames
@@ -172,12 +194,14 @@ struct ColumnMapperSheet: View {
 
                     Divider().overlay(palette.borderSubtle)
 
+                    let sheetHasCodingTarget = selectedSheetNames.contains(sheet.name)
+
                     ScrollView {
                         LazyVStack(spacing: 0) {
                             ForEach(Array(sheet.columns.enumerated()), id: \.element.index) { colIdx, col in
                                 let ref = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
                                 let selectedType = codingMap[ref]
-                                let isMeta = metaSet.contains(ref)
+                                let isMeta = sheetHasCodingTarget && metaSet.contains(ref)
 
                                 HStack(spacing: 10) {
                                     Text("\(col.index + 1)")
@@ -215,7 +239,7 @@ struct ColumnMapperSheet: View {
                                     } else {
                                         CleanDropdownButton {
                                             Button {
-                                                codingMap.removeValue(forKey: ref)
+                                                setCodingType(nil, for: ref, in: doc)
                                             } label: {
                                                 HStack {
                                                     Text(col.role == .existingCoding ? "不编码（参考列）" : "不编码")
@@ -227,7 +251,7 @@ struct ColumnMapperSheet: View {
                                             Divider()
                                             ForEach(CodingType.allCases, id: \.self) { t in
                                                 Button {
-                                                    codingMap[ref] = t
+                                                    setCodingType(t, for: ref, in: doc)
                                                 } label: {
                                                     HStack {
                                                         Text(t.labelZh)
@@ -268,12 +292,15 @@ struct ColumnMapperSheet: View {
                                             Toggle("", isOn: Binding(
                                                 get: { isMeta },
                                                 set: { enabled in
+                                                    guard sheetHasCodingTarget else { return }
                                                     if enabled { metaSet.insert(ref) } else { metaSet.remove(ref) }
                                                 }
                                             ))
                                             .labelsHidden()
                                             .accessibilityLabel("将 \(col.displayName) 设为溯源字段")
+                                            .help(sheetHasCodingTarget ? "将 \(col.displayName) 设为溯源字段" : "请先在本工作表至少选择 1 个待编码列，再勾选溯源字段")
                                             .toggleStyle(.checkbox)
+                                            .disabled(!sheetHasCodingTarget)
                                         }
                                     }
                                     .frame(width: 82, alignment: .center)
@@ -299,10 +326,11 @@ struct ColumnMapperSheet: View {
             Divider().overlay(palette.borderSubtle)
 
             // Footer: Stage 1 (prepareSelection) -> Stage 2 (extract); CSV with headersVerified=true extracts directly!
+            let activeMetas = effectiveMetaSet
             let sheetCodingCount = codingMap.keys.filter { $0.sheetName == selectedSheetName }.count
-            let sheetMetaCount = metaSet.filter { $0.sheetName == selectedSheetName }.count
+            let sheetMetaCount = activeMetas.filter { $0.sheetName == selectedSheetName }.count
             HStack {
-                Text("全部已选 \(codingMap.count) 列 · 当前表 \(sheetCodingCount) 列（溯源 \(sheetMetaCount) / 共 \(metaSet.count) 列）")
+                Text("已选 \(codingMap.count) 个编码列（当前表 \(sheetCodingCount)） · 已选 \(activeMetas.count) 个溯源列（当前表 \(sheetMetaCount)）")
                     .font(AppPalette.compactFont())
                     .foregroundStyle(palette.inkMuted)
                 Spacer()
@@ -323,7 +351,10 @@ struct ColumnMapperSheet: View {
                                     s.columns.map { (ColumnReference(sheetName: s.name, columnIndex: $0.index), $0) }
                                 })
                                 codingMap = codingMap.filter { ref, _ in !(colLookup[ref]?.isSensitive ?? false) }
-                                metaSet = metaSet.filter { ref in !(colLookup[ref]?.isSensitive ?? false) }
+                                let remainingSheets = Set(codingMap.keys.map(\.sheetName))
+                                metaSet = metaSet.filter { ref in
+                                    remainingSheets.contains(ref.sheetName) && !(colLookup[ref]?.isSensitive ?? false)
+                                }
                             }
                         }
                     }
@@ -336,7 +367,7 @@ struct ColumnMapperSheet: View {
                     ) {
                         let overrides = codingMap.map { ColumnOverride(sheetName: $0.key.sheetName, columnIndex: $0.key.columnIndex, codingType: $0.value) }
                             .sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
-                        let metas = metaSet.sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
+                        let metas = effectiveMetaSet.sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
                         Task { await appState.applyColumnMapping(overrides: overrides, metaColumns: metas) }
                     }
                     .disabled(codingMap.isEmpty || appState.coding.isImporting)
@@ -356,7 +387,8 @@ struct ColumnMapperSheet: View {
                 let currentMetas = isReconfigure ? appState.coding.selectedMetaColumns : doc.suggestedMetaColumns
                 selectedSheetName = currentOverrides.first?.sheetName ?? suggested.first?.sheetName ?? doc.summaries.first?.name ?? ""
                 codingMap = Dictionary(uniqueKeysWithValues: currentOverrides.map { ($0.reference, $0.codingType) })
-                metaSet = Set(currentMetas)
+                let activeSheets = Set(codingMap.keys.map(\.sheetName))
+                metaSet = Set(currentMetas.filter { activeSheets.contains($0.sheetName) })
             }
         }
     }

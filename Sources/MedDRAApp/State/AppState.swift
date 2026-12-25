@@ -834,7 +834,13 @@ final class CodingState {
     var baselineDismissed: Bool = false
     var inheritedDecisionCount: Int = 0
     var hasSubjectIDValues: Bool = false
+    enum InheritConfirmScope: Equatable {
+        case allEligible
+        case selected(termIDs: [String])
+    }
+
     var showTermMatchInheritSheet: Bool = false
+    var inheritConfirmScope: InheritConfirmScope = .allEligible
     var sourceFilename: String = ""
     var boundDictionary: DictionaryIdentity?
     var sessionStatus: CodingSessionStatus = .ready
@@ -1004,6 +1010,7 @@ final class CodingState {
         inheritedDecisionCount = 0
         hasSubjectIDValues = false
         showTermMatchInheritSheet = false
+        inheritConfirmScope = .allEligible
         sourceFilename = ""
         boundDictionary = nil
         sessionStatus = .ready
@@ -1612,6 +1619,7 @@ final class AppState {
         coding.showBatchNoteSheet = false
         coding.showExportSummarySheet = false
         coding.showTermMatchInheritSheet = false
+        coding.inheritConfirmScope = .allEligible
         coding.draftMismatch = nil
     }
 
@@ -1842,6 +1850,12 @@ final class AppState {
                 }
             }
         }
+    }
+
+    func dismissToast() {
+        toastTask?.cancel()
+        toastTask = nil
+        toast = nil
     }
 
     func copyToPasteboard(_ text: String, toastMessage: String? = nil) {
@@ -3315,6 +3329,19 @@ final class AppState {
         showToast("已清除基线比对视图，恢复常规审阅", severity: .p3)
     }
 
+    func presentInheritConfirmation(scope: CodingState.InheritConfirmScope) {
+        guard coding.hasActiveSession, !isCodingLocked, !coding.isBaselineBusy, coding.diffSummary != nil else { return }
+        switch scope {
+        case .allEligible:
+            guard (coding.diffSummary?.eligible ?? 0) > 0 else { return }
+        case .selected(let termIDs):
+            guard !termIDs.isEmpty else { return }
+        }
+        dismissToast()
+        coding.inheritConfirmScope = scope
+        coding.showTermMatchInheritSheet = true
+    }
+
     func runApplyAllInheritedDecisions() {
         guard coding.hasActiveSession, !isCodingLocked, !coding.isBaselineBusy,
               (coding.diffSummary?.eligible ?? 0) > 0 else { return }
@@ -3343,9 +3370,9 @@ final class AppState {
         }
     }
 
-    func runApplySelectedInheritedDecisions() {
+    func runApplySelectedInheritedDecisions(termIDs: [String]? = nil) {
         guard coding.hasActiveSession, !isCodingLocked, !coding.isBaselineBusy else { return }
-        let ids = Array(coding.selectedRowIDs)
+        let ids = termIDs ?? Array(coding.selectedRowIDs)
         guard !ids.isEmpty else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
