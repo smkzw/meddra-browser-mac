@@ -13,8 +13,8 @@ from dmg_layout import layout
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
 NAME = 'MedDRA Browser Mac.app'
-VERSION = '2.2.0'
-BUILD_NUMBER = '4'
+VERSION = '2.3.0'
+BUILD_NUMBER = '5'
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 def run(*args, **kwargs):

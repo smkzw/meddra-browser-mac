@@ -52,7 +52,7 @@ public struct DraftPack: Codable, Sendable {
             try pack.validate()
             pack = try pack.separatingProcedureDomains()
         } catch let error as CodingError { throw error }
-        catch { throw CodingError.invalidDraft("草稿 JSON 不完整、类型错误或内容损坏。") }
+        catch { throw CodingError.invalidDraft("草稿不完整或格式有误，请重新选择。") }
         let mismatch = DraftMismatch(pack: pack, currentVersion: currentRelease, currentSignature: currentSignature)
         if pack.dictionaryVersion != currentRelease { return .versionMismatch(mismatch) }
         if pack.sourceSignature != currentSignature { return .signatureMismatch(mismatch) }
@@ -92,19 +92,19 @@ public struct DraftPack: Codable, Sendable {
                           !ListingParser.isSensitiveHeader(metadata.name),
                           !metadata.name.components(separatedBy:" / ").contains(where:ListingParser.isSensitiveHeader),
                           metadata.value.utf8.count <= 1_048_576 else {
-                        throw CodingError.invalidDraft("草稿包含未勾选、跨 Sheet 或敏感隐私溯源字段。")
+                        throw CodingError.invalidDraft("草稿包含未勾选、跨工作表或含个人信息的字段。")
                     }
                     names[metadata.column] = metadata.name
                 }
             }
         }
-        guard sheets.count <= 256 else { throw CodingError.invalidDraft("草稿超过 256 个 Sheet。") }
+        guard sheets.count <= 256 else { throw CodingError.invalidDraft("草稿超过 256 个工作表。") }
     }
     func validate() throws {
-        guard schemaVersion == 1 else { throw CodingError.invalidDraft("不支持该草稿 schemaVersion；仅支持版本 1。") }
+        guard schemaVersion == 1 else { throw CodingError.invalidDraft("草稿版本不兼容，目前支持第 1 版。") }
         guard dictionaryVersion.range(of: "^[0-9]{1,3}\\.[0-9]{1,2}$", options: .regularExpression) != nil,
               sourceSignature.range(of: "^[0-9a-fA-F]{64}$", options: .regularExpression) != nil,
-              exportedAt.timeIntervalSince1970.isFinite else { throw CodingError.invalidDraft("草稿词典版本、索引签名或时间无效。") }
+              exportedAt.timeIntervalSince1970.isFinite else { throw CodingError.invalidDraft("草稿词典信息或保存时间无效。") }
         try Self.validateListing(listing)
         let ids = Set(terms.map(\.id))
         guard decisions.count == terms.count, Set(decisions.map(\.termID)) == ids else { throw CodingError.invalidDraft("草稿审阅决定缺失、重复或引用了未知术语。") }
@@ -130,7 +130,7 @@ public struct DraftPack: Codable, Sendable {
         func object(_ value: Any, allowed: Set<String>, required: Set<String>? = nil) throws -> [String: Any] {
             guard let dict = value as? [String: Any], Set(dict.keys).isSubset(of: allowed), (required ?? allowed).isSubset(of: Set(dict.keys)) else { throw CodingError.invalidDraft("草稿文件格式不正确，含未知字段或缺少必填字段。") }; return dict
         }
-        func array(_ value: Any?) throws -> [Any] { guard let values = value as? [Any] else { throw CodingError.invalidDraft("草稿数组结构无效。") }; return values }
+        func array(_ value: Any?) throws -> [Any] { guard let values = value as? [Any] else { throw CodingError.invalidDraft("草稿记录格式有误。") }; return values }
         let top = try object(JSONSerialization.jsonObject(with: data), allowed: ["schemaVersion", "exportedAt", "dictionaryVersion", "sourceSignature", "sourceFilename", "columnOverrides", "selectedMetaColumns", "terms", "decisions"])
         for value in try array(top["columnOverrides"]) { _ = try object(value, allowed: ["sheetName", "columnIndex", "codingType"]) }
         for value in try array(top["selectedMetaColumns"]) { _ = try object(value, allowed: ["sheetName", "columnIndex"]) }
@@ -163,7 +163,7 @@ extension DraftPack {
             for o in term.occurrences {
                 let ref = ColumnReference(sheetName:o.sheet,columnIndex:o.column)
                 let domain = o.sourceDomain.flatMap(CodingType.init(rawValue:)) ?? .procedure
-                if let previous = mapping[ref], previous != domain { throw CodingError.invalidDraft("同列来源域冲突") }
+                if let previous = mapping[ref], previous != domain { throw CodingError.invalidDraft("同一列对应多种编码类型") }
                 mapping[ref] = domain
             }
         }

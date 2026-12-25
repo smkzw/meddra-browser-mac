@@ -712,7 +712,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
                     v.lltButton.rowID = ""
                     v.lltButton.onMouseDown = nil
                     v.lltButton.isInteractive = false
-                    v.lltButton.text = item.source == "复合原话" ? "复合事件 · 请拆分或选定主编码" : (item.source.isEmpty ? "未命中" : item.source)
+                    v.lltButton.text = item.sourceKind == .compound ? "复合事件 · 请拆分或选定主编码" : (item.source.isEmpty ? "未命中" : item.source)
                     v.lltButton.baseColor = item.risk == .p0 ? pal.nsSemantic(.p0).fg : pal.nsSemantic(.p1).fg
                     v.lltButton.invalidateIntrinsicContentSize()
                     v.codeButton.isHidden = true
@@ -742,10 +742,10 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 switch item.status {
                 case .matched:
                     // Silent by default! Only lightly tag non-rule origin.
-                    if item.source == "AI 建议" {
+                    if item.sourceKind == .aiMatch {
                         let s = pal.nsSemantic(.p3)
-                        badgeText = "AI 建议"; fg = s.fg; bg = s.bg; border = s.border
-                    } else if item.source == "决策库" || item.source == "沿用" {
+                        badgeText = item.source; fg = s.fg; bg = s.bg; border = s.border
+                    } else if item.sourceKind == .saved || item.sourceKind == .inherited {
                         badgeText = item.source; fg = pal.nsInkBody; bg = pal.nsDataSubtle; border = pal.nsBorderSubtle
                     }
                 case .adjusted:
@@ -759,21 +759,9 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 case .attention:
                     let sev = item.risk.severity
                     let s = pal.nsSemantic(sev)
-                    if item.risk == .p0 {
-                        badgeText = item.source == "非现行 LLT" ? "P0 非现行" : "P0 冲突"
-                    } else if item.source == "复合原话" {
-                        badgeText = "P1 复合"
-                    } else if item.sameNameCount > 1 {
-                        badgeText = "P2 同名(\(item.sameNameCount))"
-                    } else if item.llt == nil {
-                        badgeText = "P1 未命中"
-                    } else {
-                        badgeText = "\(item.risk.rawValue) 需关注"
-                    }
+                    badgeText = CodingSourceDisplay.label(item)
+                    if item.sourceKind == .local, badgeText != item.source, item.reasonKind != .exact { subText = item.source }
                     fg = s.fg; bg = s.bg; border = s.border
-                    if item.llt != nil && !item.source.isEmpty && item.source != "需关注" {
-                        subText = CodingSourceDisplay.label(item.source)
-                    }
                 }
 
                 if let badgeText {

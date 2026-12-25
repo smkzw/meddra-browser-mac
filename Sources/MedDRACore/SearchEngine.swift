@@ -9,7 +9,11 @@ public enum LiteralSelection: String, Sendable {
     case ptName = "同名现行 LLT 中与父 PT 英文名一致"
     case stableOrder = "同一父 PT 和主 SOC 下按 LLT 代码升序选取"
 }
+public enum MatchReasonKind: Sendable, Equatable {
+    case exact, standard, synonym, modified, phonetic, partial, approximate, spelling, compound, nonCurrent
+}
 public struct SearchHit: Sendable {
+    public let reasonKind: MatchReasonKind
     public let literalSelection: LiteralSelection?
     public let term:MedDRATerm
     public let score:Int
@@ -100,8 +104,8 @@ public final class SearchEngine:Sendable {
         let preferred = Self.preferredLiteral(exactLLTs, query: query, reader: reader)
         let segments=split ? ClinicalLinguistics.compoundSegments(query,reader:reader):[]
         var hits=[String:SearchHit](), cautions=[String:ClinicalWarning]()
-        let labels=["完全匹配","规范化匹配","临床同义与缩写","去修饰核心命中","拼音与同音纠错","包含与原话覆盖","拼写与易混淆提示","SMQ 与复合事件"]
-        func offer(_ ids:[UInt32],_ score:Int,_ channel:MatchChannel,_ reason:String,_ warning:ClinicalWarning?=nil,investigations:Bool=false) {
+        let labels=["完全匹配","标准术语匹配","临床同义与缩写","去除修饰语后匹配","拼音与同音纠错","部分词义匹配","拼写与易混淆提示","SMQ 与复合事件"]
+        func offer(_ ids:[UInt32],_ score:Int,_ channel:MatchChannel,_ reason:String,_ warning:ClinicalWarning?=nil,investigations:Bool=false,kind:MatchReasonKind?=nil) {
             for id in ids {
                 guard let t=term(id),allowed(t,options) else { continue }
                 let soc=soc(t)
@@ -121,13 +125,14 @@ public final class SearchEngine:Sendable {
                 let unresolved = channel == .c0 && score == 100 && t.level == .llt && t.current && exactLLTs.count > 1 && preferred == nil
                 let w=warning ?? (unresolved ? ClinicalWarning(type: .ambiguous, messageZh: "同名现行 LLT 的归属需核实") : nil) ?? (!t.current ? ClinicalWarning(type:.nonCurrentLLT,messageZh:"非现行 LLT"):nil)
                 let actualScore = channel == .c0 && score==100 && t.level != .llt && UInt32(query)==nil ? 99:score
-                let hit=SearchHit(literalSelection:selection,term:t,score:actualScore,matchChannel:channel,matchLabelZh:labels[channel.rawValue],explanationZh:reason,primarySOC:soc,clinicalWarning:w,isEligibleForExactBatchAccept:eligible)
+                let kinds:[MatchReasonKind] = [.exact,.standard,.synonym,.modified,.phonetic,.partial,.spelling,.compound]
+                let hit=SearchHit(reasonKind:t.current ? (kind ?? kinds[channel.rawValue]) : .nonCurrent,literalSelection:selection,term:t,score:actualScore,matchChannel:channel,matchLabelZh:labels[channel.rawValue],explanationZh:reason,primarySOC:soc,clinicalWarning:w,isEligibleForExactBatchAccept:eligible)
                 if let old=hits[t.id],old.matchChannel.rawValue<channel.rawValue || (old.matchChannel==channel && old.score>=score) { continue }
                 hits[t.id]=hit
             }
         }
-        offer(reader.table.ids("raw:"+query),100,.c0,"原词区分大小写完全匹配")
-        offer(reader.table.ids("n:"+n),99,.c0,"规范化匹配")
+        offer(reader.table.ids("raw:"+query),100,.c0,"精确术语命中")
+        offer(reader.table.ids("n:"+n),99,.c0,"标准术语匹配",kind:.standard)
         if let code=UInt32(query),query.count==8 { offer(reader.terms(code:code).compactMap{reader.row(of:$0)},100,.c0,"代码精确匹配") }
         if query.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || CharacterSet.whitespaces.contains($0) || "-'".unicodeScalars.contains($0) }) { offer(reader.table.ids("uk:"+ClinicalLinguistics.englishKey(query)),96,.c1,"英美拼写、词序或复数词形归一") }
         for key in ClinicalLinguistics.officialVariants(n) {
@@ -145,7 +150,7 @@ public final class SearchEngine:Sendable {
                 let alternatives=(reader.table.text("syn:"+words[i]) ?? "").split(separator:"\n").prefix(12)
                 for alternative in alternatives where alternative != words[i] {
                     var revised=words;revised[i]=String(alternative)
-                    offer(reader.table.ids("n:"+revised.joined(separator:" ")),88,.c2,"MDB4 词组同义改写")
+                    offer(reader.table.ids("n:"+revised.joined(separator:" ")),88,.c2,"官方同义词组匹配")
                 }
             }
         }
@@ -184,7 +189,7 @@ public final class SearchEngine:Sendable {
                         return Self.containsTerm(normalized,plan.core) || (normalized.count>=3 && Self.containsTerm(plan.core,normalized)) || (abs(normalized.count-plan.core.count)<=1 && ClinicalLinguistics.distance(normalized,plan.core)<=1)
                     }
                 }
-                offer(Array(covered),85,.c3,"已去除修饰语「\(plan.removedModifiers.joined(separator:"、"))」；核心近似候选")
+                offer(Array(covered),85,.c3,"已去除修饰语「\(plan.removedModifiers.joined(separator:"、"))」；近似术语匹配")
             }
         }
         let chinese=n.unicodeScalars.contains{(0x3400...0x9fff).contains($0.value)}
@@ -216,13 +221,13 @@ public final class SearchEngine:Sendable {
             guard let t=term(id) else { continue }
             let names=[ClinicalLinguistics.normalize(t.zh),ClinicalLinguistics.normalize(t.en)].filter{!$0.isEmpty}
             if let score = variants.compactMap({ Self.coverage($0, in:t.zh) }).max() {
-                offer([id],score,.c5,"子序列近似")
+                offer([id],score,.c5,"近似术语匹配",kind:.approximate)
             } else if names.contains(where:{Self.containsTerm($0,n) || ($0.count>=2 && Self.containsTerm(n,$0))}) {
                 let overlap=qgrams.reduce(0.0) { sum,g in sum + (t.zh.contains(g) ? (weights[g] ?? 0):0) }
-                offer([id],min(84,78+Int(overlap/5)),.c5,"包含匹配或原话覆盖；二字核心词权重排序")
+                offer([id],min(84,78+Int(overlap/5)),.c5,"部分词义匹配")
             } else if !hasStrong && n.count<=64 {
                 let distances=names.filter{abs($0.count-n.count)<=2}.map{ClinicalLinguistics.distance($0,n)}
-                if let distance=distances.min(),distance<=max(1,min(3,n.count/5)) { offer([id],84-distance*3,.c6,"拼写编辑距离 \(distance)") }
+                if let distance=distances.min(),distance<=max(1,min(3,n.count/5)) { offer([id],84-distance*3,.c6,"近似拼写匹配") }
             }
         }
         if query.count>=3 && query.count<8 && query.utf8.allSatisfy({(48...57).contains($0)}) {
@@ -244,7 +249,7 @@ public final class SearchEngine:Sendable {
             let warning = cautions[hit.term.id]
             let weaker = !cautions.isEmpty && hit.matchChannel.rawValue > MatchChannel.c2.rawValue
             guard warning != nil || weaker else { return hit }
-            return SearchHit(literalSelection:nil,term:hit.term,score:min(hit.score,warning != nil ? 78:77),matchChannel:hit.matchChannel,
+            return SearchHit(reasonKind:hit.reasonKind,literalSelection:nil,term:hit.term,score:min(hit.score,warning != nil ? 78:77),matchChannel:hit.matchChannel,
                 matchLabelZh:hit.matchLabelZh,explanationZh:hit.explanationZh,primarySOC:hit.primarySOC,
                 clinicalWarning:warning ?? hit.clinicalWarning,isEligibleForExactBatchAccept:false)
         }.sorted {

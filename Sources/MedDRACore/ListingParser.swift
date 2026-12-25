@@ -56,7 +56,14 @@ public struct ListingColumn: Sendable {
         if suggestedCodingType != nil { return .recommendedTerm }
         return suggestedMetadata ? .metadata : .other
     }
-    public var displayName: String { oid.map { name == $0 ? name : "\(name) (\($0))" } ?? name }
+    public internal(set) var suspectedLabResults = false
+    public var selectionHint:String? { suspectedLabResults ? "疑似检验结果表（相邻含结果/单位列）" : nil }
+    public var displayName: String {
+        guard let oid else { return name }
+        let title = name.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()
+        let id = oid.uppercased()
+        return title == id || title.hasSuffix("(\(id))") || title.hasSuffix("（\(id)）") ? name : "\(name) (\(oid))"
+    }
 }
 public struct SheetSummary: Sendable {
     public let name: String
@@ -252,9 +259,9 @@ public enum ListingParser {
         let targets = columnOverrides ?? document.suggestedColumns
         let requested = selectedMetaColumns ?? document.suggestedMetaColumns(for: targets)
         var allColumns = Dictionary(uniqueKeysWithValues: document.sheets.flatMap { s in s.summary.columns.map { (ColumnReference(sheetName: s.summary.name, columnIndex: $0.index), $0) } })
-        guard Set(targets.map(\.reference)).count == targets.count, Set(requested).count == requested.count else { throw ListingError.invalidColumn("列映射存在重复项") }
+        guard Set(targets.map(\.reference)).count == targets.count, Set(requested).count == requested.count else { throw ListingError.invalidColumn("同一列选择了两次") }
         for ref in targets.map(\.reference) + requested {
-            guard let column = allColumns[ref] else { throw ListingError.invalidColumn("所选 Sheet 或列不存在") }
+            guard let column = allColumns[ref] else { throw ListingError.invalidColumn("所选工作表或列不存在") }
             guard !column.isSensitive else { throw ListingError.unsafeContent("姓名、身份证、电话等隐私列不能用于编码或溯源") }
         }
         let targetSheets = Set(targets.map(\.sheetName))
@@ -290,7 +297,7 @@ public enum ListingParser {
                     if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
                     let id = ListingTerm.key(raw, target.codingType)
                     if raws[id] == nil {
-                        guard order.count < document.limits.maxUniqueTerms else { throw ListingError.limitExceeded("唯一待编码术语超过 20,000 条或指定上限") }
+                        guard order.count < document.limits.maxUniqueTerms else { throw ListingError.limitExceeded("不同待编码术语超过 20,000 条或指定上限") }
                         order.append(id); raws[id] = (raw, target.codingType)
                     }
                     count += 1
@@ -333,7 +340,7 @@ public enum ListingParser {
         let oddZeros=probe.enumerated().filter { $0.offset%2==1 && $0.element==0 }.count
         if data.count%2==0 && max(evenZeros,oddZeros)>=max(2,probe.count/8) && evenZeros != oddZeros {
             let encoding:String.Encoding=oddZeros>evenZeros ? .utf16LittleEndian:.utf16BigEndian
-            guard let text=String(data:data,encoding:encoding) else { throw ListingError.invalidFile("UTF-16 字节序或内容无效") }
+            guard let text=String(data:data,encoding:encoding) else { throw ListingError.invalidFile("无法识别文字编码，请另存为 UTF-8 CSV 或 XLSX") }
             return try readDelimited(Data(text.utf8),delimiter:explicit,limits:limits,row:row)
         }
         try data.withUnsafeBytes { raw in
@@ -387,7 +394,7 @@ public enum ListingParser {
             }
             func endRow() throws {
                 try Task.checkCancellation(); try endCell()
-                guard record <= limits.maxRowsPerSheet else { throw ListingError.limitExceeded("单 Sheet 超过 200,000 行或指定上限") }
+                guard record <= limits.maxRowsPerSheet else { throw ListingError.limitExceeded("单个工作表超过 200,000 行或指定上限") }
                 try row(ListingRow(number: record, cells: cells)); record += 1; cells = [:]; column = 0; sawAny = false
             }
             while i < bytes.count {
@@ -403,11 +410,11 @@ public enum ListingParser {
                     try endRow()
                 } else if byte == 34 && cell.isEmpty && !closedQuote { quoted = true }
                 else {
-                    guard !closedQuote else { throw ListingError.invalidFile("CSV 引号结束后存在非法字符") }
+                    guard !closedQuote else { throw ListingError.invalidFile("CSV 引号后有多余字符") }
                     try append(byte)
                 }
             }
-            guard !quoted else { throw ListingError.invalidFile("CSV 引号未闭合") }
+            guard !quoted else { throw ListingError.invalidFile("CSV 引号不成对") }
             if sawAny || !cell.isEmpty || !cells.isEmpty { try endRow() }
         }
     }
@@ -548,6 +555,16 @@ final class SheetCollector {
     }
     func finish(complete:Bool = true) throws -> ParsedSheet {
         if !initialized { initialize() }
+        for i in columns.indices where columns[i].suggestedCodingType != nil {
+            let nearby = max(0,i-2)..<min(columns.count,i+3)
+            let lab = nearby.contains { j in
+                guard i != j else { return false }
+                let other = columns[j], key = ListingParser.key(other.oid ?? other.name)
+                return other.name.contains("结果") || other.name.contains("单位") ||
+                    ["ORRES","RES","ORRESU","UNIT","UNITS","RESULT"].contains(where:key.hasSuffix)
+            }
+            columns[i].suspectedLabResults = lab
+        }
         return ParsedSheet(summary: SheetSummary(name: name, columns: columns, headerRows: headerRows, dataRowCount: rows.count,isDirectory:directory,headersVerified:headersVerified,rowCountIsComplete:complete), rows: rows)
     }
 }

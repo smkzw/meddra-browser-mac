@@ -39,9 +39,9 @@ extension MatchChannel {
         case .c0: return "完全匹配"
         case .c1: return "英美拼写与词形"
         case .c2: return "临床同义与缩写"
-        case .c3: return "去修饰核心命中"
+        case .c3: return "去除修饰语后匹配"
         case .c4: return "拼音与同音纠错"
-        case .c5: return "包含与原话覆盖"
+        case .c5: return "部分词义匹配"
         case .c6: return "拼写与易混淆提示"
         case .c7: return "SMQ 与复合事件"
         }
@@ -58,7 +58,7 @@ extension ClinicalWarningType {
         case .crossSOC: return "跨 SOC"
         case .compoundAE: return "复合事件"
         case .upcodingRisk: return "过度编码风险"
-        case .ambiguous: return "同名歧义"
+        case .ambiguous: return "同名术语归属不同"
         case .distinctPT: return "独立 PT"
         case .nonCurrentLLT: return "非现行 LLT"
         }
@@ -566,9 +566,9 @@ extension DiffMatchMode {
     var helpZh: String {
         switch self {
         case .recordMatched:
-            return "上轮基线包含受试者编号，已按受试者、编码域及事件编号逐条对齐核验"
+            return "上轮清单含受试者编号，已按受试者、编码类型及事件编号逐条核对"
         case .termMatched:
-            return "上轮基线缺少受试者编号，仅按编码域与原词对齐，缺少受试者级核验依据，请重点核查"
+            return "上轮清单缺少受试者编号，仅按编码类型和原话比对，无法确认是否为同一条记录"
         }
     }
 }
@@ -632,7 +632,7 @@ enum CodingDiffFieldLabels {
         case "RELATIONSHIP": return "药物因果关系"
         case "PT_CODE": return "上轮 PT 待核验"
         case "LLT_CODE": return "上轮存在多码冲突"
-        case "TERM_TYPE": return "编码域变更"
+        case "TERM_TYPE": return "编码类型变更"
         case "RECORD_ANCHOR": return "记录对齐不唯一"
         case "DECISION": return "上轮审阅状态不一致"
         case "NOTE": return "复合事件缺少有效改码依据"
@@ -642,19 +642,19 @@ enum CodingDiffFieldLabels {
 }
 
 enum CodingSourceDisplay {
-    static func label(_ raw: String) -> String {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "" }
-        if trimmed.contains("区分大小写") || trimmed.contains("完全匹配") || trimmed.contains("完全一致") {
-            return "精确匹配"
+    static func label(_ row:CodingRowSummary) -> String {
+        guard row.status == .attention else { return row.source }
+        switch row.sourceKind {
+        case .aiSuggestion: return "AI 建议"
+        case .compound: return "请核实是否拆分"
+        case .nonCurrent: return "非现行 LLT"
+        case .conflict: return "编码不一致"
+        case .unmatched: return "暂无候选"
+        case .ambiguous: return "同名术语归属不同"
+        default:
+            if row.sameNameCount > row.samePTDuplicateCount { return "同名术语归属不同" }
+            if row.reasonKind == .exact || row.reasonKind == .standard { return "需核对" }
+            return row.source
         }
-        if trimmed.contains("包含匹配") || trimmed.contains("原话覆盖") {
-            return "包含匹配"
-        }
-        if let semi = trimmed.firstIndex(where: { $0 == "；" || $0 == ";" }) {
-            let head = String(trimmed[..<semi]).trimmingCharacters(in: .whitespaces)
-            return head.isEmpty ? trimmed : head
-        }
-        return trimmed
     }
 }

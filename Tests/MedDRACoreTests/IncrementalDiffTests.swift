@@ -112,7 +112,7 @@ final class IncrementalDiffTests: XCTestCase {
         for invalid in ["", "SUBJID,LLT_CODE\nS,10000100", "raw_term,LLT_CODE\nfoo,abc", "VERBATIM,LLT_CODE\n\"foo,10000100",
                         "VERBATIM,LLT_CODE,DECISION\nfoo,10000100,pending\nbar,,queried\nbaz,,rejected",
                         "VERBATIM,LLT_CODE,LLT代码\nfoo,10000100,10000101", "VERBATIM,LLT_CODE\nfoo,10000100,extra"] {
-            XCTAssertThrowsError(try baseline(invalid)) { error in XCTAssertTrue(error.localizedDescription.contains("基线") || error.localizedDescription.contains("引号")) }
+            XCTAssertThrowsError(try baseline(invalid)) { error in XCTAssertTrue(error.localizedDescription.contains("上轮清单") || error.localizedDescription.contains("引号")) }
         }
         XCTAssertThrowsError(try baseline("{", filename: "bad.meddra-draft.json"))
         let sensitive = ["姓名","生日","出生年月","SUBJINIT","身份证","电话","邮箱","地址","DOB","PATNAME"]

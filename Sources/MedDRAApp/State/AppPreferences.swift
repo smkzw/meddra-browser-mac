@@ -250,7 +250,7 @@ enum CodingRiskFilter: String, CaseIterable, Identifiable {
         case .all: return "全部风险"
         case .compound: return "复合不良事件"
         case .crossSOC: return "跨 SOC 警示"
-        case .nonCurrent: return "非当前 LLT"
+        case .nonCurrent: return "非现行 LLT"
         case .ambiguous: return "歧义 / 过度编码"
         case .eligibleExact: return "可精确匹配"
         }
@@ -448,6 +448,11 @@ struct ToastMessage: Identifiable, Equatable {
 }
 
 struct StoredPreferences: Codable {
+    var aiEnabledExplicit: Bool?
+    var endpointID: EndpointID = .dgx
+    var modelID = "qwen"
+    var effortByModel = [String:String]()
+    var customBaseURL = "", customModel = ""
     var rootPaths: [String] = []
     var lastSelectedVersion: String?
     var appearance: AppAppearance = .system
@@ -468,6 +473,7 @@ struct StoredPreferences: Codable {
         case inspectorWidth, codingInspectorWidth, browseSidebarWidth, browseGridViewMode
         case showBrowseSidebar, showInspector, codingColumnWidths
         case pinnedItems, historyItems
+        case aiEnabledExplicit, endpointID, modelID, effortByModel, customBaseURL, customModel
     }
 
     init() {}
@@ -504,6 +510,12 @@ struct StoredPreferences: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        aiEnabledExplicit = try c.decodeIfPresent(Bool.self, forKey:.aiEnabledExplicit)
+        endpointID = (try? c.decode(EndpointID.self,forKey:.endpointID)) ?? .dgx
+        modelID = try c.decodeIfPresent(String.self,forKey:.modelID) ?? "qwen"
+        effortByModel = try c.decodeIfPresent([String:String].self,forKey:.effortByModel) ?? [:]
+        customBaseURL = try c.decodeIfPresent(String.self,forKey:.customBaseURL) ?? ""
+        customModel = try c.decodeIfPresent(String.self,forKey:.customModel) ?? ""
         rootPaths = try c.decodeIfPresent([String].self, forKey: .rootPaths) ?? []
         lastSelectedVersion = try c.decodeIfPresent(String.self, forKey: .lastSelectedVersion)
         appearance = try c.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system
@@ -526,7 +538,7 @@ struct StoredPreferences: Codable {
 /// Never persists Data Listing data, subject records, coding decisions, or free-text search history.
 final class PreferencesStore {
     private let key = "com.meddrabrowser.preferences.v1"
-    private let ephemeral: Bool
+    let ephemeral: Bool
 
     init(ephemeral: Bool = ProcessInfo.processInfo.environment["MEDDRA_EPHEMERAL_PREFS"] == "1") {
         self.ephemeral = ephemeral

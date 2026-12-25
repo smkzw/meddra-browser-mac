@@ -263,7 +263,7 @@ extension V22Tests {
         }
         let audit = try AuditEngine(document: doc, reader: reader)
         XCTAssertEqual(audit.rows.first?.risk, .p2)
-        XCTAssertTrue(audit.rows.first?.findings.contains { $0.reason == "缺英文词典" } == true)
+        XCTAssertTrue(audit.rows.first?.findings.contains { $0.reason == "请载入英文词典核对名称" } == true)
         let ids = Set(audit.rows.map(\.id))
         try await audit.apply(ids: ids, lltCode: 10_000_100)
         let store = DecisionStore(file: dir.appending(path: "manual.json"))

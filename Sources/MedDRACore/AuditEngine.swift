@@ -61,8 +61,10 @@ public struct ConsistencyGroup: Sendable {
     public let domain: CodingType, kind: Kind, ids: [ReviewRowID]
 }
 
-public struct AuditResolution: Sendable {
-    public let lltCode: UInt32?, query: Bool, note: String
+public struct AuditResolution: Sendable, Equatable {
+    public enum Kind:String,Sendable { case confirmed = "已确认原码", changed = "已调整", query = "待质疑" }
+    public let lltCode: UInt32?, kind:Kind, note: String
+    public var query:Bool { kind == .query }
 }
 
 public actor AuditEngine {
@@ -70,6 +72,14 @@ public actor AuditEngine {
     public nonisolated let dictionary: DictionaryIdentity
     public private(set) var resolutions = [ReviewRowID: AuditResolution]()
     private let lookup: [ReviewRowID: Int], reader: Mdx2Reader
+    public private(set) var editRevision:UInt64 = 0
+    public private(set) var savedRevision:UInt64 = 0
+    public nonisolated let unsaved = UnsavedFlag()
+    public var isDirty:Bool { editRevision != savedRevision }
+    private func edited() {
+        editRevision &+= 1
+        unsaved.update(true)
+    }
     private var history = [[(ReviewRowID, AuditResolution?)]]()
 
     public init(document: ListingDocument, reader: Mdx2Reader, sheets: Set<String>? = nil) throws {
@@ -160,12 +170,12 @@ public actor AuditEngine {
                     if terms.isEmpty {
                         let zh = text.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) }
                         if !reader.roots().contains(where: { !(zh ? $0.zh : $0.en).isEmpty }) {
-                            add(.p2, zh ? "缺中文词典" : "缺英文词典")
+                            add(.p2, zh ? "请载入中文词典核对名称" : "请载入英文词典核对名称")
                             continue
                         }
                     }
                 }
-                if terms.isEmpty { add(reported ? .p2 : .p0, "词典无此" + String(describing: level).uppercased()) }
+                if terms.isEmpty { add(reported ? .p2 : .p0, "当前版本查不到该 " + String(describing: level).uppercased()) }
                 let intersection = matches?.filter(terms.contains) ?? terms
                 if intersection.isEmpty && !terms.isEmpty && matches?.isEmpty == false { add(.p0, "编码与名称不一致") }
                 matches = intersection
@@ -181,22 +191,22 @@ public actor AuditEngine {
         } else if !values.contains(where: { $0.1.level == .llt }) {
             add(.p2, "未提供 LLT")
         }
-        if raw.isEmpty { add(.p2, "无原话") }
+        if raw.isEmpty { add(.p2, "缺少原始表述，无法判断编码是否合适") }
         if !llts.isEmpty && !pts.isEmpty {
             let intersection = llts.filter { l in pts.contains { $0.code == l.parentPT } }
-            if intersection.isEmpty { add(.p0, "父 PT 不一致") } else { llts = intersection }
+            if intersection.isEmpty { add(.p0, "所填 PT 与该 LLT 的归属不同") } else { llts = intersection }
         }
         if !socs.isEmpty {
             func narrow(_ choices: inout [MedDRATerm]) {
                 guard !choices.isEmpty else { return }
                 let filtered = choices.filter { t in socs.contains { $0.code == t.primarySOC } }
-                if filtered.isEmpty { add(.p0, "主 SOC 不一致") } else { choices = filtered }
+                if filtered.isEmpty { add(.p0, "所填主 SOC 与词典不一致") } else { choices = filtered }
             }
             narrow(&llts)
             narrow(&pts)
         }
         if !llts.isEmpty && llts.allSatisfy({ !$0.current }) { add(.p0, "非现行 LLT") }
-        if llts.count > 1 || (llts.isEmpty && pts.count > 1) || socs.count > 1 { add(.p2, "同名多码") }
+        if llts.count > 1 || (llts.isEmpty && pts.count > 1) || socs.count > 1 { add(.p2, "名称对应多个编码，请核对英文名和 PT") }
         let parents = Set(llts.map(\.parentPT))
         let pt = parents.count == 1 ? reader.term(code: parents.first!, level: .pt) : (pts.count == 1 ? pts.first : nil)
         let soc = pt.flatMap { reader.term(code: $0.primarySOC, level: .soc) }
@@ -206,15 +216,15 @@ public actor AuditEngine {
             options.levels = [.llt]
             options.includeSMQ = false
             let response = engine.search(raw, options: options)
-            if response.compoundAlert != nil { add(.p1, "复合原话疑漏拆") }
+            if response.compoundAlert != nil { add(.p1, "可能漏编其他事件") }
             let direction = SearchEngine.direction(raw.lowercased())
             if let pt, direction != 0,
                 [pt.zh, pt.en.lowercased()].contains(where: { SearchEngine.direction($0) == -direction })
             {
-                add(.p1, "方向相反")
+                add(.p1, "原话与编码的升降方向相反")
             }
             if let soc, let top = response.hits.first, top.score >= 90, top.term.primarySOC != soc.code {
-                if [top.term.primarySOC, soc.code].contains(10_022_891) { add(.p1, "检查与诊断分类不同") } else { add(.p2, "跨 SOC") }
+                if [top.term.primarySOC, soc.code].contains(10_022_891) { add(.p1, "请区分检查结果与临床诊断") } else { add(.p2, "原话候选与原编码所属系统不同") }
             }
         }
         func submitted(_ level: TermLevel) -> UInt32? {
@@ -261,12 +271,50 @@ public actor AuditEngine {
             throw CodingError.invalidTerm
         }
         if let lltCode { _ = try CodingSession.validatedCodes(llt: lltCode, pt: nil, reader: reader) }
+        var changes = [ReviewRowID:AuditResolution]()
+        for row in selected {
+            let original = lltCode != nil && lltCode == (row.submittedLLT ?? row.llt?.code)
+            if original && (row.llt?.code != lltCode || row.risk == .p0 || row.risk == .p1) {
+                throw CodingError.invalidDecision("原编码存在冲突，请改码或标记质疑。")
+            }
+            changes[row.id] = AuditResolution(lltCode:lltCode,kind:lltCode == nil ? .query : (original ? .confirmed : .changed),note:note)
+        }
+        try Task.checkCancellation()
         history.append(ids.map { ($0, resolutions[$0]) })
-        for id in ids { resolutions[id] = AuditResolution(lltCode: lltCode, query: lltCode == nil, note: note) }
+        resolutions.merge(changes) { _,new in new }
+        edited()
+    }
+
+    public func clearResolution(id:ReviewRowID) {
+        guard let old = resolutions.removeValue(forKey:id) else { return }
+        history.append([(id,old)])
+        edited()
+    }
+
+    public func undoResolution(id:ReviewRowID) {
+        guard let i = history.lastIndex(where:{ batch in batch.contains { $0.0 == id } }),
+              let j = history[i].firstIndex(where:{ $0.0 == id }) else { return }
+        resolutions[id] = history[i].remove(at:j).1
+        if history[i].isEmpty { history.remove(at:i) }
+        edited()
+    }
+
+    public func proposeAI(rowID:ReviewRowID,client:LLMClient) async throws -> AIRecommendation? {
+        guard let i = lookup[rowID], !rows[i].rawTerm.isEmpty else { throw CodingError.invalidTerm }
+        let row = rows[i], revision = editRevision
+        var options = SearchOptions()
+        options.levels = [.llt]; options.includeSMQ = false
+        let result = SearchEngine(reader:reader).search(row.rawTerm,options:options)
+        guard result.compoundAlert == nil else { throw CodingError.invalidDecision("可能有多项事件，请核实是否需要拆分。") }
+        let suggestion = try await client.recommend(rawTerm:row.rawTerm,domain:row.domain,hits:result.hits,reader:reader)
+        guard revision == editRevision else { throw CodingError.superseded }
+        return suggestion
     }
 
     public func undo() {
-        for (id, old) in history.popLast() ?? [] { resolutions[id] = old }
+        guard let batch = history.popLast() else { return }
+        for (id, old) in batch { resolutions[id] = old }
+        edited()
     }
 
     public func csv(ids: Set<ReviewRowID>, queriesOnly: Bool = false) throws -> Data {
@@ -285,7 +333,7 @@ public actor AuditEngine {
             for term in [llt, pt, soc] {
                 line += [term.map { String($0.code) } ?? "", term.map { $0.zh.isEmpty ? $0.en : $0.zh } ?? ""]
             }
-            line += [action == nil ? "原记录" : (action!.query ? "待质疑" : "已调整"), row.domain.rawValue]
+            line += [action?.kind.rawValue ?? "原记录", row.domain.rawValue]
             line += context.map { row.context[$0] ?? "" }
             let original = row.original.keys.sorted().map { $0 + "=" + row.original[$0]! }.joined(separator: " | ")
             line += [
@@ -314,6 +362,11 @@ extension AuditEngine {
         defer { try? fm.removeItem(at: temp) }
         try csv(ids: ids).write(to: temp.appending(path: "audit_report.csv"))
         try csv(ids: ids, queriesOnly: true).write(to: temp.appending(path: "queries.csv"))
+        try Task.checkCancellation()
         try fm.moveItem(at: temp, to: directory)
+        if ids == Set(rows.map(\.id)) {
+            savedRevision = editRevision
+            unsaved.update(false)
+        }
     }
 }

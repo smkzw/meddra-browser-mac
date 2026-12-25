@@ -27,6 +27,11 @@ final class EDCRegressionTests: XCTestCase {
             let doc = try ListingParser.parse(url: url)
             let focus = doc.focusGroup
             let selected = doc.defaultCodingSelection()
+            if i == 1 {
+                let lab = doc.summaries.flatMap(\.columns).first { $0.oid == "ALRTERM" }
+                XCTAssertEqual(lab?.suspectedLabResults,true)
+                XCTAssertNotNil(lab?.suggestedCodingType)
+            }
             let auditNames = doc.defaultAuditSelection()
             XCTAssertEqual(auditNames, Set(focus.auditCoreSheets.map(\.name)))
             XCTAssertEqual(Set(selected.map(\.sheetName)), Set(focus.codingCoreSheets.map(\.name)))

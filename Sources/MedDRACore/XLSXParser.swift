@@ -24,98 +24,98 @@ struct ListingZIP {
         func u16(_ p: Int) throws -> UInt16 { try Self.number(data, p, UInt16.self) }
         func u32(_ p: Int) throws -> UInt32 { try Self.number(data, p, UInt32.self) }
         func u64(_ p: Int) throws -> UInt64 { try Self.number(data, p, UInt64.self) }
-        guard data.count >= 22 else { throw ListingError.invalidFile("ZIP 文件被截断") }
+        guard data.count >= 22 else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
         var end: Int?
         for p in stride(from: data.count - 22, through: max(0, data.count - 65_557), by: -1) {
             if try u32(p) == 0x06054b50, p + 22 + Int(try u16(p + 20)) == data.count { end = p; break }
         }
-        guard let end, try u16(end + 4) == 0, try u16(end + 6) == 0 else { throw ListingError.invalidFile("不支持分卷 ZIP 或目录结束记录缺失") }
+        guard let end, try u16(end + 4) == 0, try u16(end + 6) == 0 else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
         var count = UInt64(try u16(end + 10)), directorySize = UInt64(try u32(end + 12)), directoryOffset = UInt64(try u32(end + 16))
-        guard try u16(end + 8) == u16(end + 10) else { throw ListingError.invalidFile("分卷 ZIP 不受支持") }
+        guard try u16(end + 8) == u16(end + 10) else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
         var directoryEndLimit = end
         if count == 0xffff || directorySize == 0xffffffff || directoryOffset == 0xffffffff {
-            guard end >= 20, try u32(end - 20) == 0x07064b50, try u32(end - 16) == 0, try u32(end - 4) == 1 else { throw ListingError.invalidFile("ZIP64 定位记录无效") }
+            guard end >= 20, try u32(end - 20) == 0x07064b50, try u32(end - 16) == 0, try u32(end - 4) == 1 else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
             let record = try Self.int(u64(end - 12))
             guard try u32(record) == 0x06064b50, try u64(record + 4) >= 44,
                   try u32(record + 16) == 0, try u32(record + 20) == 0,
-                  try u64(record + 24) == u64(record + 32) else { throw ListingError.invalidFile("ZIP64 目录记录无效") }
+                  try u64(record + 24) == u64(record + 32) else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
             let recordSize = try Self.int(u64(record + 4))
-            guard record <= end - 20 - 12, recordSize <= end - 20 - 12 - record else { throw ListingError.invalidFile("ZIP64 目录越界") }
+            guard record <= end - 20 - 12, recordSize <= end - 20 - 12 - record else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
             count = try u64(record + 32); directorySize = try u64(record + 40); directoryOffset = try u64(record + 48)
             directoryEndLimit = record
         }
         let start = try Self.int(directoryOffset), size = try Self.int(directorySize)
-        guard count <= 10_000, start <= directoryEndLimit, size <= directoryEndLimit - start else { throw ListingError.limitExceeded("ZIP 目录过大或越界") }
+        guard count <= 10_000, start <= directoryEndLimit, size <= directoryEndLimit - start else { throw ListingError.limitExceeded("工作簿展开后超过安全上限，请拆分后导入") }
         centralStart = start
         var cursor = start, total = 0, entries = [String: ZipEntry]()
         for _ in 0..<Int(count) {
-            guard cursor <= start + size - 46, try u32(cursor) == 0x02014b50 else { throw ListingError.invalidFile("ZIP 中央目录记录损坏") }
+            guard cursor <= start + size - 46, try u32(cursor) == 0x02014b50 else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
             let flags = try u16(cursor + 8), method = try u16(cursor + 10)
-            guard flags & 0x41 == 0, method == 0 || method == 8 else { throw ListingError.unsafeContent("不支持加密或非 Store/Deflate ZIP 成员") }
+            guard flags & 0x41 == 0, method == 0 || method == 8 else { throw ListingError.unsafeContent("不支持加密或此压缩方式，请另存标准 XLSX") }
             let nameLength = Int(try u16(cursor + 28)), extraLength = Int(try u16(cursor + 30)), commentLength = Int(try u16(cursor + 32))
             let next = cursor + 46 + nameLength + extraLength + commentLength
-            guard next <= start + size else { throw ListingError.invalidFile("ZIP 成员名称或附加字段越界") }
+            guard next <= start + size else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
             let nameData = data.subdata(in: cursor + 46..<cursor + 46 + nameLength)
             let name = try Self.decodeName(nameData, flags: flags)
             try Self.validateName(name)
             let mode = (try u32(cursor + 38) >> 16) & 0xf000
-            guard mode != 0xa000 else { throw ListingError.unsafeContent("ZIP 不允许符号链接成员") }
+            guard mode != 0xa000 else { throw ListingError.unsafeContent("工作簿包含不安全的文件引用，已停止读取") }
             var uncompressed = UInt64(try u32(cursor + 24)), compressed = UInt64(try u32(cursor + 20)), offset = UInt64(try u32(cursor + 42))
             var disk = UInt64(try u16(cursor + 34)), extra = cursor + 46 + nameLength
             var found64 = false
             while extra < cursor + 46 + nameLength + extraLength {
-                guard extra + 4 <= cursor + 46 + nameLength + extraLength else { throw ListingError.invalidFile("ZIP 附加字段被截断") }
+                guard extra + 4 <= cursor + 46 + nameLength + extraLength else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
                 let tag = try u16(extra), length = Int(try u16(extra + 2)), finish = extra + 4 + length
-                guard finish <= cursor + 46 + nameLength + extraLength else { throw ListingError.invalidFile("ZIP 附加字段长度错误") }
+                guard finish <= cursor + 46 + nameLength + extraLength else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
                 if tag == 1 {
                     found64 = true
                     var at = extra + 4
-                    func next64() throws -> UInt64 { guard at + 8 <= finish else { throw ListingError.invalidFile("ZIP64 成员字段缺失") }; defer { at += 8 }; return try u64(at) }
+                    func next64() throws -> UInt64 { guard at + 8 <= finish else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }; defer { at += 8 }; return try u64(at) }
                     if uncompressed == 0xffffffff { uncompressed = try next64() }
                     if compressed == 0xffffffff { compressed = try next64() }
                     if offset == 0xffffffff { offset = try next64() }
-                    if disk == 0xffff { guard at + 4 <= finish else { throw ListingError.invalidFile("ZIP64 分卷字段缺失") }; disk = UInt64(try u32(at)) }
+                    if disk == 0xffff { guard at + 4 <= finish else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }; disk = UInt64(try u32(at)) }
                 }
                 extra = finish
             }
-            guard (uncompressed != 0xffffffff && compressed != 0xffffffff && offset != 0xffffffff) || found64, disk == 0 else { throw ListingError.invalidFile("ZIP64 信息缺失或使用分卷") }
+            guard (uncompressed != 0xffffffff && compressed != 0xffffffff && offset != 0xffffffff) || found64, disk == 0 else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
             let unc = try Self.int(uncompressed), comp = try Self.int(compressed), off = try Self.int(offset)
-            guard unc <= 16 * 1024 * 1024 * 1024 - total else { throw ListingError.limitExceeded("ZIP 声明总量超过 16 GiB 安全上限") }
+            guard unc <= 16 * 1024 * 1024 * 1024 - total else { throw ListingError.limitExceeded("工作簿展开后超过安全上限，请拆分后导入") }
             total += unc
-            guard entries[name] == nil else { throw ListingError.unsafeContent("ZIP 包含重复路径") }
+            guard entries[name] == nil else { throw ListingError.unsafeContent("工作簿包含不安全的文件引用，已停止读取") }
             entries[name] = ZipEntry(name: name, method: method, flags: flags, crc: try u32(cursor + 16), compressed: comp, uncompressed: unc, offset: off)
             cursor = next
         }
-        guard cursor == start + size else { throw ListingError.invalidFile("ZIP 目录长度与记录数不符") }
+        guard cursor == start + size else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
         self.entries = entries
     }
     static func number<T: FixedWidthInteger>(_ data: Data, _ offset: Int, _ type: T.Type) throws -> T {
-        guard offset >= 0, offset <= data.count - MemoryLayout<T>.size else { throw ListingError.invalidFile("ZIP 数值字段越界") }
+        guard offset >= 0, offset <= data.count - MemoryLayout<T>.size else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
         return data.withUnsafeBytes { T(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: T.self)) }
     }
     static func int(_ value: UInt64) throws -> Int {
-        guard value <= UInt64(Int.max) else { throw ListingError.limitExceeded("ZIP64 尺寸超出平台范围") }; return Int(value)
+        guard value <= UInt64(Int.max) else { throw ListingError.limitExceeded("工作簿展开后超过安全上限，请拆分后导入") }; return Int(value)
     }
     static func decodeName(_ data: Data, flags: UInt16) throws -> String {
         let cp437 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.dosLatinUS.rawValue)))
-        guard let name = String(data: data, encoding: .utf8) ?? (flags & 0x800 == 0 ? String(data: data, encoding: cp437) : nil), !name.isEmpty else { throw ListingError.invalidFile("ZIP 成员名称编码无效") }
+        guard let name = String(data: data, encoding: .utf8) ?? (flags & 0x800 == 0 ? String(data: data, encoding: cp437) : nil), !name.isEmpty else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
         return name
     }
     static func validateName(_ name: String) throws {
         let parts = name.split(separator: "/", omittingEmptySubsequences: false)
         guard !name.hasPrefix("/"), !name.contains("\\"), !name.contains(":"), !name.contains("\0"),
-              !parts.contains(".."), !parts.contains("."), !parts.dropLast().contains("") else { throw ListingError.unsafeContent("ZIP 成员含路径穿越或绝对路径") }
+              !parts.contains(".."), !parts.contains("."), !parts.dropLast().contains("") else { throw ListingError.unsafeContent("工作簿包含不安全的文件引用，已停止读取") }
     }
     func stream(_ name: String, previewRows: Int? = nil) throws -> ZipXMLStream {
-        guard let entry = entries[name], !name.hasSuffix("/") else { throw ListingError.invalidFile("工作簿缺少 \(name)") }
+        guard let entry = entries[name], !name.hasSuffix("/") else { throw ListingError.invalidFile("工作簿缺少必要内容，请重新导出") }
         let p = entry.offset
-        guard try Self.number(data, p, UInt32.self) == 0x04034b50 else { throw ListingError.invalidFile("ZIP 本地文件头无效") }
+        guard try Self.number(data, p, UInt32.self) == 0x04034b50 else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
         let flags = try Self.number(data, p + 6, UInt16.self), method = try Self.number(data, p + 8, UInt16.self)
         let nameLength = Int(try Self.number(data, p + 26, UInt16.self)), extraLength = Int(try Self.number(data, p + 28, UInt16.self))
         let start = p + 30 + nameLength + extraLength
         guard flags == entry.flags, method == entry.method, start <= centralStart, entry.compressed <= centralStart - start,
-              try Self.decodeName(data.subdata(in: p + 30..<p + 30 + nameLength), flags: flags) == name else { throw ListingError.invalidFile("ZIP 本地头与中央目录不一致或内容越界") }
-        if method == 0 && entry.compressed != entry.uncompressed { throw ListingError.invalidFile("Store 成员尺寸不一致") }
+              try Self.decodeName(data.subdata(in: p + 30..<p + 30 + nameLength), flags: flags) == name else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
+        if method == 0 && entry.compressed != entry.uncompressed { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
         return ZipXMLStream(data: data, start: start, entry: entry, budget:budget, previewRows:previewRows)
     }
 }
@@ -125,7 +125,7 @@ final class InflationBudget {
     var used = 0
     init(limit:Int) { self.limit = limit }
     func consume(_ count:Int) throws {
-        guard count <= limit-used else { throw ListingError.limitExceeded("实际读取解压量超过预算") }
+        guard count <= limit-used else { throw ListingError.limitExceeded("工作簿展开后超过安全上限，请拆分后导入") }
         used += count
     }
 }
@@ -150,14 +150,14 @@ final class ZipXMLStream: InputStream {
         status = .open
         if entry.method == 8 {
             let result = inflateInit2_(&inflater, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-            if result != Z_OK { fail(ListingError.invalidFile("无法初始化 ZIP 解压器")) } else { initialized = true }
+            if result != Z_OK { fail(ListingError.invalidFile("工作簿不完整或损坏，请重新导出")) } else { initialized = true }
         }
     }
     override func close() { if initialized { inflateEnd(&inflater); initialized = false }; if status != .error { status = .closed } }
     deinit { if initialized { inflateEnd(&inflater) } }
     private func fail(_ error: Error) { failure = error; status = .error }
     private func validate(_ buffer: UnsafeMutablePointer<UInt8>, _ count: Int, complete: Bool) throws {
-        guard count <= entry.uncompressed - outputCount else { throw ListingError.limitExceeded("ZIP 实际解压量超过声明或安全上限") }
+        guard count <= entry.uncompressed - outputCount else { throw ListingError.limitExceeded("工作簿展开后超过安全上限，请拆分后导入") }
         try budget.consume(count)
         outputCount += count
         checksum = crc32(checksum, buffer, uInt(count))
@@ -166,10 +166,10 @@ final class ZipXMLStream: InputStream {
             if byte == 0 { continue } // Also detects UTF-16/UTF-32 declarations.
             let upper = (97...122).contains(byte) ? byte - 32 : byte
             if upper == doctype[doctypeMatch] { doctypeMatch += 1 } else { doctypeMatch = upper == 60 ? 1 : 0 }
-            if doctypeMatch == doctype.count { throw ListingError.unsafeContent("XML 不允许 DOCTYPE 或外部实体") }
+            if doctypeMatch == doctype.count { throw ListingError.unsafeContent("工作簿包含不安全的文件引用，已停止读取") }
         }
         if complete {
-            guard outputCount == entry.uncompressed, cursor == entry.compressed, UInt32(checksum) == entry.crc else { throw ListingError.invalidFile("ZIP 解压长度或 CRC 校验失败") }
+            guard outputCount == entry.uncompressed, cursor == entry.compressed, UInt32(checksum) == entry.crc else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
             validated = true; status = .atEnd
         }
     }
@@ -206,10 +206,10 @@ final class ZipXMLStream: InputStream {
                     inflater.next_in = nil; inflater.next_out = nil
                     return result
                 }
-                guard result == Z_OK || result == Z_STREAM_END else { throw ListingError.invalidFile("ZIP Deflate 数据损坏或截断") }
+                guard result == Z_OK || result == Z_STREAM_END else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
                 try validate(buffer, produced, complete: result == Z_STREAM_END)
                 if produced > 0 || result == Z_STREAM_END { return visible(buffer,produced) }
-                guard available > 0 else { throw ListingError.invalidFile("ZIP Deflate 未正常结束") }
+                guard available > 0 else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
             }
         } catch { fail(error); return -1 }
     }
@@ -218,7 +218,7 @@ final class ZipXMLStream: InputStream {
         var buffer = [UInt8](repeating: 0, count: 8192)
         while status == .open { if read(&buffer, maxLength: buffer.count) < 0 { throw failure! } }
         if let failure { throw failure }
-        guard validated else { throw ListingError.invalidFile("ZIP 数据流未完成") }
+        guard validated else { throw ListingError.invalidFile("工作簿不完整或损坏，请重新导出") }
     }
 }
 
@@ -237,7 +237,7 @@ private class SpreadsheetXML: NSObject, XMLParserDelegate {
         let succeeded = parser.parse()
         if let error = stream.streamError { throw error }; if let failure { throw failure }
         if previewComplete { return }
-        guard succeeded else { throw ListingError.invalidFile("工作簿 XML 无效：\(parser.parserError?.localizedDescription ?? "未知错误")") }
+        guard succeeded else { throw ListingError.invalidFile("工作簿结构异常，请重新导出") }
         try stream.finishValidation()
     }
 }
@@ -403,9 +403,9 @@ private final class WorksheetXML: SpreadsheetXML {
                 }
                 cells[column] = ""
             } else if cellType == "s" {
-                guard let index = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)), shared.contains(index) else { reject(parser, "共享字符串引用越界"); return }; cells[column] = shared[index]
+                guard let index = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)), shared.contains(index) else { reject(parser, "部分单元格文字无法读取"); return }; cells[column] = shared[index]
             } else if cellType == "b" {
-                guard value == "0" || value == "1" else { reject(parser, "布尔单元格值无效"); return }; cells[column] = value == "1" ? "TRUE" : "FALSE"
+                guard value == "0" || value == "1" else { reject(parser, "是非值无效"); return }; cells[column] = value == "1" ? "TRUE" : "FALSE"
             } else if cellType == "e" { cells[column] = "[ExcelError] " + value }
             else if cellType == "n", dateStyles.contains(styleIndex), let serial=Double(value), serial.isFinite, abs(serial)<3_000_000 {
                 if !date1904 && serial >= 60 && serial < 61 { cells[column] = "1900-02-29" }
@@ -436,7 +436,7 @@ public enum XLSXParser {
         var stack = decoded.hasPrefix("/") ? [] : part.split(separator: "/").dropLast().map(String.init)
         for component in decoded.split(separator: "/") {
             if component == "." { continue }
-            if component == ".." { guard !stack.isEmpty else { throw ListingError.unsafeContent("工作簿关系越出 ZIP 根目录") }; stack.removeLast() }
+            if component == ".." { guard !stack.isEmpty else { throw ListingError.unsafeContent("工作簿包含不安全的文件引用，已停止读取") }; stack.removeLast() }
             else { stack.append(String(component)) }
         }
         let name = stack.joined(separator: "/"); try ListingZIP.validateName(name); return name
@@ -483,7 +483,7 @@ public enum XLSXParser {
             try Task.checkCancellation()
             guard let relation = rels.relationships[id], relation.type.hasSuffix("/worksheet"), !relation.external else { throw ListingError.unsafeContent("工作表关系缺失、类型错误或指向外部") }
             let part = try resolved(relation.target, relativeTo: workbook)
-            guard visitedParts.insert(part).inserted else { throw ListingError.unsafeContent("多个工作表重复引用同一 XML 部件") }
+            guard visitedParts.insert(part).inserted else { throw ListingError.unsafeContent("工作簿包含不安全的文件引用，已停止读取") }
             if let projection, projection[name] == nil { continue }
             let collector = SheetCollector(name: name, limits: limits)
             let parser = WorksheetXML(shared: strings, collector: collector, preview:projection == nil, projection:projection?[name],dateStyles:styles.dateStyles,date1904:book.date1904,headersOnly:headersOnly)

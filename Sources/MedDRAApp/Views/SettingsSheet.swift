@@ -184,13 +184,7 @@ struct SettingsView: View {
 
     // MARK: - AI Fallback (4 presets + memory-only API key + test/models)
     private var aiSection: some View {
-        let presets: [(Int, String)] = [
-            (0, "CMSSMK · GLM 5.3 Flash"),
-            (1, "DGX · 千问 4"),
-            (2, "Mac Studio · 本机千问 4"),
-            (3, "自定义")
-        ]
-
+        let presets = LLMPreset.builtins.enumerated().map { ($0.offset,$0.element.name) } + [(3,"自定义接口")]
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 DataReadingSurface(cornerRadius: AppPalette.radiusMD) {
@@ -285,7 +279,7 @@ struct SettingsView: View {
                                 .font(AppPalette.bodyFont(weight: .medium))
                                 .frame(width: 80, alignment: .leading)
                             SecureField("仅驻留当前内存，不写入磁盘", text: $appState.aiApiKey)
-                                .id("aiKey:\(appState.aiPresetID)")
+                                .id(appState.endpointID)
                                 .textFieldStyle(.plain)
                                 .font(AppPalette.codeFont(size: 12))
                                 .padding(.horizontal, 10)
@@ -295,7 +289,7 @@ struct SettingsView: View {
 
                             if appState.aiPresetIndex == 0 {
                                 SecondaryActionButton(title: "一键读本地 Key", form: true) {
-                                    appState.loadCMSKeyFromLocalEnvironment()
+                                    appState.resetAICredential()
                                 }
                             }
                         }

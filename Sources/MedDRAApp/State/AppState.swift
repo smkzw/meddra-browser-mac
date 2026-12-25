@@ -397,7 +397,7 @@ final class BrowseState {
 
         if !term.current && !includeNonCurrent {
             includeNonCurrent = true
-            onNotice?("已自动显示非当前术语以定位 \(term.codeText)")
+            onNotice?("已自动显示非现行术语以定位 \(term.codeText)")
         }
         let includeNC = includeNonCurrent
         let size = pageSize
@@ -862,7 +862,13 @@ final class CodingState {
     var columnOverrides: [ColumnOverride] = []
     var selectedMetaColumns: [ColumnReference] = []
 
-    var hasUnsavedHumanEdits: Bool = false
+    var codingDirty = false
+    @ObservationIgnored var otherUnsavedEdits: (() -> Bool)?
+    // WindowBridge reads this synchronously before close and termination.
+    var hasUnsavedHumanEdits: Bool {
+        get { codingDirty || session?.unsaved.value == true || otherUnsavedEdits?() == true }
+        set { codingDirty = newValue }
+    }
     var humanEditRevision: UInt64 = 0
 
     var isImporting: Bool = false
@@ -934,6 +940,7 @@ final class CodingState {
     var columnWidths: CodingColumnWidths = CodingColumnWidths()
 
     @ObservationIgnored var onContextChanged: (@MainActor () -> Void)?
+    @ObservationIgnored var supplementTask:Task<AIBatchResult,Error>?
     @ObservationIgnored var suggestTask: Task<Void, Never>?
     @ObservationIgnored var detailTask: Task<CodingRowDetail, Error>?
     @ObservationIgnored private var modelIndices = [String: Int]()
@@ -978,6 +985,8 @@ final class CodingState {
     func cancelSuggestion() {
         suggestionGeneration &+= 1
         isSuggesting = false; supplementingAI = false; suggestionProgress = nil
+        supplementTask?.cancel()
+        supplementTask = nil
         suggestTask?.cancel()
         suggestTask = nil
     }
@@ -1168,6 +1177,9 @@ final class CodingState {
         cancelBaselineComparison()
         refreshGeneration &+= 1
         session = nil
+        sortColumn = .source; sortAscending = true
+        showBatchAcceptSheet = false; showBatchNoteSheet = false; showExportSummarySheet = false
+        recodeTarget = nil; diagnosticBanner = nil; draftMismatch = nil
         rowSummaries = []; lastDelta = nil; codingTypeFilter = nil
         domainStats = [:]; domainScrollRowIDs = [:]; pendingScrollRowID = nil
         clearExtraFilters()
@@ -1283,7 +1295,7 @@ final class CodingState {
                 let isCompound = sug?.compoundAlert != nil
                 let suppressDefaultCode = isCompound && item.decision.state != .modified
                 let topHit = sug?.hits.first
-                let llt: MedDRATerm? = suppressDefaultCode ? nil : (item.decision.lltCode.flatMap { reader.term(code: $0, level: .llt) } ?? topHit?.term)
+                let llt: MedDRATerm? = suppressDefaultCode ? nil : (rows[idx].llt.flatMap { reader.term(code:$0.code,level:.llt) })
                 let pt: MedDRATerm? = suppressDefaultCode ? nil : llt.flatMap { reader.term(code: $0.parentPT, level: .pt) }
                 let soc: PrimarySOC? = suppressDefaultCode ? nil : (llt.flatMap { reader.primarySOC(for: $0) } ?? topHit?.primarySOC)
                 if let soc { socSet.insert(soc.code) }
@@ -1590,10 +1602,12 @@ final class AppState {
     var aiClient = LLMClient() {
         didSet { coding.cancelSuggestion(); Task { await oldValue.cancelAll() } }
     }
+    var taskShelf = TaskShelf()
+    var auditSuggestions:[ReviewRowID:AIRecommendation] = [:]
     var audit:AuditEngine?
     var quick:QuickCoding?
     @ObservationIgnored private var quickTask:Task<[CodingRowSummary],Error>?
-    @ObservationIgnored private var auditTask:Task<AuditEngine,Error>?
+    @ObservationIgnored var auditTask:Task<AuditEngine,Error>?
 
     func runQuick(_ text:String,domain:CodingType) async throws -> [CodingRowSummary] {
         guard let reader = activeReader, !isSwitchingRelease else { throw CodingError.superseded }
@@ -1604,6 +1618,9 @@ final class AppState {
         quickTask = task
         let result = try await task.value
         guard !task.isCancelled, activeReader === reader, quick?.session === run.session else { throw CodingError.superseded }
+        if let batch = await run.session.lastAIBatch, batch.failed > 0, quick?.session === run.session {
+            showToast(batch.message,severity:.p2)
+        }
         return result
     }
 
@@ -1614,7 +1631,12 @@ final class AppState {
         auditTask = task
         let result = try await task.value
         guard !task.isCancelled, activeReader === reader else { throw CodingError.superseded }
+        guard !result.rows.isEmpty else { throw CodingError.invalidDecision("未找到可审核的编码记录。") }
+        captureView(.audit)
+        try taskShelf.open(.audit(result),count:result.rows.count,dictionary:result.dictionary)
+        resetAudit()
         audit = result
+        auditSourceFilename = document.sourceFilename
     }
 
     private func cancelDictionaryWork() {
@@ -1692,77 +1714,75 @@ final class AppState {
     // Decision Library revision trigger
     var decisionRevision: UInt64 = 0
 
-    // AI fallback settings (API key lives strictly in memory, never persisted)
-    var aiEnabled: Bool = false { didSet { if oldValue != aiEnabled { rebuildAIClient() } } }
-    var aiPresetIndex: Int = 0 {
+    @ObservationIgnored private var resolver: CredentialResolver?
+    @ObservationIgnored private var restoringAI = true
+    private(set) var credentialSource: CredentialSource = .missing
+    private(set) var aiEnabledExplicit: Bool?
+    var aiEnabled = false {
         didSet {
-            guard oldValue != aiPresetIndex else { return }
-            aiTestStatus = nil
-            aiAvailableModels = []
+            guard !restoringAI else { return }
+            aiEnabledExplicit = aiEnabled
             rebuildAIClient()
         }
     }
-    var aiCustomName: String = "自定义端点"
-    var aiCustomURL: String = "" { didSet { if aiPresetIndex == 3 { rebuildAIClient() } } }
-    var aiCustomModel: String = ""
-    private(set) var aiPresetKeys = [String: String]()
-    var aiPresetID: String {
-        switch aiPresetIndex {
-        case 0: return "cms"
-        case 1: return "dgx"
-        case 2: return "studio"
-        default: return "custom:" + aiCustomURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    var endpointID:EndpointID = .dgx { didSet { if endpointID != oldValue { resetAICredential() } } }
+    var modelID = "qwen" { didSet { rebuildAIClient() } }
+    var effortByModel = [String:String]() { didSet { rebuildAIClient() } }
+    var aiCustomURL = "" { didSet { resetAICredential() } }
+    var aiCustomModel = "" { didSet { rebuildAIClient() } }
+    var aiApiKey = "" { didSet { rebuildAIClient() } }
+    var aiPresetIndex:Int {
+        get { EndpointID.allCases.firstIndex(of:endpointID)! }
+        set { if EndpointID.allCases.indices.contains(newValue) { endpointID = EndpointID.allCases[newValue] } }
+    }
+    private(set) var aiConfigRevision:UInt64 = 0
+    var aiPresetID:String { "\(endpointID.rawValue)-\(aiConfigRevision)" }
+    var aiTestStatus:String?
+    var aiAvailableModels = [String]()
+    var aiTesting = false
+    var lastAIBatch:AIBatchResult?
+    var currentAIPreset:LLMPreset {
+        if endpointID == .custom {
+            return LLMPreset(name:"自定义接口",baseURL:endpointID.url(custom:aiCustomURL) ?? URL(fileURLWithPath:"/"),model:aiCustomModel.trimmingCharacters(in:.whitespacesAndNewlines))
+        }
+        var preset = LLMPreset.builtins[aiPresetIndex]
+        preset.model = DGXModel.find(modelID)?.id ?? "qwen"
+        return preset
+    }
+    var credentialStatus:String {
+        if !aiApiKey.isEmpty { return "使用临时密钥" }
+        switch credentialSource {
+        case .keychainOverride: return "使用钥匙串密钥"
+        case .envFile,.environment: return "已从本机环境自动识别密钥（可覆盖）"
+        case .missing: return "未配置密钥"
+        case .permissionError: return LLMClient.Failure.permission.localizedDescription
         }
     }
-    func aiKey(for presetID: String) -> String { aiPresetKeys[presetID] ?? "" }
-    func setAIKey(_ key: String, for presetID: String) {
-        aiPresetKeys[presetID] = key.isEmpty ? nil : key
-        if presetID == aiPresetID { rebuildAIClient() }
-    }
-    var aiApiKey: String {
-        get { aiKey(for: aiPresetID) }
-        set { setAIKey(newValue, for: aiPresetID) }
-    }
-    var aiTestStatus: String? = nil
-    var aiAvailableModels: [String] = []
-    var aiTesting: Bool = false
-
-    var currentAIPreset: LLMPreset {
-        if aiPresetIndex >= 0 && aiPresetIndex < LLMPreset.builtins.count {
-            return LLMPreset.builtins[aiPresetIndex]
-        }
-        let parsed = URL(string: aiCustomURL.trimmingCharacters(in: .whitespacesAndNewlines))
-            ?? URL(string: "https://example.invalid/v1")!
-        let model = aiCustomModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        return LLMPreset(name: aiCustomName.isEmpty ? "自定义端点" : aiCustomName, baseURL: parsed, model: model.isEmpty ? "custom" : model)
-    }
-
-    var aiStatusSummary: String {
+    var aiStatusSummary:String {
         guard aiEnabled else { return "仅本地词典" }
-        guard aiClient.enabled else { return "AI 未配密钥" }
-        switch aiPresetIndex {
-        case 0: return "AI · GLM 5.3"
-        case 1: return "AI · DGX 千问 4"
-        case 2: return "AI · Studio 千问 4"
-        default: return "AI · \(currentAIPreset.model)"
-        }
+        return aiClient.enabled ? "AI · \(currentAIPreset.model)" : credentialStatus
     }
-
-    func rebuildAIClient() {
-        let trimmedKey = aiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        aiClient = LLMClient(enabled: aiEnabled, preset: currentAIPreset, apiKey: trimmedKey)
+    func resetAICredential() { aiApiKey = "" }
+    func saveAIOverride(_ key:String?) throws {
+        guard let resolver else { throw LLMClient.Failure.unavailable }
+        try resolver.setOverride(key,for:endpointID,custom:aiCustomURL)
+        resetAICredential()
     }
-
-    func loadCMSKeyFromLocalEnvironment(read: () -> String? = LLMClient.localCMSKey) {
-        if let key = read()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
-            setAIKey(key, for: "cms")
-            aiPresetIndex = 0
-            aiTestStatus = "已从本地环境读取 CMSSMK 密钥（仅驻留内存）"
-            showToast("已读取本地密钥", severity: .ok)
-        } else {
-            aiTestStatus = "未在本地环境配置中找到 ZAI_ROUTER_API_KEY"
-            showToast("未找到本地密钥", severity: .p2)
-        }
+    func confirmColdLoad(for revision:UInt64) throws {
+        guard revision == aiConfigRevision else { throw CodingError.superseded }
+        rebuildAIClient(persist:false,allowsColdLoad:true)
+    }
+    func rebuildAIClient(persist:Bool = true,allowsColdLoad:Bool = false) {
+        guard !restoringAI else { return }
+        aiConfigRevision &+= 1
+        aiTesting = false; aiTestStatus = nil; aiAvailableModels = []; lastAIBatch = nil
+        let credential = resolver?.resolve(endpointID,custom:aiCustomURL)
+        credentialSource = credential?.source ?? .missing
+        let key = aiApiKey.isEmpty ? credential?.key ?? "" : aiApiKey
+        let preset = currentAIPreset
+        aiClient = LLMClient(enabled:aiEnabled,preset:preset,apiKey:key,effort:effortByModel[preset.model],
+            permissionError:aiApiKey.isEmpty && credentialSource == .permissionError,allowsColdLoad:allowsColdLoad)
+        if persist { savePreferences() }
     }
 
     func notifyDecisionStoreChanged() {
@@ -1821,7 +1841,7 @@ final class AppState {
         coding.showExportSummarySheet || coding.showTermMatchInheritSheet || coding.draftMismatch != nil
     }
 
-    init(prefsStore: PreferencesStore = PreferencesStore(), cache: URL? = nil) {
+    init(prefsStore: PreferencesStore = PreferencesStore(), cache: URL? = nil, credentialResolver:CredentialResolver? = nil) {
         self.prefsStore = prefsStore
         let envCache = ProcessInfo.processInfo.environment["MEDDRA_CACHE_DIR"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let cache { self.cacheDirectory = cache }
@@ -1854,8 +1874,19 @@ final class AppState {
            let parsed = AppAppearance(rawValue: envApp.lowercased()) {
             self.appearance = parsed
         }
+        resolver = credentialResolver ?? (prefsStore.ephemeral ? nil : CredentialResolver())
+        endpointID = stored.endpointID
+        modelID = DGXModel.find(stored.modelID)?.id ?? "qwen"
+        effortByModel = stored.effortByModel
+        aiCustomURL = stored.customBaseURL
+        aiCustomModel = stored.customModel
+        aiEnabledExplicit = stored.aiEnabledExplicit
+        aiEnabled = aiEnabledExplicit ?? (resolver?.resolve(endpointID,custom:aiCustomURL).available == true)
+        restoringAI = false
+        rebuildAIClient(persist:false)
         cleanupOwnTempDirectory()
         refreshCacheMetrics()
+        self.coding.otherUnsavedEdits = { [weak self] in self?.hasUnsavedEdits == true }
         self.coding.onContextChanged = { [weak self] in
             self?.syncCodingInspector()
         }
@@ -2140,7 +2171,7 @@ final class AppState {
 
     // MARK: Persistence (non-sensitive UI preferences & dictionary bookmarks only)
     func savePreferences() {
-        let prefs = StoredPreferences(
+        var prefs = StoredPreferences(
             rootPaths: roots.map(Self.canonicalPath),
             lastSelectedVersion: selectedRelease?.version,
             appearance: appearance,
@@ -2155,6 +2186,12 @@ final class AppState {
             pinnedItems: pinnedItems,
             historyItems: [] // Never persist free-text search history.
         )
+        prefs.aiEnabledExplicit = aiEnabledExplicit
+        prefs.endpointID = endpointID
+        prefs.modelID = DGXModel.find(modelID)?.id ?? "qwen"
+        prefs.effortByModel = effortByModel.filter { DGXModel.find($0.key)?.efforts.contains($0.value) == true }
+        prefs.customBaseURL = EndpointID.custom.url(custom:aiCustomURL)?.absoluteString ?? ""
+        prefs.customModel = aiCustomModel
         prefsStore.save(prefs)
     }
 
@@ -2719,7 +2756,7 @@ final class AppState {
     private func deactivateActiveDictionary() {
         cancelBuild()
         cancelDictionaryWork()
-        quick = nil; audit = nil
+        quick = nil; closeCurrentAuditSession()
         coding.cancelColumnMapper()
         coding.cancelSuggestion()
         coding.cancelBaselineComparison()
@@ -2873,7 +2910,7 @@ final class AppState {
 
     private func finishActivating(release: MedDRARelease, reader: Mdx2Reader, generation: UInt64) async {
         guard buildGeneration == generation else { return }
-        quick = nil; audit = nil
+        quick = nil; closeCurrentAuditSession()
         selectedRelease = release
         pendingRelease = nil
         activeReader = reader
@@ -3229,19 +3266,19 @@ final class AppState {
 
     // MARK: Unsaved Edit Protection
     func confirmDiscardUnsavedCodingIfNeeded(actionTitle: String) -> Bool {
-        guard coding.hasUnsavedHumanEdits else { return true }
+        guard hasUnsavedEdits else { return true }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "当前批量编码有未保存的人工修改"
-        alert.informativeText = "执行「\(actionTitle)」将替换当前审阅会话，未导出或未保存草稿的人工决定会丢失。"
+        alert.messageText = "编码或审核任务有未保存的修改"
+        alert.informativeText = "执行「\(actionTitle)」后，修改仅保留在本次运行的近期任务中。退出前请保存草稿或导出完整报告。"
         alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "放弃未保存修改并继续")
+        alert.addButton(withTitle: "保留在近期任务并继续")
         return alert.runModal() == .alertSecondButtonReturn
     }
 
     // MARK: Batch Coding Operations (Sprint V2-1 Two-Stage Import + Streaming Draft + Bundle Export)
     func importListingFile() {
-        guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "导入新 Data Listing") else { return }
+        guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "导入新编码清单") else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -3253,7 +3290,7 @@ final class AppState {
             .tabSeparatedText,
             .plainText
         ]
-        panel.title = "导入 Data Listing 文件（仅本地只读解析）"
+        panel.title = "导入编码清单 文件（仅本地只读解析）"
         panel.prompt = "导入"
         if panel.runModal() == .OK, let url = panel.url {
             Task { await importListing(url: url, openMapperIfNeeded: false) }
@@ -3360,7 +3397,7 @@ final class AppState {
                 self.flushPendingMultiFileNotice()
             }
         } else {
-            guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "导入新 Data Listing") else {
+            guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "导入新编码清单") else {
                 pendingMultiFileNotice = nil
                 return
             }
@@ -3438,8 +3475,7 @@ final class AppState {
                 }.value
                 guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
                 let session = try CodingSession(listing: extraction, reader: reader)
-                self.coding.resetSessionUI()
-                self.coding.session = session
+                try self.installCoding(session,count:extraction.terms.count)
                 self.coding.codingTypeFilter = extraction.terms.first?.codingType
                 self.coding.document = nil
                 self.coding.pendingDocumentURL = nil
@@ -3449,7 +3485,7 @@ final class AppState {
                 guard self.coding.session === session, self.activeIdentity == expectedIdentity else { return }
                 self.coding.selectedTermID = self.coding.pagedRows.first?.id
                 self.syncCodingInspector()
-                self.showToast("已导入 \(extraction.terms.count) 条唯一术语（共 \(extraction.occurrenceCount) 处出现）", severity: .ok)
+                self.showToast("已导入 \(extraction.terms.count) 个不同术语（共 \(extraction.occurrenceCount) 处出现）", severity: .ok)
             } catch is CancellationError {
                 guard self.coding.importGeneration == gen else { return }
                 self.coding.isImporting = false
@@ -3457,7 +3493,7 @@ final class AppState {
                 guard self.coding.importGeneration == gen else { return }
                 self.coding.isImporting = false
                 self.coding.diagnosticBanner = (
-                    title: "导入 Data Listing 失败",
+                    title: "导入编码清单失败",
                     detail: "\(error.localizedDescription)\n请确认文件未加密、未损坏且编码列不包含 Excel 错误值（如 #N/A、#REF!）。",
                     severity: .p0
                 )
@@ -3564,11 +3600,10 @@ final class AppState {
                 }.value
                 guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
                 let session = try CodingSession(listing: extraction, reader: reader)
-                self.coding.resetSessionUI()
-                self.coding.session = session
+                try self.installCoding(session,count:extraction.terms.count)
                 self.coding.codingTypeFilter = extraction.terms.first?.codingType
                 self.coding.document = nil
-                if let pendingURL {
+                if self.coding.mapperMode != .reconfigureCurrentFile || pendingURL != nil {
                     self.coding.lastListingURL = pendingURL
                 }
                 self.coding.pendingDocumentURL = nil
@@ -3580,7 +3615,7 @@ final class AppState {
                 guard self.coding.session === session, self.activeIdentity == expectedIdentity else { return }
                 self.coding.selectedTermID = self.coding.pagedRows.first?.id
                 self.syncCodingInspector()
-                self.showToast("列映射已应用：共提取 \(extraction.terms.count) 条唯一术语", severity: .ok)
+                self.showToast("列映射已应用：共提取 \(extraction.terms.count) 个不同术语", severity: .ok)
             } catch is CancellationError {
                 guard self.coding.importGeneration == gen else { return }
                 self.coding.isImporting = false
@@ -3602,6 +3637,7 @@ final class AppState {
     func runBatchSuggestions() async {
         guard !isCodingLocked, let session = coding.session, let reader = activeReader else { return }
         let expectedIdentity = DictionaryIdentity(reader: reader)
+        lastAIBatch = nil
         coding.cancelSuggestion()
         let run = coding.suggestionGeneration
         coding.isSuggesting = true
@@ -3621,18 +3657,20 @@ final class AppState {
                 if self.aiClient.enabled {
                     self.coding.supplementingAI = true
                     defer { if self.coding.suggestionGeneration == run { self.coding.supplementingAI = false } }
-                    try await session.supplementAI(self.aiClient) { [weak self] delta,progress in
+                    let batch = try await session.supplementAI(self.aiClient) { [weak self] delta,progress in
                         guard let self, self.coding.suggestionGeneration == run,
                               self.coding.session === session, self.activeReader === reader else { return }
                         if let delta { self.coding.apply(delta,reader:reader) }
                         self.coding.suggestionProgress = UISuggestionProgress(completed:progress.completed,total:progress.total)
                     }
+                    guard self.coding.suggestionGeneration == run else { return }
+                    self.lastAIBatch = batch
                 }
                 guard self.coding.suggestionGeneration == run else { return }
                 await MainActor.run {
                     self.coding.isSuggesting = false
                     self.coding.suggestionProgress = nil
-                    self.showToast("匹配完成", severity: .ok)
+                    self.showToast(self.lastAIBatch?.message ?? "匹配完成", severity:self.lastAIBatch?.firstError == nil ? .ok : .p2)
                 }
             } catch is CancellationError {
                 if self.coding.suggestionGeneration == run, self.coding.session === session, self.activeIdentity == expectedIdentity {
@@ -3866,6 +3904,16 @@ final class AppState {
         }
     }
 
+    func acceptDisplayed(id:String,expectedLLT:UInt32) async throws {
+        guard coding.isVisible(id), !isCodingLocked, let session = coding.session, let reader = activeReader else { throw CodingError.superseded }
+        let delta = try await coding.withVisibleRows([id],session:session) {
+            try await session.acceptDisplayed(id:id,expectedLLT:expectedLLT)
+        }
+        guard coding.session === session, activeReader === reader else { throw CodingError.superseded }
+        coding.humanEditRevision &+= 1
+        coding.apply(delta,reader:reader)
+    }
+
     @discardableResult
     func requestAI(termID:String) async throws -> CodingRowDelta? {
         guard coding.isVisible(termID) else { throw CodingError.superseded }
@@ -3875,7 +3923,7 @@ final class AppState {
             try await session.requestAI(id: termID, client: client)
         }
         guard let delta = result else { return nil }
-        guard coding.session === session, reader === activeReader else { throw CodingError.superseded }
+        guard aiClient === client, coding.session === session, reader === activeReader else { throw CodingError.superseded }
         coding.apply(delta,reader:reader)
         return delta
     }
@@ -3952,7 +4000,7 @@ final class AppState {
         let ver = coding.boundDictionary?.version ?? ""
         panel.nameFieldStringValue = "\(baseName)-MedDRA-\(ver).meddra-draft.json"
         panel.allowedContentTypes = [.json]
-        panel.title = "保存受控编码审阅草稿包"
+        panel.title = "保存编码审阅草稿"
         panel.message = "草稿包不包含未勾选元数据与隐私列；请勿在备注中混入受试者个人信息。"
         if panel.runModal() == .OK, let url = panel.url {
             let uiRevision = coding.humanEditRevision
@@ -4019,8 +4067,7 @@ final class AppState {
             switch result {
             case .ready(let pack):
                 let restored = try CodingSession(draft: pack, reader: reader)
-                coding.resetSessionUI()
-                coding.session = restored
+                try installCoding(restored,count:pack.terms.count)
                 coding.codingTypeFilter = pack.terms.first?.codingType
                 coding.document = nil
                 coding.pendingDocumentURL = nil
@@ -4076,8 +4123,8 @@ final class AppState {
         guard let reader = activeReader else { return }
         do {
             let session = try CodingSession.restarting(draft: pack, reader: reader)
-            coding.resetSessionUI()
-            coding.session = session
+            try installCoding(session,count:pack.terms.count)
+            coding.lastListingURL = nil
             coding.codingTypeFilter = pack.terms.first?.codingType
             coding.document = nil
             coding.pendingDocumentURL = nil
@@ -4105,9 +4152,10 @@ final class AppState {
 
     func exportBundle(range: CodingState.ResultRange = .filtered) {
         guard let session = coding.session, verifyExportIdentity(for: session) else { return }
+        guard !coding.isSuggesting else { return }
         let ids = Set(coding.snapshotIDs(range))
         let scope = CodingScope.ids(ids)
-        let fullExport = ids.count == coding.rowSummaries.count
+        let fullExport = ids == Set(coding.rowSummaries.map(\.id))
         let panel = NSSavePanel()
         let baseName = (coding.sourceFilename as NSString).deletingPathExtension
         let ver = coding.boundDictionary?.version ?? ""
@@ -4121,7 +4169,7 @@ final class AppState {
             Task {
                 do {
                     let bundle = try await session.exportBundle(to: url,scope:scope)
-                    if fullExport { await session.markSaved(revision: bundle.revision) }
+                    if fullExport, self.coding.session === session, !self.coding.isSuggesting { await session.markSaved(revision: bundle.revision) }
                     let dirty = await session.isDirty
                     await MainActor.run {
                         guard self.coding.session === session else { return }
@@ -4143,7 +4191,6 @@ final class AppState {
         guard let session = coding.session, verifyExportIdentity(for: session) else { return }
         let ids = Set(coding.snapshotIDs(range))
         let scope = CodingScope.ids(ids)
-        let fullExport = ids.count == coding.rowSummaries.count
         let panel = NSSavePanel()
         let baseName = (coding.sourceFilename as NSString).deletingPathExtension
         let ver = coding.boundDictionary?.version ?? ""
@@ -4155,12 +4202,10 @@ final class AppState {
             let uiRevision = coding.humanEditRevision
             Task {
                 do {
-                    let exportRev = await session.itemsPage(limit: 0).revision
                     let data = try await session.exportCodedCSV(scope:scope)
                     let stillValid = await MainActor.run { self.verifyExportIdentity(for: session) }
                     guard stillValid else { return }
                     try data.write(to: url, options: .atomic)
-                    if fullExport { await session.markSaved(revision: exportRev) }
                     let dirty = await session.isDirty
                     await MainActor.run {
                         guard self.coding.session === session else { return }
@@ -4260,20 +4305,19 @@ final class AppState {
                 return
             }
             if model.isNonCurrent || model.topHit?.clinicalWarning?.type == .nonCurrentLLT || model.topHit?.term.current == false {
-                showToast("原词对应非当前 LLT，不能直接接受，请核实后人工改码 (E)", severity: .p1)
+                showToast("原词对应非现行 LLT，不能直接接受，请核实后人工改码 (E)", severity: .p1)
                 return
             }
-            guard let top = model.topHit, top.term.level == .llt && top.term.current else {
-                showToast("暂无有效当前 LLT 建议，不能一键接受", severity: .p1)
+            guard let displayed = model.displayLLT, displayed.current else {
+                showToast("暂无现行 LLT 建议，请先选码", severity: .p1)
                 return
             }
             Task {
                 guard self.activeTab == .coding, self.coding.session === session, self.coding.selectedTermID == model.id else { return }
-                await applyCodingDecision(
-                    termID: model.id,
-                    input: DecisionInput(state: .accepted, lltCode: top.term.code, ptCode: top.term.parentPT, note: model.decision.note),
-                    toastMessage: "已接受 LLT \(top.term.codeText)"
-                )
+                do {
+                    try await acceptDisplayed(id:model.id,expectedLLT:displayed.code)
+                    showToast("已确认 LLT " + displayed.codeText)
+                } catch { showToast(error.localizedDescription,severity:.p1) }
             }
         case "e":
             coding.recodeTarget = RecodeTarget(

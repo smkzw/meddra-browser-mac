@@ -62,15 +62,15 @@ public struct CodingBaseline: Sendable {
     public static func load(from url: URL) throws -> Self {
         let name = url.lastPathComponent
         guard !name.isEmpty, name.utf8.count <= 1024, !name.contains("\\") else {
-            throw ListingError.invalidFile("基线文件名无效。")
+            throw ListingError.invalidFile("上轮清单文件名无效。")
         }
         let isJSON = url.pathExtension.lowercased() == "json"
         let maxSize = isJSON ? DraftPack.maximumBytes : ImportLimits().maxUncompressedBytes
         guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0, size <= maxSize else {
-            throw ListingError.invalidFile("基线为空或超过文件大小上限。")
+            throw ListingError.invalidFile("上轮清单为空或超过文件大小上限。")
         }
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        guard data.count <= maxSize else { throw ListingError.limitExceeded("基线超过文件大小上限。") }
+        guard data.count <= maxSize else { throw ListingError.limitExceeded("上轮清单超过文件大小上限。") }
         var records = [PriorRecord]()
         var version: String?
         if isJSON {
@@ -95,16 +95,16 @@ public struct CodingBaseline: Sendable {
                 }
             }
         } else {
-            guard url.pathExtension.lowercased() == "csv" else { throw ListingError.invalidFile("请使用正式编码 CSV 或受控 JSON 草稿。") }
+            guard url.pathExtension.lowercased() == "csv" else { throw ListingError.invalidFile("请使用正式编码 CSV 或本应用保存的草稿。") }
             var header: BaselineHeader?
             try ListingParser.readDelimited(data, delimiter: nil, limits: ImportLimits()) { row in
                 if row.cells.values.allSatisfy({ $0.isEmpty }) { return }
                 guard let columns = header else { header = try BaselineHeader(row); return }
                 if let record = try columns.parse(row, version: &version) { records.append(record) }
-                guard records.count <= 100_000 else { throw ListingError.limitExceeded("基线超过 100,000 条记录。") }
+                guard records.count <= 100_000 else { throw ListingError.limitExceeded("上轮清单超过 100,000 条记录。") }
             }
         }
-        guard !records.isEmpty else { throw ListingError.invalidFile("基线为空或没有已签核的正式编码。") }
+        guard !records.isEmpty else { throw ListingError.invalidFile("上轮清单中没有已确认的正式编码。") }
         return Self(sourceName: name, dictionaryVersion: version, records: records)
     }
 }
@@ -129,7 +129,7 @@ private struct BaselineHeader {
         for i in 0..<width {
             let label = row.cells[i] ?? ""
             if native && label == CSVExporter.escapeHeader {
-                guard escapeColumn == nil else { throw ListingError.invalidFile("重复的 CSV 转义版本列。") }
+                guard escapeColumn == nil else { throw ListingError.invalidFile("上轮清单含重复的格式标识列，请重新导出。") }
                 escapeColumn = i
                 continue
             }
@@ -149,16 +149,16 @@ private struct BaselineHeader {
             if !native && ListingParser.clinicalColumns.contains(field) {
                 metadata.append((i, label))
             }
-            guard seen.insert(key).inserted else { throw ListingError.invalidFile("基线存在重复列，请核对 \(field)。") }
+            guard seen.insert(key).inserted else { throw ListingError.invalidFile("上轮清单存在重复列，请核对 \(field)。") }
             if native || aliases[key] != nil { columns[field, default: []].append(i) }
         }
         guard columns["VERBATIM"] != nil, columns["LLT_CODE"] != nil else {
-            throw ListingError.invalidFile("基线须包含 VERBATIM（或 raw_term）和 LLT_CODE。")
+            throw ListingError.invalidFile("上轮清单须包含原话列和 LLT 编码列。")
         }
     }
 
     func parse(_ row: ListingRow, version: inout String?) throws -> PriorRecord? {
-        func invalid(_ field: String) -> ListingError { .invalidFile("基线第 \(row.number) 行 \(field) 缺失、冲突或无效。") }
+        func invalid(_ field: String) -> ListingError { .invalidFile("上轮清单第 \(row.number) 行 \(field) 缺失、冲突或无效。") }
         guard width == row.cells.count else { throw invalid("列数") }
         if let escapeColumn, row.cells[escapeColumn] != CSVExporter.escapeVersion { throw invalid("CSV_ESCAPE") }
         var ambiguousEscape = false

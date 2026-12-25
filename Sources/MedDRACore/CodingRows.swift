@@ -39,8 +39,19 @@ public struct CodingName: Sendable, Equatable {
         secondary = term.zh.isEmpty ? "" : term.en
     }
 }
+public enum SourceKind: Sendable, Equatable {
+    case local, unmatched, nonCurrent, conflict, compound, ambiguous, saved, inherited, manual, aiMatch, aiSuggestion
+}
+public struct AIBatchResult: Sendable {
+    public internal(set) var matched = 0, attention = 0, skipped = 0, failed = 0
+    public internal(set) var firstError:String?
+    public var message:String {
+        "AI 匹配 \(matched) 条，待核 \(attention) 条，跳过 \(skipped) 条，失败 \(failed) 条" + (firstError.map { "。"+$0 } ?? "")
+    }
+}
 public struct CodingRowSummary: Identifiable, Equatable, Sendable {
     public let id: String, domain: CodingType, rawTerm: String, occurrenceCount: Int
+    public let sourceKind: SourceKind, reasonKind: MatchReasonKind?
     public let status: CodingStatus, risk: CodingRisk, source: String
     public let llt: CodingName?, pt: CodingName?, soc: CodingName?
     public let sameNameCodes: [UInt32], samePTDuplicateCount: Int

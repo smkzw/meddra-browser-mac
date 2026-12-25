@@ -313,9 +313,9 @@ struct QuickCodeView: View {
 
             Group {
                 if row.status == .matched {
-                    if row.source == "AI 建议" {
-                        SeverityBadge(severity: .p3, text: "AI 建议")
-                    } else if row.source == "决策库" || row.source == "沿用" {
+                    if row.sourceKind == .aiMatch {
+                        SeverityBadge(severity: .p3, text: row.source)
+                    } else if row.sourceKind == .saved || row.sourceKind == .inherited {
                         SeverityBadge(severity: .ok, text: row.source)
                     } else {
                         Text("")
@@ -327,7 +327,7 @@ struct QuickCodeView: View {
                 } else if row.status == .ignored {
                     Text("已忽略").font(AppPalette.microFont()).foregroundStyle(palette.inkTertiary)
                 } else {
-                    let cleanSource = CodingSourceDisplay.label(row.source)
+                    let cleanSource = CodingSourceDisplay.label(row)
                     SeverityBadge(severity: row.risk.severity, text: cleanSource.isEmpty ? "需关注" : cleanSource)
                 }
             }

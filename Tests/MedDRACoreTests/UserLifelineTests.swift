@@ -119,7 +119,7 @@ extension UserLifelineTests {
             } else { XCTAssertEqual(model.displayLLT?.current, false) }
             app.coding.selectedTermID = model.id
             app.handleCodingShortcut("A")
-            XCTAssertTrue(app.toast?.message.contains(model.isCompound ? "复合事件禁止" : "非当前") == true)
+            XCTAssertTrue(app.toast?.message.contains(model.isCompound ? "复合事件禁止" : "非现行") == true)
             let applied = await app.applyCodingDecision(termID: model.id, input: .init(state: .modified, lltCode: 10019211, note: "  "))
             XCTAssertFalse(applied)
             XCTAssertEqual(try row(app,text).decision.state, .pending)
