@@ -29,8 +29,10 @@ public enum DictionaryDiscovery {
         while cursor < queue.count && seen.count < max(0, maxDirectories) {
             let (url, depth) = queue[cursor]; cursor += 1
             guard depth <= maxDepth, seen.insert(url.path).inserted else { continue }
-            guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
-                  values.isDirectory == true, values.isSymbolicLink != true else { continue }
+            guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else {
+                warnings.append("无法检查路径：\(url.path)"); continue
+            }
+            guard values.isDirectory == true, values.isSymbolicLink != true else { continue }
             let children: [URL]
             do {
                 children = try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles]).sorted { $0.path < $1.path }
@@ -41,7 +43,10 @@ public enum DictionaryDiscovery {
                 let metadata = try? String(contentsOf: url.appendingPathComponent("meddra_release.asc"), encoding: .utf8)
                 let declared = metadata?.split(separator: "$", omittingEmptySubsequences: false).first.map(String.init)
                 guard let version = declared.flatMap({ inferVersion(URL(fileURLWithPath: "/" + $0)) }) ?? inferVersion(url) else { warnings.append("版本不明确：\(url.path)"); continue }
-                let source = try String(contentsOf: url.appendingPathComponent("soc.asc"), encoding: .utf8)
+                guard let source = try? String(contentsOf: url.appendingPathComponent("soc.asc"), encoding: .utf8),
+                      !source.isEmpty, fm.isReadableFile(atPath:url.appendingPathComponent("llt.asc").path) else {
+                    warnings.append("无法读取词典或 SOC 文件损坏：\(url.path)"); continue
+                }
                 let language = source.unicodeScalars.contains { (0x3400...0x9fff).contains($0.value) } ? "zh" : "en"
                 if releases[version]?[language] != nil {
                     warnings.append("同版本同语言存在多个来源：\(version) \(language) \(url.path)")
@@ -52,12 +57,14 @@ public enum DictionaryDiscovery {
                 queue += children.filter { !["node_modules", "build", ".build"].contains($0.lastPathComponent) && !fm.fileExists(atPath: $0.appendingPathComponent(".git").path) }.map { ($0, depth + 1) }
             }
         }
-        let result = try releases.keys.sorted { $0.compare($1, options: .numeric) == .orderedDescending }.map { version in
+        let result = releases.keys.sorted { $0.compare($1, options: .numeric) == .orderedDescending }.compactMap { version -> MedDRARelease? in
             let dirs = releases[version]!
             // Only associate explicit same-version synonym packages; never silently mix versions.
             let files = synonyms.filter { (inferVersion($0) == version || inferVersion($0) == nil) && ($0.lastPathComponent.lowercased().contains("chinese") || $0.lastPathComponent.lowercased().contains("english")) }.sorted { $0.path < $1.path }
-            return MedDRARelease(version: version, directories: dirs, synonymFiles: files,
-                                sourceSignature: try signature(directories: dirs, synonyms: files))
+            do {
+                return MedDRARelease(version:version,directories:dirs,synonymFiles:files,
+                                     sourceSignature:try signature(directories:dirs,synonyms:files))
+            } catch { warnings.append("无法读取词典文件属性：\(version)"); return nil }
         }
         return DiscoveryResult(releases: result, warnings: warnings, visitedDirectories: seen.count,
                                limitReached: cursor < queue.count)

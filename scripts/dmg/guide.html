@@ -2,9 +2,9 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>MedDRA 智能编码 安装与配置指引</title>
+<title>MedDRA 智能编码 2.0.0 安装与配置指引</title>
 <link rel="stylesheet" href="tokens.css">
-<!-- Printed to PDF inside the disk image. Aligned with unified Liquid Glass KV v1.0:
+<!-- Printed to PDF inside the disk image. Aligned with unified Liquid Glass KV:
      cool canvas #FBFCFD, deep cobalt blue interactive accents, zero colored edge bars (LG-02),
      no fragile white .patch version-hiding overlay. -->
 <style>
@@ -123,13 +123,13 @@ td code { white-space: nowrap; }
 </head>
 <body>
 
-<h1>MedDRA 智能编码 安装与配置指引</h1>
+<h1>MedDRA 智能编码 2.0.0 安装与配置指引</h1>
 <p class="lead">纯原生 SwiftUI + AppKit macOS 工作站（macOS 14 及以上）。安装盘不包含 MedDRA 词典数据，使用前请准备本人持有合法授权的词典目录。Windows 便携用户可继续沿用 <code>v0.3.3</code> Release。</p>
 
 <h2>一、安装</h2>
 <ol>
   <li>双击下载的 <code>meddra-browser-mac.dmg</code>，打开安装窗口。</li>
-  <li>将左侧的 <b>MedDRA 智能编码</b> 拖入右侧 <b>Applications</b>（「应用程序」）。</li>
+  <li>将左侧的 <b>MedDRA Browser Mac.app</b>（显示名称为「MedDRA 智能编码」）拖入右侧 <b>Applications</b>（「应用程序」）。</li>
   <li>前往「应用程序」双击打开。首次打开若被系统安全提示拦截，请参见第二节放行一次即可。</li>
 </ol>
 <figure>
@@ -139,8 +139,8 @@ td code { white-space: nowrap; }
       <img src="{{background}}" alt="">
       <div class="ico" style="left:50px;top:73px"><img src="{{icon}}" alt=""></div><div class="lab" style="left:70px;top:116px">MedDRA 智能编码</div>
       <div class="ico folder" style="left:300px;top:73px"></div><div class="lab" style="left:320px;top:116px">Applications</div>
-      <div class="ico" style="left:250px;top:182px"><div class="doc pdf"><span>PDF</span></div></div><div class="lab" style="left:270px;top:224px">安装与配置指引.pdf</div>
-      <div class="ico" style="left:320px;top:182px"><div class="doc loc"><span>INETLOC</span></div></div><div class="lab" style="left:340px;top:224px">放行入口.inetloc</div>
+      <div class="ico" style="left:250px;top:182px"><div class="doc pdf"><span>PDF</span></div></div><div class="lab" style="left:270px;top:224px">安装指引.pdf</div>
+      <div class="ico" style="left:320px;top:182px"><div class="doc loc"><span>WEBLOC</span></div></div><div class="lab" style="left:340px;top:224px">放行入口.webloc</div>
     </div>
   </div>
   <figcaption>安装窗口示意，窗口内四步与本文档一致。</figcaption>
@@ -155,7 +155,7 @@ td code { white-space: nowrap; }
   <div class="shot">
     <div class="dialog">
       <div class="safe"></div>
-      <div class="t">未打开“MedDRA 智能编码.app”</div>
+      <div class="t">未打开“MedDRA Browser Mac.app”</div>
       <div>Apple 无法验证此应用是否包含恶意软件。</div>
       <div class="btns"><span class="default">移到废纸篓</span><span>完成</span></div>
     </div>

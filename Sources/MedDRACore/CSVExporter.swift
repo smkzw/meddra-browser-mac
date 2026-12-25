@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 public enum CSVExporter {
     public static func neutralized(_ value: String) -> String {
@@ -18,9 +19,10 @@ public enum CSVExporter {
             return "\(reference.sheetName) · \(name) [\(reference.columnIndex + 1)]"
         }
     }
+    private static let typeLabels: [CodingType:String] = [.procedure:"手术", .other:"其他"]
     private static func base(_ snapshot: CodingSnapshot, _ item: CodingItem, _ occurrence: ListingOccurrence) -> [String] {
         [snapshot.dictionary.version, snapshot.dictionary.sourceSignature, item.decision.state.labelZh, item.term.rawTerm,
-         item.term.codingType.rawValue, snapshot.sourceFilename, occurrence.sheet, String(occurrence.column + 1), String(occurrence.row)]
+         typeLabels[item.term.codingType] ?? item.term.codingType.rawValue, snapshot.sourceFilename, occurrence.sheet, String(occurrence.column + 1), String(occurrence.row)]
     }
     private static func metadata(_ snapshot: CodingSnapshot, _ occurrence: ListingOccurrence) -> [String] {
         snapshot.selectedMetaColumns.map { reference in occurrence.metadata.first { $0.column == reference }?.value ?? "" }
@@ -76,18 +78,23 @@ public enum CSVExporter {
 }
 
 extension CSVExporter {
-    static func write(snapshot: CodingSnapshot, reader:Mdx2Reader, url:URL, exceptions:Bool) throws {
-        guard FileManager.default.createFile(atPath:url.path,contents:Data([0xef,0xbb,0xbf])) else { throw CocoaError(.fileWriteUnknown) }
+    static func write(snapshot: CodingSnapshot, reader:Mdx2Reader, url:URL, exceptions:Bool) throws -> (rows:Int, sha256:String) {
+        guard FileManager.default.createFile(atPath:url.path,contents:nil) else { throw CocoaError(.fileWriteUnknown) }
         let handle = try FileHandle(forWritingTo:url)
         defer { try? handle.close() }
-        try handle.seekToEnd()
-        var buffer = Data()
+        var buffer = Data([0xef,0xbb,0xbf]), digest = SHA256(), rows = -1 // Exclude the header.
+        func flush() throws {
+            try handle.write(contentsOf:buffer)
+            digest.update(data:buffer)
+            buffer.removeAll(keepingCapacity:true)
+        }
         func emit(_ row:[String]) throws {
-            try Task.checkCancellation(); buffer.append(line(row))
-            if buffer.count >= 65536 { try handle.write(contentsOf:buffer); buffer.removeAll(keepingCapacity:true) }
+            try Task.checkCancellation(); buffer.append(line(row)); rows += 1
+            if buffer.count >= 65536 { try flush() }
         }
         if exceptions { try exceptionRows(snapshot:snapshot,reader:reader,emit:emit) }
         else { try codedRows(snapshot:snapshot,reader:reader,emit:emit) }
-        try handle.write(contentsOf:buffer); try handle.synchronize()
+        try flush(); try handle.synchronize()
+        return (rows,digest.finalize().map { String(format:"%02x",$0) }.joined())
     }
 }

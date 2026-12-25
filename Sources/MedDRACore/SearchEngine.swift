@@ -45,7 +45,8 @@ public final class SearchEngine:Sendable {
     }
     public func search(_ query:String,options:SearchOptions=SearchOptions())->SearchResponse { search(query,options:options,split:true) }
     private func search(_ query:String,options:SearchOptions,split:Bool)->SearchResponse {
-        let plan=ClinicalLinguistics.plan(query), n=plan.normalized
+        let plan=ClinicalLinguistics.plan(query,ignoreDiacritics:options.ignoreDiacritics)
+        let n=options.ignoreDiacritics ? plan.normalized : ClinicalLinguistics.normalize(query)
         if n.isEmpty { return SearchResponse(rawQuery:query,plan:plan,hits:[],compoundAlert:nil,smqs:[]) }
         var decoded=[UInt32:MedDRATerm](), socCache=[UInt32:PrimarySOC]()
         func term(_ row:UInt32)->MedDRATerm? {
@@ -58,14 +59,20 @@ public final class SearchEngine:Sendable {
         }
         let literal=reader.table.ids("raw:"+query).compactMap{term($0)}
         let exactLLTs=literal.filter{$0.level == .llt && $0.current}
-        let segments=split && exactLLTs.isEmpty ? ClinicalLinguistics.compoundSegments(query):[]
-        var hits=[String:SearchHit]()
+        let segments=split ? ClinicalLinguistics.compoundSegments(query,reader:reader):[]
+        var hits=[String:SearchHit](), cautions=[String:ClinicalWarning]()
         let labels=["完全匹配","英美拼写与词形","临床同义与缩写","去修饰核心命中","拼音与同音纠错","包含与原话覆盖","拼写与易混淆提示","SMQ 与复合事件"]
         func offer(_ ids:[UInt32],_ score:Int,_ channel:MatchChannel,_ reason:String,_ warning:ClinicalWarning?=nil,investigations:Bool=false) {
             for id in ids {
                 guard let t=term(id),allowed(t,options) else { continue }
                 let soc=soc(t)
-                if investigations && soc?.en != "Investigations" { continue }
+                if investigations && t.primarySOC != 10022891 { continue }
+                if !options.ignoreDiacritics {
+                    let names = [t.zh,t.en].filter { !$0.isEmpty }
+                    let folded = names.contains { ClinicalLinguistics.normalize($0).contains(n) }
+                    if folded && !names.contains(where:{ ClinicalLinguistics.normalize($0,ignoreDiacritics:false).contains(plan.normalized) }) { continue }
+                }
+                if let warning { cautions[t.id]=warning }
                 let eligible=channel == .c0 && score==100 && t.level == .llt && t.current && exactLLTs.count==1 && (t.zh==query || t.en==query) && reader.term(code:t.parentPT,level:.pt) != nil && segments.isEmpty
                 let w=warning ?? (!t.current ? ClinicalWarning(type:.nonCurrentLLT,messageZh:"非当前 LLT，不能用于接受编码。"):nil)
                 let actualScore = channel == .c0 && score==100 && t.level != .llt && UInt32(query)==nil ? 99:score
@@ -112,7 +119,7 @@ public final class SearchEngine:Sendable {
                 offer(ids,isL3 ? 78:rule.tier=="L1" ? 92:91,isL3 ? .c6:.c2,"「\(query)」→「\(target)」；\(rule.note)",warning,investigations:rule.investigations==true || isTrend)
             }
         }
-        if plan.core != n && !plan.core.isEmpty {
+        if plan.core != plan.normalized && !plan.core.isEmpty {
             let exact=reader.table.ids("n:"+plan.core)
             offer(exact,89,.c3,"已去除修饰语「\(plan.removedModifiers.joined(separator:"、"))」")
             if exact.isEmpty {
@@ -175,8 +182,15 @@ public final class SearchEngine:Sendable {
             let l=min(abs($0.term.zh.count-query.count),abs($0.term.en.count-query.count)),r=min(abs($1.term.zh.count-query.count),abs($1.term.en.count-query.count))
             return l==r ? $0.term.code<$1.term.code:l<r
         }
+        // Rank by retrieval relevance, then cap confidence independently for clinical ambiguity.
+        let results = sorted.prefix(max(0,options.limit)).map { hit in
+            guard let warning = cautions[hit.term.id] else { return hit }
+            return SearchHit(term:hit.term,score:min(hit.score,78),matchChannel:hit.matchChannel,
+                matchLabelZh:hit.matchLabelZh,explanationZh:hit.explanationZh,primarySOC:hit.primarySOC,
+                clinicalWarning:warning,isEligibleForExactBatchAccept:false)
+        }
         let compound=segments.isEmpty ? nil:CompoundAlert(segments:segments.map{ s in var o=options;o.limit=3;return CompoundSegment(text:s,candidates:search(s,options:o,split:false).hits)},reasonZh:"疑似复合不良事件，请核查是否分别编码；保留全部子项。")
-        return SearchResponse(rawQuery:query,plan:plan,hits:Array(sorted.prefix(max(0,options.limit))),compoundAlert:compound,smqs:reader.searchSMQ(query,includeNonCurrent:options.includeNonCurrent))
+        return SearchResponse(rawQuery:query,plan:plan,hits:results,compoundAlert:compound,smqs:reader.searchSMQ(query,includeNonCurrent:options.includeNonCurrent))
     }
     private func containCandidates(_ n:String)->[UInt32] {
         let keys=ClinicalLinguistics.grams(n).map { "g:"+$0 }.map { ($0,reader.table.postingCount(key:$0)) }.filter { $0.1>0 }.sorted { $0.1 < $1.1 }
@@ -204,13 +218,20 @@ public final class SearchEngine:Sendable {
             for list in lists.dropFirst().prefix(3) { ids.formIntersection(list) }
             return ids
         }
-        let aCandidates=candidates(first),bCandidates=candidates(second)
-        let ids=operation == .or ? aCandidates.union(bCandidates):aCandidates
+        let conditions = [first,second].filter { needles[$0.text]?.isEmpty == false }
+        guard let primary=conditions.first else { return [] }
+        var ids=candidates(primary)
+        if conditions.count==2 && operation == .or { ids.formUnion(candidates(second)) }
         var result=[MedDRATerm]()
         for i in ids.sorted() {
             guard let t=reader.term(at:Int(i)),allowed(t,options) else { continue }
-            let a=matches(t,first),b=matches(t,second)
-            if operation == .and ? a && b:operation == .or ? a || b:a && !b { result.append(t); if result.count >= max(0,options.limit) { break } }
+            let a=matches(t,primary)
+            if conditions.count == 2 {
+                let b=matches(t,second)
+                guard operation == .and ? a && b:operation == .or ? a || b:a && !b else { continue }
+            } else if !a { continue }
+            result.append(t)
+            if result.count >= max(0,options.limit) { break }
         }
         return Array(result.prefix(max(0,options.limit)))
     }

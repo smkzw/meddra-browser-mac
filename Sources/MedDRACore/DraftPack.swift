@@ -68,7 +68,8 @@ public struct DraftPack: Codable, Sendable {
               Set(listing.selectedMetaColumns).count == listing.selectedMetaColumns.count,
               (listing.columnOverrides.map(\.reference) + listing.selectedMetaColumns).allSatisfy(validReference) else { throw CodingError.invalidDraft("草稿来源、列配置或术语数量无效。") }
         let targets = Dictionary(uniqueKeysWithValues: listing.columnOverrides.map { ($0.reference, $0.codingType) })
-        let selected = Set(listing.selectedMetaColumns)
+        let selected = Dictionary(grouping:listing.selectedMetaColumns,by: \.sheetName).mapValues { Set($0) }
+        var names = [ColumnReference:String]()
         struct Position: Hashable { let column: ColumnReference; let row: Int }
         var ids = Set<String>(), positions = Set<Position>(), sheets = Set<String>()
         for term in listing.terms {
@@ -80,13 +81,16 @@ public struct DraftPack: Codable, Sendable {
                 sheets.insert(occurrence.sheet)
                 guard validReference(reference), (1...200_000).contains(occurrence.row),
                       targets[reference] == term.codingType, positions.insert(Position(column: reference, row: occurrence.row)).inserted,
+                      occurrence.metadata.count == (selected[occurrence.sheet]?.count ?? 0),
                       Set(occurrence.metadata.map(\.column)).count == occurrence.metadata.count else { throw CodingError.invalidDraft("草稿行号、编码列或出现位置重复/不一致。") }
                 for metadata in occurrence.metadata {
-                    guard selected.contains(metadata.column), metadata.column.sheetName == occurrence.sheet,
+                    guard selected[occurrence.sheet]?.contains(metadata.column) == true,
+                          names[metadata.column] == nil || names[metadata.column] == metadata.name,
                           !metadata.name.isEmpty, metadata.name.utf8.count <= 1024,
                           !ListingParser.isSensitiveHeader(metadata.name), metadata.value.utf8.count <= 1_048_576 else {
                         throw CodingError.invalidDraft("草稿包含未勾选、跨 Sheet 或敏感隐私溯源字段。")
                     }
+                    names[metadata.column] = metadata.name
                 }
             }
         }

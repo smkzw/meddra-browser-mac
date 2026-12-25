@@ -8,11 +8,11 @@ final class HierarchySMQTests:XCTestCase {
             let d=root.appendingPathComponent("MedDRA_"+version.replacingOccurrences(of:".",with:"_")+"_"+lang)
             try FileManager.default.createDirectory(at:d,withIntermediateDirectories:true)
             let zh=lang=="Chinese"
-            var files=["soc":"10000001$\(zh ? "各类检查":"Investigations")$Inv$\n10000002$\(zh ? "胃肠系统疾病":"Gastrointestinal disorders")$Gastro$\n","hlgt":"10000010$Group$\n","hlt":"10000020$High$\n","intl_ord":"1$10000002$\n2$10000001$\n","soc_hlgt":"10000001$10000010$\n10000002$10000010$\n","hlgt_hlt":"10000010$10000020$\n"]
+            var files=["soc":"10022891$\(zh ? "各类检查":"Investigations")$Inv$\n10000002$\(zh ? "胃肠系统疾病":"Gastrointestinal disorders")$Gastro$\n","hlgt":"10000010$Group$\n","hlt":"10000020$High$\n","intl_ord":"1$10000002$\n2$10022891$\n","soc_hlgt":"10022891$10000010$\n10000002$10000010$\n","hlgt_hlt":"10000010$10000020$\n"]
             files["pt"]=terms.map{"\($0.0)$\(zh ? $0.1:$0.2)$\n"}.joined()
             files["llt"]=terms.map{"\($0.0)$\(zh ? $0.1:$0.2)$\($0.0)$$$$$$$Y$$\n"}.joined()+"10000999$Old$10000100$$$$$$$N$$\n"
             files["hlt_pt"]=terms.map{"10000020$\($0.0)$\n"}.joined()
-            files["mdhier"]=terms.map{"\($0.0)$10000020$10000010$10000001$Name$High$Group$Inv$Inv$$10000001$Y$\n"}.joined()+"10000100$10000020$10000010$10000002$Name$High$Group$Gastro$Gastro$$10000001$N$\n"
+            files["mdhier"]=terms.map{"\($0.0)$10000020$10000010$10022891$Name$High$Group$Inv$Inv$$10022891$Y$\n"}.joined()+"10000100$10000020$10000010$10000002$Name$High$Group$Gastro$Gastro$$10022891$N$\n"
             files["smq_list"]="20000001$Test SMQ$1$Description nausea$Source$Note$29.1$A$A or (B and C)$\n20000002$Inactive$1$Inactive description$Source$Note$29.1$I$N$\n20000003$Child$2$Child description$Source$Note$29.1$A$N$\n"
             files["smq_content"]="20000001$10000100$4$2$A$0$A$29.1$29.1$\n20000001$10000101$5$1$B$1$A$29.1$29.1$\n20000001$10000999$5$1$C$1$I$29.1$29.1$\n20000001$10000104$5$1$D$2$A$29.1$29.1$\n20000001$20000003$0$0$S$0$A$29.1$29.1$\n20000002$10000100$4$2$A$0$A$29.1$29.1$\n20000003$10000110$4$2$A$0$A$29.1$29.1$\n"
             for (name,text) in files { try text.write(to:d.appendingPathComponent(name+".asc"),atomically:true,encoding:.utf8) }
@@ -28,7 +28,7 @@ final class HierarchySMQTests:XCTestCase {
     }
     func testHierarchyAndSMQ() throws {
         try withReader { r in
-            XCTAssertEqual(r.roots().map(\.code),[10000002,10000001])
+            XCTAssertEqual(r.roots().map(\.code),[10000002,10022891])
             let nausea=try XCTUnwrap(r.term(code:10000100,level:.llt))
             let paths=r.paths(for:nausea)
             XCTAssertEqual(paths.count,2);XCTAssertTrue(paths[0].isPrimary);XCTAssertFalse(paths[1].isPrimary)
@@ -71,6 +71,10 @@ final class HierarchySMQTests:XCTestCase {
             var o=SearchOptions();o.levels=[.llt];o.socCodes=[10000002]
             XCTAssertEqual(e.advanced(SearchCondition("Nausea"),SearchCondition("vomiting"),operation:.not,options:o).map(\.code),[10000100])
             o.socCodes=[]
+            let exact=SearchCondition("Nausea",operation:.exact), empty=SearchCondition("  ")
+            XCTAssertEqual(e.advanced(exact,empty,operation:.and,options:o).map(\.code),[10000100])
+            XCTAssertEqual(e.advanced(empty,exact,operation:.and,options:o).map(\.code),[10000100])
+            XCTAssertTrue(e.advanced(empty,empty,operation:.and,options:o).isEmpty)
             XCTAssertEqual(e.advanced(SearchCondition("Nausea"),SearchCondition("vomiting"),operation:.and,options:o).map(\.code),[10000102])
             XCTAssertEqual(e.advanced(SearchCondition("Nausea",operation:.exact),SearchCondition("Vomiting",operation:.exact),operation:.or,options:o).count,2)
         }
@@ -84,6 +88,7 @@ final class HierarchySMQTests:XCTestCase {
         try "queasy$feeling$101$\nNausea$feeling$102$\n".write(to:mdb.appendingPathComponent("meddra_synonym_english.asc"),atomically:true,encoding:.utf8)
         let release=try XCTUnwrap(DictionaryDiscovery.scan(roots:[root]).releases.first)
         XCTAssertEqual(release.synonymFiles.count,1)
+        XCTAssertThrowsError(try Mdx2Builder.validateDestination(release:release,destination:mdb.appendingPathComponent("index.mdx2")))
         let a=root.appendingPathComponent("a.mdx2"),b=root.appendingPathComponent("b.mdx2")
         try Mdx2Builder.build(release:release,destination:a)
         try Mdx2Builder.build(release:release,destination:b)
@@ -110,7 +115,10 @@ final class HierarchySMQTests:XCTestCase {
         var options=SearchOptions();options.levels=[.llt]
         let a=SearchCondition("cafe",operation:.exact),b=SearchCondition("not-present")
         XCTAssertEqual(e.advanced(a,b,operation:.not,options:options).map(\.code),[10000889])
+        XCTAssertEqual(e.search("cafe",options:options).hits.first?.term.code,10000889)
         options.ignoreDiacritics=false
+        XCTAssertFalse(e.search("cafe",options:options).hits.contains { $0.term.code==10000889 })
+        XCTAssertEqual(e.search("CAFÉ",options:options).hits.first?.term.code,10000889)
         XCTAssertTrue(e.advanced(a,b,operation:.not,options:options).isEmpty)
     }
     func testLibraryLRUAndCancellation() async throws {

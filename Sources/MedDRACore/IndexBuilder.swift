@@ -46,7 +46,13 @@ enum IndexBuilder {
         let orderURL=base.appendingPathComponent("intl_ord.asc")
         if FileManager.default.fileExists(atPath:orderURL.path) {
             let rows=try Mdx2Builder.asciiRows(orderURL).filter{$0.count>=2}.sorted{(Int($0[0]) ?? 0)<(Int($1[0]) ?? 0)}
-            lists["roots"] = rows.compactMap{lookup["0:\($0[1])"]}
+            var seen=Set<UInt32>()
+            lists["roots"] = try rows.map { row in
+                guard let id=lookup["0:\(row[1])"], seen.insert(id).inserted else {
+                    throw MedDRAError.invalidSource("intl_ord.asc 中的 SOC 代码重复或不存在：\(row[1])")
+                }
+                return id
+            }
         } else { lists["roots"] = terms.enumerated().filter{$0.element.level == .soc}.map{UInt32($0.offset)} }
         for f in try Mdx2Builder.asciiRows(base.appendingPathComponent("mdhier.asc")) where f.count>11 {
             let path=[UInt32(f[0]) ?? 0,UInt32(f[1]) ?? 0,UInt32(f[2]) ?? 0,UInt32(f[3]) ?? 0,f[11]=="Y" ? 1:0]

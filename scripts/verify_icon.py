@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Fail closed on transparent app-icon packaging and outer-ring pixels."""
+"""Fail closed on transparent app-icon packaging and outer-ring pixels. Requires Pillow."""
 import argparse
 import json
 from pathlib import Path
 import plistlib
 import subprocess
 import tempfile
-from PIL import Image
+try:
+    from PIL import Image
+except ModuleNotFoundError as error:
+    if error.name != 'PIL':
+        raise
+    raise SystemExit('图标校验需要 Pillow，请在当前 Python 环境运行 python3 -m pip install Pillow。') from None
 
 def verify(app):
     app = Path(app)

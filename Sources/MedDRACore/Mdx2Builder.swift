@@ -99,7 +99,7 @@ public enum Mdx2Builder {
 
     static func validateDestination(release: MedDRARelease, destination: URL) throws {
         let target = destination.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.pathComponents + [destination.lastPathComponent]
-        for folder in release.directories.values {
+        for folder in Array(release.directories.values) + release.synonymFiles.map({ $0.deletingLastPathComponent() }) {
             let package = folder.lastPathComponent.lowercased() == "medascii" || folder.lastPathComponent.lowercased().hasPrefix("ascii-") ? folder.deletingLastPathComponent() : folder
             let source = package.resolvingSymlinksInPath().standardizedFileURL.pathComponents
             guard !target.starts(with: source) else {

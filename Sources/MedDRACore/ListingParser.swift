@@ -135,7 +135,7 @@ public enum ListingParser {
         let safeNames: Set<String> = ["AENAME", "ADVERSEEVENTNAME", "DISEASENAME", "PROCEDURENAME", "TERMNAME"]
         let personKey = safeNames.reduce(k) { $0.replacingOccurrences(of: $1, with: "") }
         if personKey.contains("NAME") || k.contains("INITIALS") { return true }
-        return ["姓名", "身份证", "证件号", "手机号", "电话", "住址", "地址", "邮箱", "电子邮件", "患者名", "病人名", "IDCARD", "NATIONALID", "PASSPORT", "PHONE", "MOBILE", "ADDRESS", "EMAIL", "DOB", "BIRTH", "出生日期"].contains { k.contains($0) }
+        return ["姓名", "身份证", "证件", "手机", "电话", "住址", "地址", "邮箱", "电子邮件", "患者名", "病人名", "IDCARD", "NATIONALID", "PASSPORT", "PHONE", "MOBILE", "ADDRESS", "EMAIL", "DOB", "BIRTH", "出生日期"].contains { k.contains($0) }
     }
     static func inferType(_ name: String) -> CodingType? {
         let k = key(extractOID(name) ?? name)
@@ -171,6 +171,7 @@ public enum ListingParser {
         case "csv", "tsv", "txt":
             let collector = SheetCollector(name: "Sheet1", limits: limits)
             try readDelimited(data, delimiter: ext == "tsv" ? "\t" : nil, limits: limits) { try collector.consume($0) }
+            collector.headersVerified = true
             sheets = [try collector.finish()]
         default: throw ListingError.invalidFile("仅支持 XLSX、XLSM、CSV 或 TSV 文件")
         }
@@ -198,7 +199,8 @@ public enum ListingParser {
         let projected: [ParsedSheet]
         if let data = document.workbookData {
             let columns = Dictionary(grouping: targets.map(\.reference) + metas, by: \.sheetName).mapValues { Set($0.map(\.columnIndex)) }
-            projected = try XLSXParser.read(data, limits:document.limits, projection:columns)
+            let coding = Dictionary(grouping:targets,by: \.sheetName).mapValues { Set($0.map(\.columnIndex)) }
+            projected = try XLSXParser.read(data, limits:document.limits, projection:columns, codingColumns:coding)
         } else { projected = document.sheets }
         for sheet in projected {
             for column in sheet.summary.columns { allColumns[ColumnReference(sheetName:sheet.summary.name,columnIndex:column.index)] = column }
@@ -268,23 +270,35 @@ public enum ListingParser {
             var i = data.starts(with: [0xef, 0xbb, 0xbf]) ? 3 : 0
             var delimiter: UInt8 = explicit == "\t" ? 9 : 44
             if explicit == nil {
-                var j=i,quoted=false,lineCounts:[UInt8:Int]=[9:0,44:0,59:0],records=[[UInt8:Int]]()
+                // Prefer the first recognized header over a report title. Body punctuation alone cannot select a delimiter.
+                var j=i, quoted=false, start=i, header:Int?
+                var lineCounts:[UInt8:Int]=[9:0,44:0,59:0], records=[[UInt8:Int]]()
                 while j<min(bytes.count,i+65536) && records.count<32 {
                     let byte=bytes[j]
                     if byte==34 { quoted.toggle() }
                     if !quoted {
                         if lineCounts[byte] != nil { lineCounts[byte,default:0] += 1 }
-                        if byte==10 { records.append(lineCounts);lineCounts=[9:0,44:0,59:0] }
+                        if byte==10 || byte==13 {
+                            if j>start {
+                                if header == nil, records.count<8, let line=String(bytes:bytes[start..<j],encoding:encoding) {
+                                    let fields=line.split(whereSeparator:{ ",;\t".contains($0) })
+                                    let trim=CharacterSet(charactersIn:"\" ")
+                                    if fields.contains(where:{ inferType($0.trimmingCharacters(in:trim)) != nil }) { header=records.count }
+                                }
+                                records.append(lineCounts)
+                            }
+                            start=j+1;lineCounts=[9:0,44:0,59:0]
+                        }
                     }
                     j += 1
                 }
                 if lineCounts.values.contains(where:{$0>0}) { records.append(lineCounts) }
                 func score(_ delimiter:UInt8)->Int {
-                    let counts=records.map { $0[delimiter,default:0] }.filter { $0>0 }
-                    let frequency=Dictionary(grouping:counts,by:{$0}).values.map(\.count).max() ?? 0
-                    return frequency*10000 + counts.count*100 + min(counts.reduce(0,+),99)
+                    let width=records[header ?? 0][delimiter,default:0]
+                    guard width>0 else { return 0 }
+                    return records.filter { $0[delimiter]==width }.count*65536 + width
                 }
-                delimiter=[UInt8(44),9,59].max { score($0)<score($1) } ?? 44
+                if !records.isEmpty { delimiter=[UInt8(44),9,59].max { score($0)<score($1) } ?? 44 }
             }
             var cells = [Int: String](), cell = [UInt8](), column = 0, record = 1
             var quoted = false, closedQuote = false, sawAny = false
@@ -355,30 +369,53 @@ final class SheetCollector {
             }
         }
         let best = firstRows.indices.max { score(firstRows[$0]) < score(firstRows[$1]) } ?? 0
-        var start = score(firstRows[best]) > 0 ? best : 0
-        if start > 0 && firstRows[start].cells.values.contains(where: { ListingParser.oidType($0) != nil }) && score(firstRows[start-1]) > 0 { start -= 1 }
-        headerSource = Array(firstRows.prefix(start+2))
-        let first = firstRows[start]
-        let second = start+1 < firstRows.count ? firstRows[start+1] : nil
-        let oidValues = second?.cells.values.filter { !$0.isEmpty } ?? []
-        let recognized = oidValues.filter { ListingParser.oidType(ListingParser.key($0)) != nil }
-        let doubleHeader = !recognized.isEmpty && oidValues.allSatisfy { $0.range(of: "^[A-Z][A-Z0-9_]{1,31}$", options: .regularExpression) != nil }
-        let maxColumn = max(first.cells.keys.max() ?? 0, doubleHeader ? second?.cells.keys.max() ?? 0 : 0)
-        headerRows = [first.number] + (doubleHeader ? [second!.number] : [])
+        let bestRow = score(firstRows[best]) > 0 ? best : 0
+        func hasTermOID(_ row: ListingRow) -> Bool {
+            row.cells.values.contains { ListingParser.oidType($0) != nil }
+        }
+        func isOIDRow(_ row: ListingRow) -> Bool {
+            let values = row.cells.values.filter { !$0.isEmpty }
+            if hasTermOID(row) { return true }
+            return values.contains { ListingParser.metaNames.contains($0) || ListingParser.isSensitiveHeader($0) }
+                && values.allSatisfy { $0.range(of: "^[A-Z][A-Z0-9_]{1,31}$", options: .regularExpression) != nil }
+        }
+        var end = bestRow
+        if !isOIDRow(firstRows[end]), end+1 < firstRows.count, isOIDRow(firstRows[end+1]) { end += 1 }
+        var start = end
+        if isOIDRow(firstRows[end]) {
+            while start > 0 && end-start < 2 {
+                let previous = firstRows[start-1]
+                guard previous.number+1 == firstRows[start].number,
+                      score(previous)>0 || previous.cells.values.contains(where: { ListingParser.isSensitiveHeader($0) || $0.range(of:"[一-鿿]", options:.regularExpression) != nil }) else { break }
+                start -= 1
+            }
+        }
+        headerSource = Array(firstRows.prefix(end+1))
+        let headers = firstRows[start...end]
+        // A metadata-only OID row can inherit privacy flags, but cannot promote a vendor field to a coding target.
+        let inferFromLabels = end != bestRow || hasTermOID(firstRows[end])
+        let maxColumn = headers.flatMap { $0.cells.keys }.max() ?? 0
+        headerRows = headers.map(\.number)
         columns = (0...maxColumn).map { index in
-            let name = first.cells[index].flatMap { $0.isEmpty ? nil : $0 } ?? "列\(index + 1)"
-            let oid = doubleHeader ? second?.cells[index] : (ListingParser.extractOID(name) ?? (name.range(of:"^[A-Z][A-Z0-9_]{1,31}$",options:.regularExpression) != nil ? name:nil))
-            let sensitive = ListingParser.isSensitiveHeader(name) || oid.map(ListingParser.isSensitiveHeader) == true
-            let type = sensitive ? nil : (oid.flatMap(ListingParser.inferType) ?? ListingParser.inferType(name))
-            let meta = !sensitive && (ListingParser.metaNames.contains(ListingParser.key(name)) || oid.map { ListingParser.metaNames.contains(ListingParser.key($0)) } == true)
+            let labels = headers.compactMap { $0.cells[index] }.filter { !$0.isEmpty }
+            let last = firstRows[end].cells[index] ?? ""
+            let oid = ListingParser.extractOID(last) ?? (last.range(of:"^[A-Z][A-Z0-9_]{1,31}$",options:.regularExpression) != nil ? last:nil)
+            let title = headers.dropLast().compactMap { $0.cells[index] }.filter { !$0.isEmpty }.joined(separator:" / ")
+            let name = title.isEmpty ? (labels.first ?? "列\(index + 1)") : title
+            let sensitive = labels.contains(where:ListingParser.isSensitiveHeader)
+            let referenceOnly = oid.map { ListingParser.isCodingReference($0) || ["CMTERM","MHATRT","SHREAS","MHPADESC"].contains($0) } ?? false
+            let fallback = inferFromLabels ? labels.dropLast().reversed().compactMap(ListingParser.inferType).first : nil
+            let type = sensitive || referenceOnly ? nil : (ListingParser.inferType(last) ?? fallback)
+            let meta = !sensitive && (labels.contains { ListingParser.metaNames.contains(ListingParser.key($0)) } || oid.map { ListingParser.metaNames.contains(ListingParser.key($0)) } == true)
             return ListingColumn(index: index, name: name, oid: oid, isSensitive: sensitive, suggestedCodingType: type, suggestedMetadata: meta)
         }
         privateIndices = Set(columns.filter(\.isSensitive).map(\.index))
         initialized = true
-        var dataStart = start + (doubleHeader ? 2 : 1)
+        var dataStart = end + 1
         if dataStart < firstRows.count {
             let cells = firstRows[dataStart].cells.values.filter { !$0.isEmpty }
-            if !cells.isEmpty && cells.allSatisfy({ $0.range(of:"(?i)^(单位|units?)(提示|[:： ].*)?$|^(无单位|-|%|mg|kg|mmHg|mmol/L|mg/L)$",options:.regularExpression) != nil }) {
+            let explicit = cells.contains { $0.range(of:"(?i)^(单位|units?)",options:.regularExpression) != nil }
+            if (explicit || cells.count >= 2) && cells.allSatisfy({ $0.range(of:"(?i)^(单位|units?)(提示|[:： ].*)?$|^(无单位|-|%|mg|kg|mmHg|mmol/L|mg/L)$",options:.regularExpression) != nil }) {
                 headerRows.append(firstRows[dataStart].number); dataStart += 1
             }
         }

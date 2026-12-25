@@ -171,12 +171,12 @@ public actor CodingSession {
                 exactCount += (eligible(id) ? 1:0) - (oldExact ? 1:0)
                 warningCount += (warned(id) ? 1:0) - (oldWarning ? 1:0)
             }
+            pageCache.removeAll()
             progress(SuggestionProgress(completed: min(total, offset + size), total: total))
         }
     }
     static func hasCompound(_ term: ListingTerm, reader: Mdx2Reader) -> Bool {
-        let current = reader.table.ids("raw:" + term.rawTerm).compactMap { reader.term(at: Int($0)) }.contains { $0.level == .llt && $0.current }
-        return !current && !ClinicalLinguistics.compoundSegments(term.rawTerm).isEmpty
+        !ClinicalLinguistics.compoundSegments(term.rawTerm, reader:reader).isEmpty
     }
     static func validatedCodes(llt: UInt32?, pt: UInt32?, reader: Mdx2Reader) throws -> (MedDRATerm, MedDRATerm, PrimarySOC) {
         guard let code = llt, let term = reader.term(code: code, level: .llt), term.current else { throw CodingError.invalidDecision("所选代码不是当前有效 LLT，不能正式编码。") }
@@ -280,7 +280,16 @@ extension CodingSession {
         let cached=pageCache[key]
         var indices = cached ?? listing.terms.indices.filter { index in
             let term=listing.terms[index]
-            return (filter.state == nil || decisions[term.id]?.state == filter.state) && (filter.text.isEmpty || term.rawTerm.localizedCaseInsensitiveContains(filter.text))
+            guard let decision=decisions[term.id], filter.state == nil || decision.state == filter.state else { return false }
+            if filter.text.isEmpty || term.rawTerm.localizedCaseInsensitiveContains(filter.text)
+                || term.codingType.rawValue.localizedCaseInsensitiveContains(filter.text) { return true }
+            let suggested=suggestions[term.id]?.hits.first?.term
+            if [decision.lltCode,decision.ptCode,suggested?.code].compactMap({ $0 }).contains(where:{ String($0).contains(filter.text) }) { return true }
+            let selected=decision.lltCode.flatMap { reader.term(code:$0,level:.llt) }
+            let parent=decision.ptCode.flatMap { reader.term(code:$0,level:.pt) }
+            return [selected,parent,suggested].compactMap { $0 }.contains {
+                $0.zh.localizedCaseInsensitiveContains(filter.text) || $0.en.localizedCaseInsensitiveContains(filter.text)
+            }
         }
         if cached == nil && sort == .rawTerm { indices.sort { (listing.terms[$0].rawTerm,$0) < (listing.terms[$1].rawTerm,$1) } }
         if pageCache.count > 8 { pageCache.removeAll() };pageCache[key] = indices
@@ -298,12 +307,13 @@ extension CodingSession {
     }
     public func applyBatchDecision(termIDs:[String],input:DecisionInput) throws {
         try requireCurrentDictionary()
+        guard input.state != .accepted else { throw CodingError.invalidDecision("批量接受仅限通过精确匹配核验的术语，请使用批量精确接受。") }
         guard Set(termIDs).count == termIDs.count else { throw CodingError.invalidTerm }
         var staged=[CodingDecision]()
         for id in termIDs {
             guard let term=termsByID[id] else { throw CodingError.invalidTerm }
             var llt:UInt32?,pt:UInt32?,soc:UInt32?
-            if input.state == .accepted || input.state == .modified {
+            if input.state == .modified {
                 let codes=try Self.validatedCodes(llt:input.lltCode,pt:input.ptCode,reader:reader)
                 llt=codes.0.code;pt=codes.1.code;soc=codes.2.code
             } else if input.lltCode != nil || input.ptCode != nil { throw CodingError.invalidDecision("该状态不能携带编码") }
@@ -320,9 +330,11 @@ extension CodingSession {
             let fm=FileManager.default, temp=destination.deletingLastPathComponent().appendingPathComponent(".export-"+UUID().uuidString)
             try fm.createDirectory(at:temp,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
             defer { try? fm.removeItem(at:temp) }
-            try CSVExporter.write(snapshot:frozen,reader:reader,url:temp.appendingPathComponent("coded.csv"),exceptions:false)
-            try CSVExporter.write(snapshot:frozen,reader:reader,url:temp.appendingPathComponent("exceptions.csv"),exceptions:true)
-            let manifest:[String:Any] = ["revision":revision,"terms":frozen.summary.totalTerms,"occurrences":frozen.summary.occurrenceCount,"dictionaryVersion":frozen.dictionary.version]
+            let coded = try CSVExporter.write(snapshot:frozen,reader:reader,url:temp.appendingPathComponent("coded.csv"),exceptions:false)
+            let exceptions = try CSVExporter.write(snapshot:frozen,reader:reader,url:temp.appendingPathComponent("exceptions.csv"),exceptions:true)
+            let manifest:[String:Any] = ["revision":revision,"terms":frozen.summary.totalTerms,"occurrences":frozen.summary.occurrenceCount,"dictionaryVersion":frozen.dictionary.version,
+                "sourceSignature":frozen.dictionary.sourceSignature,"codedRowCount":coded.rows,"exceptionRowCount":exceptions.rows,
+                "codedCSVSHA256":coded.sha256,"exceptionsCSVSHA256":exceptions.sha256]
             try JSONSerialization.data(withJSONObject:manifest,options:.sortedKeys).write(to:temp.appendingPathComponent("manifest.json"))
             try Task.checkCancellation();try fm.moveItem(at:temp,to:destination)
             return CodingExportBundle(directory:destination,revision:revision)

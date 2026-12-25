@@ -258,7 +258,7 @@ private final class WorkbookXML: SpreadsheetXML {
         if Self.local(elementName) == "workbookPr" { date1904 = ["1","true"].contains(attributes["date1904"] ?? "") }
         guard Self.local(elementName) == "sheet" else { return }
         guard let name = attributes["name"], let id = Self.attribute(attributes, "id"), !name.isEmpty,
-              !sheets.contains(where: { $0.0 == name || $0.1 == id }), sheets.count < limit else { reject(parser, "工作表超过 40 个或存在重复/无效名称"); return }
+              !sheets.contains(where: { $0.0 == name || $0.1 == id }), sheets.count < limit else { reject(parser, "工作表超过 \(limit) 个或存在重复/无效名称"); return }
         sheets.append((name, id))
     }
 }
@@ -284,10 +284,16 @@ private final class StringReferencesXML: SpreadsheetXML {
     init(preview:Bool,columns:Set<Int>?,headersOnly:Bool) { self.preview=preview;self.columns=columns;self.headersOnly=headersOnly }
     func parser(_ parser:XMLParser,didStartElement elementName:String,namespaceURI:String?,qualifiedName:String?,attributes:[String:String]) {
         switch Self.local(elementName) {
-        case "row": row=Int(attributes["r"] ?? "") ?? row+1;column = -1
+        case "row":
+            guard row < 200_000 else { reject(parser,"工作表行号超出范围"); return }
+            row=Int(attributes["r"] ?? "") ?? row+1; column = -1
         case "c":
             column += 1
-            if let r=attributes["r"] { column=r.prefix { $0.isASCII && $0.isLetter }.uppercased().utf8.reduce(0) { $0*26+Int($1)-64 }-1 }
+            if let r=attributes["r"] {
+                let letters=r.prefix { $0.isASCII && $0.isLetter }
+                guard !letters.isEmpty, letters.count<=3 else { reject(parser,"单元格坐标无效"); return }
+                column=letters.uppercased().utf8.reduce(0) { $0*26+Int($1)-64 }-1
+            }
             shared=attributes["t"]=="s" && (row<=32 || (!headersOnly && (columns?.contains(column) ?? true)));text=""
         case "v":capture=true
         default:break
@@ -336,6 +342,8 @@ private final class WorksheetXML: SpreadsheetXML {
     let shared: SharedStringTable, collector: SheetCollector
     let dateStyles:Set<Int>, date1904:Bool
     var styleIndex = 0
+    var codingColumns = Set<Int>()
+    var formula=false, hasCache=false, reference=""
     let headersOnly:Bool
     var merges = [(Int,Int,Int,Int)]()
     let preview: Bool
@@ -371,10 +379,12 @@ private final class WorksheetXML: SpreadsheetXML {
                 column = result - 1
             }
             guard column >= 0 && column < 16_384, seen.insert(column).inserted else { reject(parser, "单元格列号超出范围或重复"); return }
+            formula=false; hasCache=false; reference=attributes["r"] ?? "第\(row)行第\(column+1)列"
             styleIndex = Int(attributes["s"] ?? "") ?? 0
             nextColumn = column + 1; value = ""; cellType = attributes["t"] ?? "n"; inCell = true
         } else if name == "rPh" { phonetic = true }
-        else if name == "v" || name == "t" { capture = true }
+        else if name == "f" { formula = true }
+        else if name == "v" || name == "t" { capture = true; if name == "v" { hasCache=true } }
     }
     private static let dateFormatter: ISO8601DateFormatter = { let f=ISO8601DateFormatter(); f.formatOptions=[.withInternetDateTime];return f }()
     func parser(_ parser: XMLParser, foundCharacters string: String) {
@@ -386,7 +396,13 @@ private final class WorksheetXML: SpreadsheetXML {
         case "rPh": phonetic = false
         case "c":
             if row>32 && (headersOnly || projection.map { !$0.contains(column) } == true) { inCell=false;value="";return }
-            if cellType == "s" {
+            if formula && (!hasCache || value.isEmpty) {
+                if codingColumns.contains(column) {
+                    reject(parser,"工作表「\(collector.name)」\(reference) 的公式缺少缓存结果，请先在 Excel 中重新计算并保存后再导入。")
+                    return
+                }
+                cells[column] = ""
+            } else if cellType == "s" {
                 guard let index = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)), shared.contains(index) else { reject(parser, "共享字符串引用越界"); return }; cells[column] = shared[index]
             } else if cellType == "b" {
                 guard value == "0" || value == "1" else { reject(parser, "布尔单元格值无效"); return }; cells[column] = value == "1" ? "TRUE" : "FALSE"
@@ -425,7 +441,7 @@ public enum XLSXParser {
         }
         let name = stack.joined(separator: "/"); try ListingZIP.validateName(name); return name
     }
-    static func read(_ data: Data, limits: ImportLimits, projection: [String:Set<Int>]? = nil, headersOnly:Bool = false) throws -> [ParsedSheet] {
+    static func read(_ data: Data, limits: ImportLimits, projection: [String:Set<Int>]? = nil, headersOnly:Bool = false, codingColumns:[String:Set<Int>] = [:]) throws -> [ParsedSheet] {
         let zip = try ListingZIP(data, limits: limits)
         var workbook = "xl/workbook.xml"
         if zip.entries["_rels/.rels"] != nil {
@@ -471,6 +487,7 @@ public enum XLSXParser {
             if let projection, projection[name] == nil { continue }
             let collector = SheetCollector(name: name, limits: limits)
             let parser = WorksheetXML(shared: strings, collector: collector, preview:projection == nil, projection:projection?[name],dateStyles:styles.dateStyles,date1904:book.date1904,headersOnly:headersOnly)
+            parser.codingColumns = codingColumns[name] ?? []
             try parser.run(zip.stream(part,previewRows:projection == nil ? 32:nil))
             if projection != nil { collector.applyHeaderMerges(parser.merges) }
             result.append(try collector.finish(complete:projection != nil && !headersOnly))

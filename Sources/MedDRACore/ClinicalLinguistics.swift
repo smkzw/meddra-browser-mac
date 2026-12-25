@@ -48,9 +48,9 @@ public enum ClinicalLinguistics {
         return Array(Set((0..<(chars.count-1)).map { String(chars[$0...($0+1)]) })).sorted()
     }
     private static let modifierRegex = try! NSRegularExpression(pattern: "给药后|用药后|服药后|注射后|输液后|术后|餐后|活动后|右侧|左侧|双侧|单侧|多发性|局限性|弥漫性|全身性|轻度|中度|重度|轻微|明显|显著|极度|[1-4一二三四]级|grade [1-4]|一过性|偶发|偶尔|反复|间断|持续性|持续|阵发性|亚急性|急性|慢性|复发性|新发|既往|夜间|晨起|[0-9]+(?:天|小时)")
-    private static let compoundRegex = try! NSRegularExpression(pattern: "伴有|伴随|合并|伴|及|和|与|、|\\+|/|；")
-    public static func plan(_ raw: String) -> QueryPlan {
-        let n = normalize(raw)
+    private static let compoundRegex = try! NSRegularExpression(pattern: #"伴有|伴随|合并|以及|并且|[、+;；]|(?<=[一-鿿]{2})\s*/\s*(?=[一-鿿]{2})"#)
+    public static func plan(_ raw: String, ignoreDiacritics: Bool = true) -> QueryPlan {
+        let n = normalize(raw, ignoreDiacritics:ignoreDiacritics)
         let regex = modifierRegex
         let ns = n as NSString
         let matches = regex.matches(in: n, range: NSRange(location: 0,length: ns.length))
@@ -63,8 +63,22 @@ public enum ClinicalLinguistics {
         if let parts = known[text] { return parts }
         let regex = compoundRegex
         let ns = text as NSString
-        let split = regex.stringByReplacingMatches(in:text,range:NSRange(location:0,length:ns.length),withTemplate:"\n").components(separatedBy:"\n").map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
+        let split = regex.stringByReplacingMatches(in:text,range:NSRange(location:0,length:ns.length),withTemplate:"\n").components(separatedBy:"\n").map { $0.trimmingCharacters(in:.whitespaces) }.filter { $0.contains(where: \.isLetter) }
         return split.count > 1 ? split : []
+    }
+    static func compoundSegments(_ text: String, reader: Mdx2Reader) -> [String] {
+        func current(_ value: String) -> Bool {
+            reader.table.ids("raw:"+value).contains { id in
+                guard let term=reader.term(at:Int(id)) else { return false }
+                return term.current && (term.level == .llt || term.level == .pt)
+            }
+        }
+        guard !current(text) else { return [] }
+        let parts = compoundSegments(text)
+        if !parts.isEmpty { return parts }
+        // A single character may be part of a term. Require independent dictionary evidence.
+        let pair = text.split(maxSplits:1, whereSeparator:{ "伴及和与".contains($0) }).map { $0.trimmingCharacters(in:.whitespaces) }
+        return pair.count == 2 && pair.allSatisfy({ $0.count >= 2 && current($0) }) ? pair : []
     }
     /// Unrestricted Damerau-Levenshtein, including repeated edits after transposition.
     public static func distance(_ lhs: String, _ rhs: String) -> Int {

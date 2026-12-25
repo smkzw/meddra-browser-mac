@@ -89,6 +89,10 @@ final class CodingEngineTests: XCTestCase {
     func testRealDictionaryCodingRoundTrip() async throws {
         guard let path = ProcessInfo.processInfo.environment["MEDDRA_EXISTING_INDEX"] else { throw XCTSkip("Licensed dictionary index not configured") }
         let reader = try Mdx2Reader(url: URL(fileURLWithPath: path))
+        let headache = try CodingSession(listing:listing("AETERM\nHeadache\n"),reader:reader)
+        try await headache.suggestBatch()
+        let byCode = await headache.itemsPage(filter:.init(text:"10019211"))
+        XCTAssertEqual(byCode.items.map(\.rawTerm),["Headache"])
         let extraction = try listing("不良事件名称,USUBJID,AESPID,姓名\nNausea,SYNTHETIC-001,1,PRIVATE_NAME\nnausea,SYNTHETIC-002,2,PRIVATE_NAME\n恶心呕吐,SYNTHETIC-003,3,PRIVATE_NAME\nNausea,SYNTHETIC-004,4,PRIVATE_NAME\n")
         let session = try CodingSession(listing: extraction, reader: reader)
         try await session.suggestBatch(chunkSize: 2)
@@ -143,6 +147,10 @@ final class CodingEngineTests: XCTestCase {
         json["schemaVersion"] = 2; XCTAssertThrowsError(try decode(json)); json["schemaVersion"] = 1
         json["PATNAME"] = "SECRET"; XCTAssertThrowsError(try decode(json)); json.removeValue(forKey: "PATNAME")
         var terms = json["terms"] as! [[String: Any]], occurrences = terms[0]["occurrences"] as! [[String: Any]], meta = occurrences[0]["metadata"] as! [[String: Any]]
+        occurrences[0]["metadata"] = Array(meta.dropLast()); terms[0]["occurrences"] = occurrences; json["terms"] = terms
+        XCTAssertThrowsError(try decode(json))
+        meta[0]["name"] = "changed"; occurrences[0]["metadata"] = meta; terms[0]["occurrences"] = occurrences; json["terms"] = terms
+        XCTAssertThrowsError(try decode(json))
         meta[0]["name"] = "PATNAME"; occurrences[0]["metadata"] = meta; terms[0]["occurrences"] = occurrences; json["terms"] = terms
         XCTAssertThrowsError(try decode(json))
         json = try JSONSerialization.jsonObject(with: data) as! [String: Any]

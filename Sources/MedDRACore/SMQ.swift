@@ -42,40 +42,28 @@ extension Mdx2Reader {
         guard let code=val(0),let tc=val(1),let l=val(2),let s=val(3),let c=val(4),let w=val(5),let status=val(6),let cs=UnicodeScalar(c),let ss=UnicodeScalar(status) else { return nil }
         return SMQMember(smqCode:code,termCode:tc,termLevel:Int(l),scope:Int(s),category:String(cs),weight:Int(w),status:String(ss),term:l==4 ? term(code:tc,level:.pt):l==5 ? term(code:tc,level:.llt):nil)
     }
+    private func visible(_ member:SMQMember, includeNonCurrent:Bool) -> Bool {
+        if includeNonCurrent { return true }
+        guard member.status=="A", table.text("sq:\(member.smqCode):status")=="A" else { return false }
+        return member.termLevel==0 ? table.text("sq:\(member.termCode):status")=="A" : member.term?.current == true
+    }
     public func smqMembers(code: UInt32, offset:Int=0, limit:Int=50, scope:Int?=nil, category:String?=nil, includeNonCurrent:Bool=false) -> SMQMemberPage {
         guard smq(code:code,includeNonCurrent:includeNonCurrent) != nil else { return SMQMemberPage(items:[],total:0) }
         var total=0,items=[SMQMember]()
         for id in table.ids("sm:\(code)") {
-            guard let m=member(id), (includeNonCurrent || (m.status=="A" && (m.term?.current ?? true) && (m.termLevel != 0 || smq(code:m.termCode) != nil))), scope == nil || m.scope==scope, category == nil || m.category==category else { continue }
+            guard let m=member(id), visible(m,includeNonCurrent:includeNonCurrent), scope == nil || m.scope==scope, category == nil || m.category==category else { continue }
             if total>=max(0,offset) && items.count<max(0,limit) { items.append(m) };total+=1
         }
         return SMQMemberPage(items:items,total:total)
     }
     public func smqs(containing term:MedDRATerm, includeNonCurrent:Bool=false)->[SMQ] {
-        var codes=Set<UInt32>()
-        let related=term.level == .llt ? [term.code,term.parentPT]:[term.code]
-        for code in related {
-            for m in table.ids("sr:\(code)").compactMap(member) where includeNonCurrent || (m.status=="A" && (m.term?.current ?? true)) {
-                if m.termLevel==4 && (code==term.parentPT || term.level == .pt) || m.termLevel==5 && code==term.code { codes.insert(m.smqCode) }
-            }
-        }
-        if term.level == .pt {
-            for child in (row(of:term).map{table.ids("down:\($0)")} ?? []).compactMap({self.term(at:Int($0))}).filter({includeNonCurrent || $0.current}) {
-                for m in table.ids("sr:\(child.code)").compactMap(member) where includeNonCurrent || m.status=="A" { codes.insert(m.smqCode) }
-            }
-        }
-        var queue=codes.sorted(),cursor=0
-        while cursor<queue.count {
-            let child=queue[cursor];cursor+=1
-            for m in table.ids("sr:\(child)").compactMap(member) where m.termLevel==0 && (includeNonCurrent || m.status=="A") {
-                if smq(code:m.smqCode,includeNonCurrent:includeNonCurrent) != nil && codes.insert(m.smqCode).inserted { queue.append(m.smqCode) }
-            }
-        }
-        return codes.sorted().compactMap{smq(code:$0,includeNonCurrent:includeNonCurrent)}
+        let groups=smqMembershipSummaries(for:term,includeNonCurrent:includeNonCurrent).map(\.smq)
+        var seen=Set<UInt32>()
+        return groups.filter { seen.insert($0.code).inserted }.sorted { $0.code<$1.code }
     }
     public func searchSMQ(_ query:String, includeNonCurrent:Bool=false)->[SMQ] {
         let n=ClinicalLinguistics.normalize(query)
-        var memberCodes=UInt32(query).map{Set(table.ids("sr:\($0)").compactMap(member).filter{includeNonCurrent || ($0.status=="A" && ($0.term?.current ?? true))}.map(\.smqCode))} ?? []
+        var memberCodes=UInt32(query).map{Set(table.ids("sr:\($0)").compactMap(member).filter{visible($0,includeNonCurrent:includeNonCurrent)}.map(\.smqCode))} ?? []
         if let code=UInt32(query) { for term in terms(code:code) { memberCodes.formUnion(smqs(containing:term,includeNonCurrent:includeNonCurrent).map(\.code)) } }
         let grams=ClinicalLinguistics.grams(n).map{Set(table.ids("sg:"+$0))}.sorted{$0.count<$1.count}
         var possible=Set(table.ids("smqs"))
@@ -114,7 +102,7 @@ extension Mdx2Reader {
     public func smqMembershipSummaries(for term: MedDRATerm, includeNonCurrent: Bool = false) -> [SMQMembershipSummary] {
         guard includeNonCurrent || term.current else { return [] }
         return table.ids("membership:\(term.id)" + (includeNonCurrent ? "":":current")).compactMap { id in
-            guard let m = member(id), includeNonCurrent || (m.status == "A" && (m.term?.current ?? true)),
+            guard let m = member(id), visible(m,includeNonCurrent:includeNonCurrent),
                   let group = smq(code:m.smqCode,includeNonCurrent:includeNonCurrent) else { return nil }
             return SMQMembershipSummary(smq:group,scope:m.scope,category:m.category,memberCode:m.termCode,memberLevel:m.termLevel,status:m.status)
         }

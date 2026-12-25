@@ -24,10 +24,10 @@ let reader = try await library.release(release) { progress in
 
 - `DiscoveryResult`：`releases`、`warnings`、`visitedDirectories`、`limitReached`。
 - `MedDRARelease`：`version`、`directories:[String:URL]`（en/zh）、`synonymFiles`、`sourceSignature`、`isBilingual`。
-- 版本优先采用 `meddra_release.asc`，目录名为后备。同版本同语言冲突保留排序后首个来源并报告 warning。
+- 版本优先采用 `meddra_release.asc`，目录名为后备。同版本同语言冲突保留排序后首个来源并报告 warning。单个目录无法访问或 SOC 文件无法读取时，记录警告并继续扫描其他目录。
 - `signature(directories:synonyms:) throws -> String`：文件尺寸和修改时间的 SHA-256；不是内容完整性签名。基准脚本另行检查真实源文件内容 SHA-256。
 - 同级 MDB4 中文/英文文本同义词作为人工确认候选；未注明版本的 MDB4 可被读取，候选必须能解析到当前词典术语。不会把 MDB4 当作当前版本术语真源。
-- 构建器和 library 禁止缓存写入 ASCII 来源目录及识别出的 MedDRA 包目录。调用方应使用系统 Application Support/Caches，禁止使用词典总目录作缓存。
+- 构建器和 library 禁止缓存写入 ASCII 来源目录、同义词文件所在目录及识别出的 MedDRA 包目录。调用方应使用系统 Application Support/Caches，禁止使用词典总目录作缓存。
 
 ## 术语、树与路径
 
@@ -62,7 +62,7 @@ Reader：
 
 `SearchEngine(reader:)`；`search(_:options:) -> SearchResponse`。
 
-`SearchOptions` 为可修改值类型：`levels:Set<TermLevel>`（默认全部）、`socCodes:Set<UInt32>`（默认无限制，包含主/次 SOC）、`includeNonCurrent=false`、`ignoreDiacritics=true`、`limit=50`。`ignoreDiacritics` 控制高级搜索的逐条件判定；普通临床召回始终并行保留 rawQuery 和规范化通道。
+`SearchOptions` 为可修改值类型：`levels:Set<TermLevel>`（默认全部）、`socCodes:Set<UInt32>`（默认无限制，包含主/次 SOC）、`includeNonCurrent=false`、`ignoreDiacritics=true`、`limit=50`。`ignoreDiacritics` 同时控制普通检索的名称匹配与高级检索的逐条件判定。普通检索保留原词，并用规范化索引召回候选。
 
 `SearchResponse`: rawQuery、plan、hits、compoundAlert、smqs。C0–C6 在 hits 中分组排序；C7 通过独立 SMQ 集合与复合提示卡返回，不能当作单一 LLT 接受。
 
@@ -71,11 +71,11 @@ Reader：
 - C0 原始字面 LLT=100；PT 或忽略大小写=99；8 位码直达=100。
 - C1 英美拼写/词序/复数；C2 L1/L2/趋势/MDB4；C3 可逆去修饰；C4 拼音/简拼/音近；C5 包含、原话覆盖、代码片段；C6 编辑距离及 L3 核对。
 - 只有区分大小写原始字面、唯一当前 LLT、有效唯一父 PT、非复合事件满足 `isEligibleForExactBatchAccept`。代码查询、大小写归一、规则、拼音和非当前术语都不允许。
-- `ClinicalWarningType`: crossSOC、compoundAE、upcodingRisk、ambiguous、distinctPT、nonCurrentLLT；带 `messageZh`。L3 上限 78，始终提示人工核对。
-- `CompoundAlert`: reasonZh、segments；每项 text/candidates（最多 3）。原词是当前 LLT 时保留原词匹配；其他复合原话保留各子项，不生成编码决定。
+- `ClinicalWarningType`: crossSOC、compoundAE、upcodingRisk、ambiguous、distinctPT、nonCurrentLLT；带 `messageZh`。同一候选经多个通道召回时按检索相关性排序，独立保留 L3 警示，返回分数上限 78，禁止精确批量接受。检查趋势按主 SOC 代码 10022891 筛选。
+- `CompoundAlert`: reasonZh、segments；每项 text/candidates（最多 3）。整词字面命中当前 LLT 或 PT 时不拆分。中英文分号均可分隔事件，斜杠两侧须各有至少两个连续汉字。单字“伴、及、和、与”仅在两侧各至少两个字符且分别命中当前 LLT 或 PT 时拆分。拆分仅作提示。
 - `QueryPlan`: rawQuery、normalized、core、removedModifiers；合法“注射部位”等定位前缀保留。
 
-`advanced(_:_:operation:options:) -> [MedDRATerm]`：两条件 `.and/.or/.not`（NOT 为 A AND NOT B）；每个 `SearchCondition(text,operation:)` 支持 `.contains/.exact/.begins/.ends`；在中英文名称及代码上匹配，再应用层级、SOC、当前状态和变音符选项。没有全量结果总数接口，返回受 limit 限制。
+`advanced(_:_:operation:options:) -> [MedDRATerm]`：跳过空白条件，两项均空时返回空数组。两条件 `.and/.or/.not`（NOT 为 A AND NOT B）；每个 `SearchCondition(text,operation:)` 支持 `.contains/.exact/.begins/.ends`；在中英文名称及代码上匹配，再应用层级、SOC、当前状态和变音符选项。没有全量结果总数接口，返回受 limit 限制。
 
 ## 语言学与资源
 
@@ -107,9 +107,9 @@ let session = try CodingSession(listing: extraction, reader: activeReader)
 | `XLSXParser.parse(data:filename:limits:)` | XLSX/XLSM 便利入口，默认文件名 Listing.xlsx |
 | `ListingParser.extract(_:columnOverrides:selectedMetaColumns:) throws -> ListingExtraction` | 同一 document 可重复调用，无需重新读文件；nil 使用自动建议；传入数组**完整替换**，空数组表示不选任何列；无效/重复/隐私列抛错 |
 | `ListingParser.isSensitiveHeader(_:) -> Bool` | UI 可复用的隐私列判定 |
-| `ImportLimits(...)` | 可调低、不可调高：512 MiB 输入及 ZIP 总声明解压量、40 Sheet、200,000 行/Sheet（包括表头行）、20,000 唯一术语、100,000 出现次数；单元格 1 MiB，最多 16,384 列 |
+| `ImportLimits(...)` | 可调低、不可调高：512 MiB 输入及每阶段实际解压量、16 GiB ZIP 总声明解压量、256 Sheet、200,000 行/Sheet（包括表头行）、20,000 唯一术语、100,000 出现次数；单元格 1 MiB，最多 16,384 列 |
 | `ListingDocument` | `sourceFilename`、`summaries:[SheetSummary]`、`suggestedColumns:[ColumnOverride]`、`suggestedMetaColumns:[ColumnReference]`；内部持有已过滤隐私列的数据，用完释放 |
-| `SheetSummary` | `name`、`columns`、`headerRows:[Int]`、`dataRowCount` |
+| `SheetSummary` | `name`、`columns`、`headerRows:[Int]`、`dataRowCount`、`headersVerified`、`rowCountIsComplete` |
 | `ListingColumn` | `index`、`name`、`oid:String?`、`displayName`、`isSensitive`、`suggestedCodingType:CodingType?`、`suggestedMetadata`；含空列位置 |
 | `ColumnReference(sheetName:columnIndex:)` | 可 Hashable/Codable 的精确列标识 |
 | `ColumnOverride(sheetName:columnIndex:codingType:)` | 一列一种编码类型；`reference` 是对应 ColumnReference |
@@ -119,11 +119,11 @@ let session = try CodingSession(listing: extraction, reader: activeReader)
 | `ListingOccurrence` | `sheet`、`column`、`row`、`metadata:[MetadataValue]` |
 | `MetadataValue` | `column:ColumnReference`、`name`（合并表头显示名）、`value`（保留原值，例如 001） |
 
-双行表头在第 2 个非空行含已知 TERM OID（AETERM/MHTERM 等），且所有非空值符合大写英文 OID 格式时合并；`headerRows` 给出实际行号。普通 Sheet1、导出结果、CSV 不依赖 Sheet 前缀，也能识别中文不良事件、既往病史、过敏史、手术/操作名称等列。无法自动识别的表头仍可手工选择。
+CSV/TSV/TXT 解析结束时 `headersVerified` 和 `rowCountIsComplete` 均为 true，可直接提取，`prepareSelection` 原样返回。识别 OID 行后合并上方相邻标签行，任一行命中隐私特征即整列禁用。`headerRows` 给出实际行号。普通 Sheet1、导出结果、CSV 不依赖 Sheet 前缀，也能识别中文不良事件、既往病史、过敏史、手术/操作名称等列。无法自动识别的表头仍可手工选择。
 
 默认溯源支持中文项目/中心/受试者/筛选/访视/表单/行号，以及 STUDYID/SITEID/USUBJID/SUBJID/VISIT/VISITNUM/FORM/FOLDER/AESPID/MHSPID/AESTDAT/MHSTDAT。隐私判定同时检查中文表头和英文 OID；姓名/NAME/PATNAME/INITIALS、证件、手机/电话、地址/邮箱等列在形成可复用行结构前丢弃值，不能手动选回。原始输入字节与共享字符串解析缓冲在解析期间仍短暂存在；这不是对原话或备注中的自由文本个人信息做内容脱敏。UI 不应额外记录输入正文或解析缓冲。
 
-ZIP 不落盘解包，中央目录处理 Store/Deflate、ZIP64 和 data descriptor；XML 通过有上限的解压 InputStream 交给 XMLParser。拒绝 CRC/尺寸不符、截断、加密、符号链接、成员路径穿越、跨根/外部工作表关系、重复路径/工作表部件、DOCTYPE/实体声明。解析共享/内联/富文本字符串、稀疏坐标、数字与布尔值；公式只读缓存值，不运行宏或公式，不应用样式/Excel 日期显示格式。XLSM 的 VBA 内容不执行。
+ZIP 不落盘解包，中央目录处理 Store/Deflate、ZIP64 和 data descriptor；XML 通过有上限的解压 InputStream 交给 XMLParser。拒绝 CRC/尺寸不符、截断、加密、符号链接、成员路径穿越、跨根/外部工作表关系、重复路径/工作表部件、DOCTYPE/实体声明。解析共享/内联/富文本字符串、稀疏坐标、数字与布尔值；公式只读缓存值，所选编码列的公式缺少缓存时抛出含表名和坐标的 `ListingError.invalidFile`，需在 Excel 中重新计算并保存后导入。XLSM 的 VBA 内容不执行。
 
 解析、重新聚合是同步 throwing API，应在后台 Task 中执行；检查取消，不自行写文件。`ListingError`：`.invalidFile / .unsafeContent / .limitExceeded / .invalidColumn(String)`，`localizedDescription` 可直接展示。唯一术语和出现次数上限在 extract 阶段检查，超限整次提取失败，不交付截断的 Listing。
 
@@ -177,9 +177,11 @@ case .versionMismatch(let info), .signatureMismatch(let info):
 }
 ```
 
-`decodeDraftPack` 拒绝未知/缺失 Schema 字段、损坏 JSON、非法定位、重复术语或定位、未勾选/敏感元数据、数量超限以及不一致的决定结构；身份不同返回结构化预览，不自动套用决定。`.ready` 表示结构与身份通过；随后 `CodingSession(draft:reader:) throws` 再对每条已编码决定核验当前 LLT、父 PT、主 SOC 和复合边界，伪造代码无法恢复。不要绕过该构造器自行把 JSON 决定用于正式导出。
+`decodeDraftPack` 拒绝未知/缺失 Schema 字段、损坏 JSON、非法定位、重复术语或定位、未勾选/敏感元数据、同一工作表内任一出现位置缺少所选溯源列或同列名称不一致、数量超限以及不一致的决定结构；身份不同返回结构化预览，不自动套用决定。`.ready` 表示结构与身份通过；随后 `CodingSession(draft:reader:) throws` 再对每条已编码决定核验当前 LLT、父 PT、主 SOC 和复合边界，伪造代码无法恢复。不要绕过该构造器自行把 JSON 决定用于正式导出。
 
 ## 双 CSV 导出
+
+两份 CSV 的编码类型均显示为 AE、MH、CM、AH、ALR、DS、手术或其他。草稿和术语 ID 继续使用原始枚举值。
 
 两个会话方法均为 actor 隔离、throwing、返回 `Data`，只读会话，无文件副作用；UI await 后保存。两者均重新检查身份，正式编码还逐条重新校验代码。输出 UTF-8 BOM + CRLF，所有单元格双引号转义。
 
@@ -246,7 +248,7 @@ Child postings have separate current/all lists. `indexOfChild` performs binary s
 
 ### Listing workflow
 
-1. `parse` reads the directory and at most 32 worksheet rows for preview. The decompression stream itself stops, with a bounded read-ahead block. Shared-string references are collected first; only referenced strings are retained in a compact UTF-8 pool. All ZIP paths and workbook relationships are validated. Default maximum sheets: 256.
+1. For XLSX/XLSM, `parse` reads the directory and at most 32 worksheet rows for preview. The decompression stream itself stops, with a bounded read-ahead block. Shared-string references are collected first; only referenced strings are retained in a compact UTF-8 pool. All ZIP paths and workbook relationships are validated. Default maximum sheets: 256.
 2. Display candidate columns and `SheetSummary.requiresHeaderConfirmation`. `headersVerified == false` indicates that a preview has not read trailing merge metadata. `dataRowCount` is a window count unless `rowCountIsComplete` is true; do not label it a workbook total.
 3. After the user selects business sheets, call `prepareSelection` off the main actor. It fully scans only those sheets under the inflated-byte budget, reads trailing `mergeCells`, propagates header titles, re-evaluates privacy, and returns verified summaries. Reconfirm the resulting column mapping before extraction. This is the coordinator-approved deferred merge strategy; unrelated sheets are never scanned to the end for merge metadata.
 4. `extract` reads only selected sheets and retains selected term/provenance fields. It rechecks sensitive headers after merge propagation. Selected coding cells containing Excel errors produce an explicit import error rather than silently disappearing or entering coding suggestions. Date styles recognize 1900/1904 systems; Excel serial 60 is represented explicitly as its fictitious 1900-02-29 date.
@@ -258,10 +260,10 @@ ZIP declared total size is capped separately at 16 GiB. Actual decompression acr
 
 ### Coding, revisions and file ownership
 
-`CodingItemsPage` exposes `items`, `total`, and `revision`. Each `CodingItemRow` contains ID, raw term, type, occurrence count, decision, resolved LLT/PT and primary SOC; it contains no expanded occurrence array. Filter/sort index lists are cached until decisions change. `OccurrencePage` exposes bounded `items` and `total` (limit capped at 500). Obtain `session.summary` directly for incrementally maintained counts.
+`CodingItemsPage` exposes `items`, `total`, and `revision`. Each `CodingItemRow` contains ID, raw term, type, occurrence count, decision, resolved LLT/PT and primary SOC; it contains no expanded occurrence array. Text filters match the raw term, coding type, selected LLT/PT codes and names, and the top suggested LLT code and names. Changes to suggestions or decisions invalidate cached filters. `OccurrencePage` exposes bounded `items` and `total` (limit capped at 500). Obtain `session.summary` directly for incrementally maintained counts.
 
-`applyBatchDecision` validates all proposed decisions before mutating any item. `editRevision` is monotonic. `savedRevision` advances only to a revision actually written; `isDirty` compares the two. `saveDraftPack(to:)` freezes a snapshot/revision, writes term/decision records in the background, atomically replaces the destination, then marks only that revision saved. The existing save action also checks session identity and its UI edit generation before clearing its unsaved flag. Custom save integrations must capture the revision together with the saved snapshot and call `markSaved` only after success.
+`applyBatchDecision` rejects `.accepted`. Only `acceptExactMatches` can batch accept. Other batch changes are validated in full before any mutation. `editRevision` is monotonic. `savedRevision` advances only to a revision actually written; `isDirty` compares the two. `saveDraftPack(to:)` freezes a snapshot/revision, writes term/decision records in the background, atomically replaces the destination, then marks only that revision saved. The existing save action also checks session identity and its UI edit generation before clearing its unsaved flag. Custom save integrations must capture the revision together with the saved snapshot and call `markSaved` only after success.
 
-`exportBundle(to:)` requires a new destination directory. It freezes one snapshot/revision before asynchronous I/O, writes 64 KiB-buffered CSVs and a count-only manifest in a private sibling directory, then moves the complete directory to the destination. Existing bundles are never overwritten. `CodingExportBundle` exposes `directory`, `revision`, `codedCSV`, `exceptionsCSV`, and `manifest` URLs. Cancellation/failure removes the private staging directory. Export does not mark a draft saved.
+`exportBundle(to:)` requires a new destination directory. It freezes one snapshot/revision before asynchronous I/O, writes 64 KiB-buffered CSVs and a manifest with `revision`, `terms`, `occurrences`, `dictionaryVersion`, `sourceSignature`, `codedRowCount`, `exceptionRowCount`, `codedCSVSHA256` and `exceptionsCSVSHA256` in a private sibling directory, then moves the complete directory to the destination. Row counts exclude headers. Lowercase SHA-256 digests cover the exact file bytes including the BOM. Existing bundles are never overwritten. `CodingExportBundle` exposes `directory`, `revision`, `codedCSV`, `exceptionsCSV`, and `manifest` URLs. Cancellation/failure removes the private staging directory. Export does not mark a draft saved.
 
 The draft URL decoder checks size before mapping the file, frames top-level JSON and decodes terms/decisions one record at a time, retaining the resulting review model. Maximum encoded size remains 64 MiB. A single very large term record can still require memory proportional to its occurrences; this is record streaming, not an assertion of constant memory. Unknown schema fields and duplicate root fields are rejected. The older Data APIs remain source-compatible.
