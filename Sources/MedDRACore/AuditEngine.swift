@@ -75,7 +75,7 @@ public actor AuditEngine {
     public init(document: ListingDocument, reader: Mdx2Reader, sheets: Set<String>? = nil) throws {
         self.reader = reader
         dictionary = .init(reader: reader)
-        let names = sheets ?? Set(document.focusGroup.coreSheets.map(\.name))
+        let names = sheets ?? document.defaultAuditSelection()
         let verified = try ListingParser.prepareSelection(document, sheetNames: names)
         let selected = verified.summaries.filter { names.contains($0.name) }
         let projection = Dictionary(

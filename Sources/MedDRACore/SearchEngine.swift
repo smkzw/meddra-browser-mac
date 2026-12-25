@@ -3,7 +3,14 @@ import Foundation
 public enum MatchChannel: Int, Sendable, Codable, CaseIterable { case c0,c1,c2,c3,c4,c5,c6,c7 }
 public enum ClinicalWarningType:String,Sendable,Codable { case crossSOC="cross_soc",compoundAE="compound_ae",upcodingRisk="upcoding_risk",ambiguous,distinctPT="distinct_pt",nonCurrentLLT="non_current_llt" }
 public struct ClinicalWarning: Sendable, Equatable { public let type:ClinicalWarningType; public let messageZh:String }
+public enum LiteralSelection: String, Sendable {
+    case unique = "原词唯一精确匹配"
+    case ptCode = "同名现行 LLT 中与父 PT 同码"
+    case ptName = "同名现行 LLT 中与父 PT 英文名一致"
+    case stableOrder = "同一父 PT 和主 SOC 下按 LLT 代码升序选取"
+}
 public struct SearchHit: Sendable {
+    public let literalSelection: LiteralSelection?
     public let term:MedDRATerm
     public let score:Int
     public let matchChannel:MatchChannel
@@ -58,6 +65,22 @@ public final class SearchEngine:Sendable {
         options.levels.contains(t.level) && (options.includeNonCurrent || t.current) && (options.socCodes.isEmpty || options.socCodes.contains(t.primarySOC) || reader.containsSOC(term:t,codes:options.socCodes))
     }
     public func search(_ query:String,options:SearchOptions=SearchOptions())->SearchResponse { search(query,options:options,split:true) }
+    /// Resolve only literal current LLTs. English duplicates, missing hierarchy
+    /// evidence and distinct PT/SOC pairs cannot be resolved by this rule.
+    static func preferredLiteral(_ terms: [MedDRATerm], query: String, reader: Mdx2Reader) -> (term: MedDRATerm, reason: LiteralSelection)? {
+        guard let first = terms.first, !negated(query),
+              let (_, pt, soc) = try? CodingSession.validatedCodes(llt: first.code, pt: first.parentPT, reader: reader),
+              terms.allSatisfy({ $0.parentPT == pt.code && $0.primarySOC == soc.code }) else { return nil }
+        if terms.count == 1 { return (first, .unique) }
+        guard terms.allSatisfy({ $0.zh == query }) else { return nil }
+        let ordered = terms.sorted { $0.code < $1.code }
+        if let sameCode = ordered.first(where: { $0.code == pt.code }) { return (sameCode, .ptCode) }
+        if !pt.en.isEmpty, let sameName = ordered.first(where: { $0.en.lowercased() == pt.en.lowercased() }) {
+            return (sameName, .ptName)
+        }
+        return ordered.first.map { ($0, .stableOrder) }
+    }
+
     private func search(_ query:String,options:SearchOptions,split:Bool)->SearchResponse {
         let plan=ClinicalLinguistics.plan(query,ignoreDiacritics:options.ignoreDiacritics)
         let n=options.ignoreDiacritics ? plan.normalized : ClinicalLinguistics.normalize(query)
@@ -74,6 +97,7 @@ public final class SearchEngine:Sendable {
         let negated = Self.negated(n)
         let literal=reader.table.ids("raw:"+query).compactMap{term($0)}
         let exactLLTs=literal.filter{$0.level == .llt && $0.current}
+        let preferred = Self.preferredLiteral(exactLLTs, query: query, reader: reader)
         let segments=split ? ClinicalLinguistics.compoundSegments(query,reader:reader):[]
         var hits=[String:SearchHit](), cautions=[String:ClinicalWarning]()
         let labels=["完全匹配","规范化匹配","临床同义与缩写","去修饰核心命中","拼音与同音纠错","包含与原话覆盖","拼写与易混淆提示","SMQ 与复合事件"]
@@ -89,10 +113,15 @@ public final class SearchEngine:Sendable {
                 }
                 if channel != .c0 && negated && !Self.negated(t.zh) && !Self.negated(t.en) { continue }
                 if let warning { cautions[t.id]=warning }
-                let eligible=channel == .c0 && score==100 && t.level == .llt && t.current && exactLLTs.count==1 && (t.zh==query || t.en==query) && reader.term(code:t.parentPT,level:.pt) != nil && segments.isEmpty
-                let w=warning ?? (!t.current ? ClinicalWarning(type:.nonCurrentLLT,messageZh:"非现行 LLT"):nil)
+                let literalMatch = channel == .c0 && score == 100 && t.level == .llt && t.current
+                    && preferred?.term.code == t.code && (t.zh == query || t.en == query) && warning == nil && segments.isEmpty
+                let selection = literalMatch ? preferred?.reason : nil
+                // A deterministic tie-break provides a coding result, not evidence of a unique preferred LLT.
+                let eligible = selection != nil && selection != .stableOrder
+                let unresolved = channel == .c0 && score == 100 && t.level == .llt && t.current && exactLLTs.count > 1 && preferred == nil
+                let w=warning ?? (unresolved ? ClinicalWarning(type: .ambiguous, messageZh: "同名现行 LLT 的归属需核实") : nil) ?? (!t.current ? ClinicalWarning(type:.nonCurrentLLT,messageZh:"非现行 LLT"):nil)
                 let actualScore = channel == .c0 && score==100 && t.level != .llt && UInt32(query)==nil ? 99:score
-                let hit=SearchHit(term:t,score:actualScore,matchChannel:channel,matchLabelZh:labels[channel.rawValue],explanationZh:reason,primarySOC:soc,clinicalWarning:w,isEligibleForExactBatchAccept:eligible)
+                let hit=SearchHit(literalSelection:selection,term:t,score:actualScore,matchChannel:channel,matchLabelZh:labels[channel.rawValue],explanationZh:reason,primarySOC:soc,clinicalWarning:w,isEligibleForExactBatchAccept:eligible)
                 if let old=hits[t.id],old.matchChannel.rawValue<channel.rawValue || (old.matchChannel==channel && old.score>=score) { continue }
                 hits[t.id]=hit
             }
@@ -215,13 +244,16 @@ public final class SearchEngine:Sendable {
             let warning = cautions[hit.term.id]
             let weaker = !cautions.isEmpty && hit.matchChannel.rawValue > MatchChannel.c2.rawValue
             guard warning != nil || weaker else { return hit }
-            return SearchHit(term:hit.term,score:min(hit.score,warning != nil ? 78:77),matchChannel:hit.matchChannel,
+            return SearchHit(literalSelection:nil,term:hit.term,score:min(hit.score,warning != nil ? 78:77),matchChannel:hit.matchChannel,
                 matchLabelZh:hit.matchLabelZh,explanationZh:hit.explanationZh,primarySOC:hit.primarySOC,
                 clinicalWarning:warning ?? hit.clinicalWarning,isEligibleForExactBatchAccept:false)
         }.sorted {
             if $0.score != $1.score { return $0.score>$1.score }
             if $0.matchChannel != $1.matchChannel { return $0.matchChannel.rawValue<$1.matchChannel.rawValue }
             if $0.term.level != $1.term.level { return $0.term.level.rawValue>$1.term.level.rawValue }
+            if ($0.literalSelection != nil) != ($1.literalSelection != nil) {
+                return $0.literalSelection != nil
+            }
             if $0.matchChannel == .c5 {
                 let a = groupSizes[$0.term.zh,default:0], b = groupSizes[$1.term.zh,default:0]
                 if a != b { return a > b }

@@ -43,7 +43,9 @@ public struct CodingRowSummary: Identifiable, Equatable, Sendable {
     public let id: String, domain: CodingType, rawTerm: String, occurrenceCount: Int
     public let status: CodingStatus, risk: CodingRisk, source: String
     public let llt: CodingName?, pt: CodingName?, soc: CodingName?
-    public let sameNameCount: Int, change: CodingDiffCategory?
+    public let sameNameCodes: [UInt32], samePTDuplicateCount: Int
+    public var sameNameCount: Int { sameNameCodes.count }
+    public let change: CodingDiffCategory?
 }
 public struct CodingRowDetail: Sendable {
     public let summary: CodingRowSummary, item: CodingItem

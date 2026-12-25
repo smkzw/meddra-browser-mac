@@ -75,8 +75,10 @@ final class LLMClientTests: XCTestCase {
         XCTAssertGreaterThan(hits.count, 12)
         StubHTTP.reset([stream(#"{"lltCode":"10019211","confidence":0.97}"#)])
         for offline in [client(false), client(key: " ")] {
-            let result = try await offline.recommend(rawTerm: "头痛", domain: .ae, hits: hits, reader: reader)
-            XCTAssertNil(result)
+            do {
+                _ = try await offline.recommend(rawTerm: "头痛", domain: .ae, hits: hits, reader: reader)
+                XCTFail("Disabled recommendations must throw")
+            } catch LLMClient.Failure.unavailable {}
         }
         XCTAssertTrue(StubHTTP.bodies.isEmpty)
         let answer = try await client().recommend(
@@ -213,5 +215,53 @@ extension LLMClientTests {
         XCTAssertFalse(app.coding.hasUnsavedHumanEdits)
         XCTAssertFalse(app.coding.supplementingAI)
         XCTAssertFalse(app.coding.isSuggesting)
+    }
+}
+
+extension LLMClientTests {
+    func testDisabledClientRefusesAllRequestsWithConfiguredKey() async throws {
+        StubHTTP.reset([])
+        let reader = try V22Tests().licensed()
+        let offline = client(false)
+        do { _ = try await offline.models(); XCTFail() } catch LLMClient.Failure.unavailable {}
+        do { _ = try await offline.testConnection(); XCTFail() } catch LLMClient.Failure.unavailable {}
+        do {
+            _ = try await offline.recommend(rawTerm: "咳嗽", domain: .ae, hits: [], reader: reader)
+            XCTFail()
+        } catch LLMClient.Failure.unavailable {}
+        XCTAssertTrue(StubHTTP.bodies.isEmpty)
+    }
+
+    @MainActor func testInMemoryKeysFollowPresetAndCustomAddress() {
+        let root = CodingEngineTests().root()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(prefsStore: PreferencesStore(ephemeral: true), cache: root)
+        app.aiEnabled = true
+        app.aiApiKey = "fake-cms"
+        app.aiPresetIndex = 1
+        XCTAssertFalse(app.aiClient.enabled)
+        XCTAssertEqual(app.aiApiKey, "")
+        app.aiApiKey = "fake-dgx"
+        app.aiPresetIndex = 2
+        XCTAssertTrue(app.aiApiKey.isEmpty)
+        app.aiApiKey = "fake-studio"
+        app.aiPresetIndex = 3
+        app.aiCustomURL = "https://a.invalid"
+        app.aiApiKey = "fake-a"
+        app.aiCustomURL = "https://b.invalid"
+        XCTAssertFalse(app.aiClient.enabled)
+        app.aiCustomURL = "https://a.invalid"
+        XCTAssertEqual(app.aiApiKey, "fake-a")
+        app.loadCMSKeyFromLocalEnvironment { " fake-local " }
+        XCTAssertEqual(app.aiPresetID, "cms")
+        XCTAssertEqual(app.aiApiKey, "fake-local")
+        XCTAssertEqual(app.aiClient.preset, .cms)
+        XCTAssertEqual(app.aiKey(for: "studio"), "fake-studio")
+        app.aiPresetIndex = 1
+        XCTAssertEqual(app.aiApiKey, "fake-dgx")
+        app.aiEnabled = false
+        XCTAssertFalse(app.aiClient.enabled)
+        app.aiApiKey = ""
+        XCTAssertEqual(app.aiKey(for: "cms"), "fake-local")
     }
 }

@@ -26,20 +26,27 @@ final class EDCRegressionTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: temp) }
             let doc = try ListingParser.parse(url: url)
             let focus = doc.focusGroup
-            let selected = doc.suggestedColumns
+            let selected = doc.defaultCodingSelection()
+            let auditNames = doc.defaultAuditSelection()
+            XCTAssertEqual(auditNames, Set(focus.auditCoreSheets.map(\.name)))
+            XCTAssertEqual(Set(selected.map(\.sheetName)), Set(focus.codingCoreSheets.map(\.name)))
+            XCTAssertTrue(selected == focus.codingCoreSheets.flatMap(\.suggestedColumns))
+            XCTAssertFalse(selected.contains { $0.codingType == .other })
+            XCTAssertEqual(selected.count, [3,5,5,5,3,5,5,5][i])
             let core = Set(focus.coreSheets.map(\.name))
             XCTAssertTrue(focus.coreSheets.allSatisfy { !$0.isDirectory })
             XCTAssertTrue(Set(selected.map(\.sheetName)).isSubset(of: core))
             XCTAssertTrue(focus.samples.values.allSatisfy { $0.count <= 3 })
             XCTAssertEqual(focus.coreSheets.count + focus.collapsedSheets.count, doc.summaries.count)
             let verified = try ListingParser.prepareSelection(doc, sheetNames: Set(selected.map(\.sheetName)))
-            XCTAssertEqual(verified.suggestedColumns == selected, true)
-            let listing = try ListingParser.extract(verified, columnOverrides: selected, selectedMetaColumns: [])
-            XCTAssertTrue(listing.terms.allSatisfy { $0.occurrences.allSatisfy { $0.metadata.isEmpty } })
+            XCTAssertTrue(verified.defaultCodingSelection() == selected)
+            let listing = try ListingParser.extract(verified, columnOverrides: selected, selectedMetaColumns: doc.suggestedMetaColumns)
+            XCTAssertTrue(Set(listing.selectedMetaColumns) == Set(doc.suggestedMetaColumns))
             let audit = try AuditEngine(document: doc, reader: reader)
             XCTAssertEqual(Set(audit.rows.map(\.id)).count, audit.rows.count)
-            XCTAssertFalse(audit.rows.isEmpty)
-            XCTAssertTrue(audit.rows.allSatisfy { core.contains($0.id.sheet) })
+            XCTAssertEqual(audit.rows.count, [0,4,1616,4534,1195,0,0,63][i])
+            XCTAssertTrue(audit.rows.allSatisfy { auditNames.contains($0.id.sheet) })
+            XCTAssertEqual(listing.occurrenceCount, [1617,4659,1728,4534,1089,353,886,1776][i])
             total += listing.occurrenceCount
             let session = try CodingSession(listing: listing, reader: reader)
             try await session.suggestBatch()
@@ -68,7 +75,7 @@ final class EDCRegressionTests: XCTestCase {
             process.waitUntilExit()
             XCTAssertEqual(process.terminationStatus, 0, "workbook \(i)")
             print(
-                "EDC \(i) sheets=\(doc.summaries.count) core=\(core.count) positions=\(listing.occurrenceCount) audit=\(audit.rows.count) reconciliation=\(process.terminationStatus)"
+                "EDC \(i) sheets=\(doc.summaries.count) coding=\(focus.codingCoreSheets.count) auditSheets=\(auditNames.count) positions=\(listing.occurrenceCount) audit=\(audit.rows.count) reconciliation=\(process.terminationStatus)"
             )
         }
         XCTAssertEqual(total, 16642)

@@ -96,11 +96,15 @@ public actor LLMClient {
     deinit { session.invalidateAndCancel() }
 
     public static func cmsFromLocalEnvironment(enabled: Bool) -> LLMClient {
+        LLMClient(enabled: enabled, preset: .cms, apiKey: localCMSKey() ?? "")
+    }
+
+    package static func localCMSKey() -> String? {
         let file = URL.homeDirectory.appending(path: ".omp/agent/.env")
         let lines = (try? String(contentsOf: file, encoding: .utf8))?.split(whereSeparator: \.isNewline)
         let line = lines?.first { $0.hasPrefix("ZAI_ROUTER_API_KEY=") }
         let value = line?.dropFirst("ZAI_ROUTER_API_KEY=".count).trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
-        return LLMClient(enabled: enabled, preset: .cms, apiKey: value ?? "")
+        return value
     }
 
     private func acquire() async throws {
@@ -133,7 +137,7 @@ public actor LLMClient {
 
     private func request(_ path: String, body: Data? = nil) throws -> URLRequest {
         let url = preset.baseURL
-        guard !key.isEmpty, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
+        guard enabled, !key.isEmpty, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil,
             url.scheme == "https" || (url.scheme == "http" && ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host))
         else { throw Failure.unavailable }
         var req = URLRequest(url: url.appending(path: path))
@@ -194,6 +198,7 @@ public actor LLMClient {
         return (response.model, Date().timeIntervalSince(start))
     }
     private func chat(_ prompt: String) async throws -> StreamBody {
+        guard enabled else { throw Failure.unavailable }
         let ticket = epoch
         try await acquire()
         defer { release() }
@@ -239,7 +244,7 @@ public actor LLMClient {
     public func recommend(rawTerm: String, domain: CodingType, hits: [SearchHit], reader: Mdx2Reader) async throws
         -> AIRecommendation?
     {
-        guard enabled else { return nil }
+        guard enabled else { throw Failure.unavailable }
         let choices = hits.lazy.compactMap { hit -> [String: String]? in
             guard let (l, p, s) = try? CodingSession.validatedCodes(llt: hit.term.code, pt: nil, reader: reader) else {
                 return nil

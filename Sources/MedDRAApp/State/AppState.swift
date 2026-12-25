@@ -823,7 +823,18 @@ final class CodingState {
     var pendingDocumentURL: URL?
     var lastListingURL: URL?
     var mapperMode: ColumnMapperMode = .newImport
-    var session: CodingSession?
+    var session: CodingSession? {
+        didSet {
+            guard session !== oldValue else { return }
+            cancelPendingWrites()
+            rowSummaries = []
+            allRowModels = []
+            modelIndices = [:]
+            selectedRowIDs.removeAll()
+            invalidateFocus()
+            rebuildPage()
+        }
+    }
     private(set) var rowSummaries = [CodingRowSummary]()
     private(set) var lastDelta: CodingRowDelta?
     var summary: CodingSummary?
@@ -832,7 +843,7 @@ final class CodingState {
     var diffs: [String:CodingDiff] = [:]
     var diffDisplayInfos: [String: CodingDiffDisplayInfo] = [:]
     var baselineMatchMode: DiffMatchMode? = nil
-    var diffFilter: DiffFilter = .all
+    var diffFilter: DiffFilter = .all { didSet { if oldValue != diffFilter { filtersChanged() } } }
     var isComparingBaseline: Bool = false
     var isApplyingInherited: Bool = false
     var baselineDismissed: Bool = false
@@ -861,12 +872,22 @@ final class CodingState {
     var suggestionProgress: UISuggestionProgress?
 
     // Paging & multi-dimensional filtering
-    var statusFilter: CodingStatusFilter = .all
-    var statusGroupFilter: CodingStatusGroupFilter = .all
-    var codingTypeFilter: CodingType? = nil
-    var riskFilter: CodingRiskFilter = .all
-    var socFilter: UInt32? = nil
-    var tableSearch: String = ""
+    // Legacy WindowBridge input. The table and all actions read only statusGroupFilter.
+    var statusFilter: CodingStatusFilter = .all {
+        didSet {
+            switch statusFilter {
+            case .all: statusGroupFilter = .all
+            case .pending, .warningsOrCompound: statusGroupFilter = .attention
+            case .accepted, .modified: statusGroupFilter = .adjusted
+            case .rejected, .querySplit: statusGroupFilter = .queryOrIgnored
+            }
+        }
+    }
+    var statusGroupFilter: CodingStatusGroupFilter = .all { didSet { if oldValue != statusGroupFilter { filtersChanged() } } }
+    var codingTypeFilter: CodingType? = nil { didSet { if oldValue != codingTypeFilter { filtersChanged() } } }
+    var riskFilter: CodingRiskFilter = .all { didSet { if oldValue != riskFilter { filtersChanged() } } }
+    var socFilter: UInt32? = nil { didSet { if oldValue != socFilter { filtersChanged() } } }
+    var tableSearch: String = "" { didSet { if oldValue != tableSearch { filtersChanged() } } }
     var sortColumn: CodingSortColumn = .source
     var sortAscending: Bool = true
     var currentPage: Int = 0
@@ -882,7 +903,15 @@ final class CodingState {
     var tableStructureToken: UInt64 = 0
 
     // Multi-selection & inline expansion
-    var selectedTermID: String?
+    var selectedTermID: String? {
+        didSet {
+            guard oldValue != selectedTermID else { return }
+            cancelDetail()
+            inspectorOwnerTermID = nil
+            inspectorIsExplicitCandidate = false
+            onContextChanged?()
+        }
+    }
     var selectedRowIDs: Set<String> = []
     var lastClickedRowID: String?
     var expandedOccurrenceIDs: Set<String> = []
@@ -906,14 +935,14 @@ final class CodingState {
 
     @ObservationIgnored var onContextChanged: (@MainActor () -> Void)?
     @ObservationIgnored var suggestTask: Task<Void, Never>?
-    @ObservationIgnored var pageTask: Task<Void, Never>?
+    @ObservationIgnored var detailTask: Task<CodingRowDetail, Error>?
+    @ObservationIgnored private var modelIndices = [String: Int]()
     @ObservationIgnored var activeImportTask: Task<Void, Never>?
     @ObservationIgnored var baselineTask: Task<Void, Never>?
     @ObservationIgnored var baselineClearTask: Task<Void, Never>?
     @ObservationIgnored var baselineGeneration: UInt64 = 0
     @ObservationIgnored var importGeneration: UInt64 = 0
     @ObservationIgnored private var refreshGeneration: UInt64 = 0
-    @ObservationIgnored private var pageGeneration: UInt64 = 0
     @ObservationIgnored private var suggestionMap: [String: SearchResponse] = [:]
     @ObservationIgnored private var allRowModels: [CodingRowDisplayModel] = []
 
@@ -923,7 +952,7 @@ final class CodingState {
     var activeExtraFilterCount: Int {
         var count = 0
         if diffFilter != .all { count += 1 }
-        if statusFilter != .all { count += 1 }
+        if statusGroupFilter != .all { count += 1 }
         if codingTypeFilter != nil { count += 1 }
         if riskFilter != .all { count += 1 }
         if socFilter != nil { count += 1 }
@@ -933,11 +962,11 @@ final class CodingState {
 
     var selectedModel: CodingRowDisplayModel? {
         guard let id = selectedTermID else { return nil }
-        return pagedRows.first(where: { $0.id == id })
+        return isVisible(id) ? displayModel(for: id) : nil
     }
 
     var hasExportableCodedRows: Bool {
-        return rowSummaries.contains { $0.status.exportable && (codingTypeFilter == nil || codingTypeFilter == $0.domain) }
+        filteredRowSummaries().contains { $0.status.exportable }
     }
 
     func suggestion(for termID: String) -> SearchResponse? {
@@ -1023,31 +1052,45 @@ final class CodingState {
         rowSummaries.reduce(0) { $0 + ($1.status == .attention ? 1 : 0) }
     }
 
-    func filteredRowSummaries() -> [CodingRowSummary] {
-        let q = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let filtered = rowSummaries.filter { row in
-            if let domain = codingTypeFilter, row.domain != domain { return false }
-            if !statusGroupFilter.matches(row.status) { return false }
-            if diffFilter != .all {
-                let diff = diffs[row.id]
-                if diffFilter == .changesOnly {
-                    if let diff, diff.category == .unchangedInherited && (row.status == .matched || row.status == .adjusted) { return false }
-                } else if diff?.category.rawValue != diffFilter.rawValue {
-                    return false
-                }
-            }
-            if !q.isEmpty {
-                let hitRaw = row.rawTerm.localizedCaseInsensitiveContains(q)
-                let hitDomain = row.domain.rawValue.localizedCaseInsensitiveContains(q)
-                let hitCode = [row.llt?.code, row.pt?.code, row.soc?.code].compactMap { $0 }.contains { String($0).contains(q) }
-                let hitName = [row.llt, row.pt, row.soc].compactMap { $0 }.contains {
-                    $0.primary.localizedCaseInsensitiveContains(q) || $0.secondary.localizedCaseInsensitiveContains(q)
-                }
-                let hitSource = row.source.localizedCaseInsensitiveContains(q)
-                if !(hitRaw || hitDomain || hitCode || hitName || hitSource) { return false }
-            }
-            return true
+    private func matches(_ row: CodingRowSummary, query q: String) -> Bool {
+        guard let model = displayModel(for: row.id),
+              codingTypeFilter == nil || row.domain == codingTypeFilter,
+              statusGroupFilter.matches(row.status),
+              socFilter == nil || row.soc?.code == socFilter,
+              diffFilter.matches(diffs[row.id], decision: model.decision) else { return false }
+        switch riskFilter {
+        case .all: break
+        case .compound: if !model.isCompound { return false }
+        case .crossSOC: if !model.warningTypes.contains(.crossSOC) { return false }
+        case .nonCurrent: if !model.isNonCurrent { return false }
+        case .ambiguous:
+            if !model.warningTypes.contains(where: { [.ambiguous, .upcodingRisk, .distinctPT].contains($0) }) { return false }
+        case .eligibleExact: if !model.isEligibleForExact { return false }
         }
+        if !q.isEmpty {
+            let hitRaw = row.rawTerm.localizedCaseInsensitiveContains(q)
+            let hitDomain = row.domain.rawValue.localizedCaseInsensitiveContains(q)
+            let hitCode = [row.llt?.code, row.pt?.code, row.soc?.code].compactMap { $0 }.contains { String($0).contains(q) }
+            let hitName = [row.llt, row.pt, row.soc].compactMap { $0 }.contains {
+                $0.primary.localizedCaseInsensitiveContains(q) || $0.secondary.localizedCaseInsensitiveContains(q)
+            }
+            let hitSource = row.source.localizedCaseInsensitiveContains(q)
+            if !(hitRaw || hitDomain || hitCode || hitName || hitSource) { return false }
+        }
+        return true
+    }
+
+    private var trimmedQuery: String { tableSearch.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func isVisible(_ id: String) -> Bool {
+        guard session != nil, let index = modelIndices[id], rowSummaries.indices.contains(index),
+              rowSummaries[index].id == id else { return false }
+        return matches(rowSummaries[index], query: trimmedQuery)
+    }
+
+    func filteredRowSummaries() -> [CodingRowSummary] {
+        let q = trimmedQuery
+        let filtered = rowSummaries.filter { matches($0, query: q) }
         guard sortColumn != .source || !sortAscending else { return filtered }
         return filtered.sorted { a, b in
             let cmp: Int
@@ -1073,12 +1116,12 @@ final class CodingState {
     }
 
     func selectDomain(_ domain: CodingType?, currentTopRowID: String? = nil) {
-        if let anchor = currentTopRowID ?? selectedTermID {
+        if let anchor = currentTopRowID ?? selectedTermID, isVisible(anchor) {
             domainScrollRowIDs[codingTypeFilter] = anchor
         }
         codingTypeFilter = domain
         selectedRowIDs.removeAll()
-        pendingScrollRowID = domainScrollRowIDs[domain]
+        pendingScrollRowID = domainScrollRowIDs[domain].flatMap { isVisible($0) ? $0 : nil }
         tableStructureToken &+= 1
         currentPage = 0
         Task { await refreshDomainStats() }
@@ -1089,7 +1132,7 @@ final class CodingState {
             domainStats = [:]
             return
         }
-        let scope = exportScope
+        let scope = domainScope
         let stats = await session.statistics(scope: scope)
         if self.session === session && self.exportScopeKey == scopeKey(scope) {
             domainStats = stats
@@ -1106,7 +1149,8 @@ final class CodingState {
     }
 
     func displayModel(for termID: String) -> CodingRowDisplayModel? {
-        allRowModels.first(where: { $0.id == termID })
+        guard let index = modelIndices[termID], allRowModels.indices.contains(index) else { return nil }
+        return allRowModels[index]
     }
 
     func toggleSort(column: CodingSortColumn) {
@@ -1122,13 +1166,12 @@ final class CodingState {
     func resetSessionUI() {
         cancelSuggestion()
         cancelBaselineComparison()
-        pageTask?.cancel()
-        pageGeneration &+= 1
         refreshGeneration &+= 1
         session = nil
         rowSummaries = []; lastDelta = nil; codingTypeFilter = nil
         domainStats = [:]; domainScrollRowIDs = [:]; pendingScrollRowID = nil
-        statusGroupFilter = .all; activeRowDetail = nil; isLoadingRowDetail = false
+        clearExtraFilters()
+        cancelDetail()
         tableStructureToken &+= 1
         summary = nil
         diffFilter = .all
@@ -1280,16 +1323,20 @@ final class CodingState {
         rowSummaries = rows; lastDelta = nil
         tableStructureToken &+= 1
         allRowModels = computed.0
+        cancelPendingWrites()
+        modelIndices = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
         availableSOCCodes = computed.1
         diffDisplayInfos = computeDiffInfos ? computed.2 : [:]
-        domainStats = await session.statistics(scope: exportScope)
-        await loadCurrentPage()
+        rebuildPage()
+        onContextChanged?()
+        await refreshDomainStats()
     }
 
     func apply(_ delta:CodingRowDelta,reader:Mdx2Reader) {
         let i = delta.index, row = delta.row
         guard rowSummaries.indices.contains(i), rowSummaries[i].id == row.id else { return }
         if delta.decision.state == .pending && allRowModels[i].decision.updatedAt > delta.decision.updatedAt { return }
+        let wasVisible = isVisible(row.id)
         rowSummaries[i] = row
         lastDelta = delta
         summary = delta.summary
@@ -1308,7 +1355,13 @@ final class CodingState {
             topHit:old.topHit,warningTypes:old.warningTypes,score:old.score,isEligibleForExact:d.state == .pending && old.topHit?.isEligibleForExactBatchAccept == true,
             removedModifiers:old.removedModifiers,coreQuery:old.coreQuery,sourceOrder:i)
         allRowModels[i] = updated
-        if let index = pagedRows.firstIndex(where:{ $0.id == row.id }) { pagedRows[index] = updated }
+        if wasVisible != isVisible(row.id) {
+            cancelPendingWrites()
+            tableStructureToken &+= 1
+            rebuildPage()
+        } else if let index = pagedRows.firstIndex(where:{ $0.id == row.id }) {
+            pagedRows[index] = updated
+        }
     }
 
     private static let subjectIDAliases: Set<String> = Set([
@@ -1342,210 +1395,70 @@ final class CodingState {
         return subjectIDAliases.contains(normalizeHeaderKey(prefix))
     }
 
-    private static func clampedPageIndex(currentPage: Int, total: Int, pageSize: Int) -> Int {
-        guard total > 0, pageSize > 0 else { return 0 }
-        let maxPage = (total - 1) / pageSize
-        return min(max(0, currentPage), maxPage)
+    func cancelDetail() {
+        detailTask?.cancel()
+        detailTask = nil
+        rowDetailGeneration &+= 1
+        isLoadingRowDetail = false
+        activeRowDetail = nil
     }
 
-    /// Single shared filter predicate used by custom paging, footer counts, and "Select All Filtered".
-    func matchesFilters(_ m: CodingRowDisplayModel) -> Bool {
-        guard diffFilter.matches(diffs[m.id], decision: m.decision) else { return false }
-        switch statusFilter {
-        case .all: break
-        case .pending: if m.decision.state != .pending { return false }
-        case .accepted: if m.decision.state != .accepted { return false }
-        case .modified: if m.decision.state != .modified { return false }
-        case .rejected: if m.decision.state != .rejected { return false }
-        case .querySplit: if m.decision.state != .querySplit { return false }
-        case .warningsOrCompound: if !m.hasWarnings { return false }
-        }
-        if let tf = codingTypeFilter, m.codingType != tf { return false }
-        if let socf = socFilter, m.displaySOC?.code != socf { return false }
-        switch riskFilter {
-        case .all: break
-        case .compound: if !m.isCompound { return false }
-        case .crossSOC: if !m.warningTypes.contains(.crossSOC) { return false }
-        case .nonCurrent: if !m.isNonCurrent { return false }
-        case .ambiguous:
-            if !m.warningTypes.contains(.ambiguous) && !m.warningTypes.contains(.upcodingRisk) && !m.warningTypes.contains(.distinctPT) { return false }
-        case .eligibleExact: if !m.isEligibleForExact { return false }
-        }
-        let q = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !q.isEmpty {
-            let suppressDefaultCode = m.isCompound && m.decision.state != .modified
-            let hitRaw = m.rawTerm.localizedCaseInsensitiveContains(q)
-            let hitType = m.codingType.rawValue.localizedCaseInsensitiveContains(q)
-            let codes: [UInt32] = [m.decision.lltCode, m.decision.ptCode, suppressDefaultCode ? nil : m.topHit?.term.code].compactMap { $0 }
-            let hitCode = codes.contains { String($0).contains(q) }
-            let selectedLLT: MedDRATerm? = m.decision.lltCode != nil ? m.displayLLT : nil
-            let selectedPT: MedDRATerm? = m.decision.ptCode != nil ? m.displayPT : nil
-            let suggestedLLT: MedDRATerm? = suppressDefaultCode ? nil : m.topHit?.term
-            let hitName = [selectedLLT, selectedPT, suggestedLLT].compactMap { $0 }.contains { term in
-                term.zh.localizedCaseInsensitiveContains(q) || term.en.localizedCaseInsensitiveContains(q)
-            }
-            if !(hitRaw || hitType || hitCode || hitName) { return false }
-        }
-        return true
+    private func invalidateFocus() {
+        cancelDetail()
+        selectedTermID = nil
+        inspectorOwnerTermID = nil
+        inspectorIsExplicitCandidate = false
+        showEmbeddedInspector = false
+        recodeTarget = nil
+        onContextChanged?()
     }
 
-    private func compareSortKey(_ a: CodingRowDisplayModel, _ b: CodingRowDisplayModel, column: CodingSortColumn, language: TermLanguage) -> Int {
-        switch column {
-        case .source:
-            if a.sourceOrder < b.sourceOrder { return -1 }
-            if a.sourceOrder > b.sourceOrder { return 1 }
-            return 0
-        case .state:
-            let la = a.decision.state.shortLabelZh
-            let lb = b.decision.state.shortLabelZh
-            if la < lb { return -1 }
-            if la > lb { return 1 }
-            return 0
-        case .rawTerm:
-            if a.rawTerm < b.rawTerm { return -1 }
-            if a.rawTerm > b.rawTerm { return 1 }
-            return 0
-        case .codingType:
-            let la = a.codingType.rawValue
-            let lb = b.codingType.rawValue
-            if la < lb { return -1 }
-            if la > lb { return 1 }
-            return 0
-        case .occurrenceCount:
-            if a.occurrenceCount < b.occurrenceCount { return -1 }
-            if a.occurrenceCount > b.occurrenceCount { return 1 }
-            return 0
-        case .score:
-            if a.score < b.score { return -1 }
-            if a.score > b.score { return 1 }
-            return 0
-        case .primarySOC:
-            let la = a.displaySOC?.shortDisplay(language: language) ?? ""
-            let lb = b.displaySOC?.shortDisplay(language: language) ?? ""
-            if la < lb { return -1 }
-            if la > lb { return 1 }
-            return 0
+    // Keep actor work cancellable across a change of session or visible rows.
+    // CodingSession checks cancellation immediately before committing staged decisions.
+    @ObservationIgnored private var pendingWrites: [UUID: () -> Void] = [:]
+    private func cancelPendingWrites() {
+        for cancel in pendingWrites.values { cancel() }
+        pendingWrites.removeAll()
+    }
+
+    func withVisibleRows<T: Sendable>(_ ids: [String], session: CodingSession,
+        operation: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        guard self.session === session, ids.allSatisfy(isVisible) else { throw CodingError.superseded }
+        let id = UUID()
+        let work = Task {
+            try Task.checkCancellation()
+            return try await operation()
+        }
+        pendingWrites[id] = { work.cancel() }
+        defer { pendingWrites[id] = nil }
+        return try await withTaskCancellationHandler(operation: { try await work.value }, onCancel: { work.cancel() })
+    }
+
+    private func filtersChanged() {
+        cancelPendingWrites()
+        currentPage = 0
+        tableStructureToken &+= 1
+        rebuildPage()
+    }
+
+    private func rebuildPage() {
+        let visible = filteredRowSummaries()
+        totalFilteredRows = visible.count
+        let size = max(1, pageSize)
+        currentPage = min(max(0, currentPage), max(0, visible.count - 1) / size)
+        pagedRows = visible.dropFirst(currentPage * size).prefix(size).compactMap { displayModel(for: $0.id) }
+        selectedRowIDs = selectedRowIDs.filter(isVisible)
+        if let anchor = lastClickedRowID, !isVisible(anchor) { lastClickedRowID = nil }
+        if let target = recodeTarget, !isVisible(target.termID) { recodeTarget = nil }
+        if [selectedTermID, inspectorOwnerTermID, activeRowDetail?.summary.id].compactMap({ $0 }).contains(where: { !isVisible($0) }) {
+            invalidateFocus()
         }
     }
 
-    /// Loads current page via session.itemsPage when standard filter/sort is active, or slices the
-    /// precomputed row models when multi-column sort or risk/type/SOC filters are active.
     func loadCurrentPage(language: TermLanguage = .bilingual) async {
-        guard let session else {
-            pagedRows = []
-            totalFilteredRows = 0
-            selectedTermID = nil
-            selectedRowIDs.removeAll()
-            inspectorOwnerTermID = nil
-            inspectorIsExplicitCandidate = false
-            onContextChanged?()
-            return
-        }
-        pruneSelectionToFilteredRows()
-        pageTask?.cancel()
-        pageGeneration &+= 1
-        let gen = pageGeneration
-
-        let usesCorePaging = (statusFilter != .warningsOrCompound) &&
-            codingTypeFilter == nil &&
-            riskFilter == .all &&
-            socFilter == nil &&
-            sortAscending &&
-            (sortColumn == .source || sortColumn == .rawTerm)
-
-        let queryText = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let size = pageSize
-        let requestedPage = max(0, currentPage)
-        let offset = requestedPage * size
-
-        if usesCorePaging {
-            let coreFilter = MedDRACore.CodingFilter(state: statusFilter.coreState, text: queryText, diff: diffFilter)
-            let coreSort: CodingSort = sortColumn == .rawTerm ? .rawTerm : .source
-            isLoadingPage = true
-            var page = await session.itemsPage(filter: coreFilter, sort: coreSort, offset: offset, limit: size)
-            guard pageGeneration == gen else { return }
-            let validPage = Self.clampedPageIndex(currentPage: requestedPage, total: page.total, pageSize: size)
-            if validPage != requestedPage {
-                currentPage = validPage
-                page = await session.itemsPage(filter: coreFilter, sort: coreSort, offset: validPage * size, limit: size)
-                guard pageGeneration == gen else { return }
-            }
-            isLoadingPage = false
-            let lookup = Dictionary(uniqueKeysWithValues: allRowModels.map { ($0.id, $0) })
-            pagedRows = page.items.map { row in
-                if let cached = lookup[row.id] {
-                    let suppressDefaultCode = cached.isCompound && row.decision.state != .modified
-                    return CodingRowDisplayModel(
-                        id: row.id,
-                        rawTerm: row.rawTerm,
-                        codingType: row.codingType,
-                        occurrenceCount: row.occurrenceCount,
-                        decision: row.decision,
-                        displayLLT: suppressDefaultCode ? nil : row.llt,
-                        displayPT: suppressDefaultCode ? nil : row.pt,
-                        displaySOC: suppressDefaultCode ? nil : row.primarySOC,
-                        suggestion: cached.suggestion,
-                        isCompound: cached.isCompound,
-                        topHit: cached.topHit,
-                        warningTypes: cached.warningTypes,
-                        score: cached.score,
-                        isEligibleForExact: row.decision.state == .pending && !cached.isCompound && (cached.suggestion?.hits.contains(where: \.isEligibleForExactBatchAccept) == true),
-                        removedModifiers: cached.removedModifiers,
-                        coreQuery: cached.coreQuery,
-                        sourceOrder: cached.sourceOrder
-                    )
-                }
-                let sug = suggestionMap[row.id]
-                let isCompound = sug?.compoundAlert != nil
-                let suppressDefaultCode = isCompound && row.decision.state != .modified
-                let warnings = sug?.hits.compactMap { $0.clinicalWarning?.type } ?? []
-                let uniqueWarnings = warnings.reduce(into: [ClinicalWarningType]()) { acc, w in
-                    if !acc.contains(w) { acc.append(w) }
-                }
-                return CodingRowDisplayModel(
-                    id: row.id,
-                    rawTerm: row.rawTerm,
-                    codingType: row.codingType,
-                    occurrenceCount: row.occurrenceCount,
-                    decision: row.decision,
-                    displayLLT: suppressDefaultCode ? nil : row.llt,
-                    displayPT: suppressDefaultCode ? nil : row.pt,
-                    displaySOC: suppressDefaultCode ? nil : row.primarySOC,
-                    suggestion: sug,
-                    isCompound: isCompound,
-                    topHit: sug?.hits.first,
-                    warningTypes: uniqueWarnings,
-                    score: sug?.hits.first?.score ?? -1,
-                    isEligibleForExact: false,
-                    removedModifiers: sug?.plan.removedModifiers ?? [],
-                    coreQuery: sug?.plan.core ?? "",
-                    sourceOrder: 0
-                )
-            }
-            totalFilteredRows = page.total
-        } else {
-            let col = sortColumn
-            let asc = sortAscending
-            let filtered = allRowModels.filter { matchesFilters($0) }
-            let sorted = filtered.sorted { a, b in
-                let cmp = compareSortKey(a, b, column: col, language: language)
-                if cmp != 0 {
-                    return asc ? (cmp < 0) : (cmp > 0)
-                }
-                return a.sourceOrder < b.sourceOrder
-            }
-            guard pageGeneration == gen else { return }
-            totalFilteredRows = sorted.count
-            let validPage = Self.clampedPageIndex(currentPage: requestedPage, total: sorted.count, pageSize: size)
-            currentPage = validPage
-            let clampedOffset = validPage * size
-            pagedRows = Array(sorted.dropFirst(clampedOffset).prefix(size))
-        }
-
-        pruneSelectionToFilteredRows()
-        if selectedTermID == nil || !pagedRows.contains(where: { $0.id == selectedTermID }) {
-            selectedTermID = pagedRows.first?.id
-        }
+        rebuildPage()
+        if selectedTermID == nil { selectedTermID = pagedRows.first?.id }
         onContextChanged?()
     }
 
@@ -1564,7 +1477,9 @@ final class CodingState {
         guard let session else { return }
         loadingOccurrenceIDs.insert(termID)
         let page = await session.occurrencesPage(termID: termID, offset: offset, limit: limit)
+        guard self.session === session else { return }
         loadingOccurrenceIDs.remove(termID)
+        guard isVisible(termID) else { return }
         if offset == 0 {
             occurrencesPages[termID] = UIOccurrencePage(items: page.items, total: page.total)
         } else if let existing = occurrencesPages[termID] {
@@ -1575,6 +1490,7 @@ final class CodingState {
     }
 
     func handleRowMultiSelect(rowID: String, modifiers: NSEvent.ModifierFlags) {
+        guard isVisible(rowID) else { return }
         if modifiers.contains(.shift), let anchor = lastClickedRowID,
            let aIdx = pagedRows.firstIndex(where: { $0.id == anchor }),
            let bIdx = pagedRows.firstIndex(where: { $0.id == rowID }) {
@@ -1599,6 +1515,7 @@ final class CodingState {
     }
 
     func toggleCheckbox(rowID: String) {
+        guard isVisible(rowID) else { return }
         if selectedRowIDs.contains(rowID) {
             selectedRowIDs.remove(rowID)
         } else {
@@ -1619,10 +1536,20 @@ final class CodingState {
     }
 
     func allFilteredRowIDs() -> [String] {
-        allRowModels.filter { matchesFilters($0) }.map(\.id)
+        filteredRowSummaries().map(\.id)
     }
 
-    var exportScope:CodingScope { codingTypeFilter.map(CodingScope.domain) ?? .all }
+    enum ResultRange { case filtered, selected, domain, all }
+    func snapshotIDs(_ range: ResultRange) -> [String] {
+        switch range {
+        case .filtered: return allFilteredRowIDs()
+        case .selected: return scopedIDs(Array(selectedRowIDs))
+        case .domain: return rowSummaries.filter { codingTypeFilter == nil || $0.domain == codingTypeFilter }.map(\.id)
+        case .all: return rowSummaries.map(\.id)
+        }
+    }
+    func exportScope(_ range: ResultRange = .filtered) -> CodingScope { .ids(Set(snapshotIDs(range))) }
+    private var domainScope: CodingScope { codingTypeFilter.map(CodingScope.domain) ?? .all }
     func scopedIDs(_ explicit:[String]?) -> [String] {
         let visible = allFilteredRowIDs()
         let selected = explicit.map(Set.init) ?? selectedRowIDs
@@ -1731,6 +1658,27 @@ final class AppState {
     var auditRiskFilter: AuditRiskFilter = .all
     var auditDomainFilter: CodingType? = nil
     var auditSearch: String = ""
+    func auditRows(in range: CodingState.ResultRange, selected: Set<ReviewRowID> = []) -> [AuditRow] {
+        guard let audit else { return [] }
+        let q = auditSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        return audit.rows.filter { row in
+            if range == .all { return true }
+            if let domain = auditDomainFilter, row.domain != domain { return false }
+            if range == .domain { return true }
+            if range == .selected && !selected.contains(row.id) { return false }
+            switch auditRiskFilter {
+            case .all: break
+            case .actionable: if row.risk == .ok { return false }
+            case .p0: if row.risk != .p0 { return false }
+            case .p1: if row.risk != .p1 { return false }
+            case .p2: if row.risk != .p2 { return false }
+            case .ok: if row.risk != .ok { return false }
+            }
+            return q.isEmpty || row.rawTerm.localizedCaseInsensitiveContains(q)
+                || row.submittedLLT.map(String.init)?.contains(q) == true
+                || row.findings.contains { $0.reason.localizedCaseInsensitiveContains(q) }
+        }
+    }
     var auditSelectedRowID: ReviewRowID? = nil
     var auditResolutions: [ReviewRowID: AuditResolution] = [:]
     var auditConsistencyGroups: [ConsistencyGroup] = []
@@ -1745,12 +1693,36 @@ final class AppState {
     var decisionRevision: UInt64 = 0
 
     // AI fallback settings (API key lives strictly in memory, never persisted)
-    var aiEnabled: Bool = false
-    var aiPresetIndex: Int = 0 // 0=CMSSMK, 1=DGX, 2=Studio, 3=Custom
+    var aiEnabled: Bool = false { didSet { if oldValue != aiEnabled { rebuildAIClient() } } }
+    var aiPresetIndex: Int = 0 {
+        didSet {
+            guard oldValue != aiPresetIndex else { return }
+            aiTestStatus = nil
+            aiAvailableModels = []
+            rebuildAIClient()
+        }
+    }
     var aiCustomName: String = "自定义端点"
-    var aiCustomURL: String = ""
+    var aiCustomURL: String = "" { didSet { if aiPresetIndex == 3 { rebuildAIClient() } } }
     var aiCustomModel: String = ""
-    var aiApiKey: String = ""
+    private(set) var aiPresetKeys = [String: String]()
+    var aiPresetID: String {
+        switch aiPresetIndex {
+        case 0: return "cms"
+        case 1: return "dgx"
+        case 2: return "studio"
+        default: return "custom:" + aiCustomURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    func aiKey(for presetID: String) -> String { aiPresetKeys[presetID] ?? "" }
+    func setAIKey(_ key: String, for presetID: String) {
+        aiPresetKeys[presetID] = key.isEmpty ? nil : key
+        if presetID == aiPresetID { rebuildAIClient() }
+    }
+    var aiApiKey: String {
+        get { aiKey(for: aiPresetID) }
+        set { setAIKey(newValue, for: aiPresetID) }
+    }
     var aiTestStatus: String? = nil
     var aiAvailableModels: [String] = []
     var aiTesting: Bool = false
@@ -1781,12 +1753,10 @@ final class AppState {
         aiClient = LLMClient(enabled: aiEnabled, preset: currentAIPreset, apiKey: trimmedKey)
     }
 
-    func loadCMSKeyFromLocalEnvironment() {
-        let client = LLMClient.cmsFromLocalEnvironment(enabled: aiEnabled)
-        aiPresetIndex = 0
-        aiClient = client
-        let hasKey = client.enabled || (!aiEnabled && LLMClient.cmsFromLocalEnvironment(enabled: true).enabled)
-        if hasKey {
+    func loadCMSKeyFromLocalEnvironment(read: () -> String? = LLMClient.localCMSKey) {
+        if let key = read()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            setAIKey(key, for: "cms")
+            aiPresetIndex = 0
             aiTestStatus = "已从本地环境读取 CMSSMK 密钥（仅驻留内存）"
             showToast("已读取本地密钥", severity: .ok)
         } else {
@@ -1865,7 +1835,9 @@ final class AppState {
         self.library = MedDRALibrary(cacheDirectory: self.cacheDirectory)
 
         let stored = prefsStore.load()
-        self.roots = stored.rootPaths.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        var seenRoots = Set<String>()
+        self.roots = stored.rootPaths.map { Self.canonicalRoot(URL(fileURLWithPath: $0, isDirectory: true)) }
+            .filter { seenRoots.insert($0.path).inserted }
         self.appearance = stored.appearance
         self.language = stored.language
         self.inspectorWidth = min(max(stored.inspectorWidth, 300), 620)
@@ -2041,6 +2013,7 @@ final class AppState {
     }
 
     func openCodingRowInspector(_ model: CodingRowDisplayModel) {
+        guard coding.isVisible(model.id) else { return }
         coding.selectedTermID = model.id
         if let llt = model.displayLLT {
             coding.inspectorOwnerTermID = model.id
@@ -2054,10 +2027,11 @@ final class AppState {
     }
 
     func toggleCodingLLTInspector(rowID: String) {
+        guard coding.isVisible(rowID) else { return }
         if coding.showEmbeddedInspector && coding.inspectorOwnerTermID == rowID && !coding.inspectorIsExplicitCandidate {
             withAnimation(.easeOut(duration: 0.14)) { coding.showEmbeddedInspector = false }
             coding.inspectorOwnerTermID = nil
-            coding.activeRowDetail = nil
+            coding.cancelDetail()
             return
         }
         coding.selectedTermID = rowID
@@ -2075,22 +2049,24 @@ final class AppState {
     }
 
     func loadCodingRowDetail(id: String, lltCode: UInt32? = nil) async {
-        guard let session = coding.session, !isCodingLocked else { return }
-        coding.rowDetailGeneration &+= 1
+        guard let session = coding.session, !isCodingLocked, coding.selectedTermID == id,
+              coding.inspectorOwnerTermID == id, coding.isVisible(id) else { return }
+        coding.cancelDetail()
         let gen = coding.rowDetailGeneration
         coding.isLoadingRowDetail = true
-        do {
-            let detail = try await session.detail(id: id, lltCode: lltCode)
-            guard coding.rowDetailGeneration == gen, coding.session === session else { return }
-            coding.activeRowDetail = detail
-            coding.isLoadingRowDetail = false
-        } catch {
-            guard coding.rowDetailGeneration == gen else { return }
-            coding.isLoadingRowDetail = false
-        }
+        let task = Task { try await session.detail(id: id, lltCode: lltCode) }
+        coding.detailTask = task
+        let result = await task.result
+        guard coding.rowDetailGeneration == gen else { return }
+        coding.isLoadingRowDetail = false
+        coding.detailTask = nil
+        guard !task.isCancelled, coding.session === session, !isCodingLocked,
+              coding.selectedTermID == id, coding.inspectorOwnerTermID == id, coding.isVisible(id) else { return }
+        coding.activeRowDetail = try? result.get()
     }
 
     func inspectCodingCompoundCandidate(_ term: MedDRATerm, forRowID rowID: String) {
+        guard coding.isVisible(rowID) else { return }
         coding.selectedTermID = rowID
         coding.inspectorOwnerTermID = rowID
         coding.inspectorIsExplicitCandidate = true
@@ -2165,7 +2141,7 @@ final class AppState {
     // MARK: Persistence (non-sensitive UI preferences & dictionary bookmarks only)
     func savePreferences() {
         let prefs = StoredPreferences(
-            rootPaths: roots.map(\.path),
+            rootPaths: roots.map(Self.canonicalPath),
             lastSelectedVersion: selectedRelease?.version,
             appearance: appearance,
             language: language,
@@ -2540,7 +2516,7 @@ final class AppState {
             if ctx.codingDomainFilter != coding.codingTypeFilter {
                 coding.selectDomain(ctx.codingDomainFilter)
             }
-            if let id = ctx.codingTermID {
+            if let id = ctx.codingTermID, coding.isVisible(id) {
                 coding.selectedTermID = id
                 coding.pendingScrollRowID = ctx.codingScrollRowID ?? id
                 coding.scrollRequest = ScrollRequest(targetID: "coding:\(id)")
@@ -2610,8 +2586,8 @@ final class AppState {
         let env = ProcessInfo.processInfo.environment
         if let envRoot = env["MEDDRA_SOURCE_ROOT"], !envRoot.isEmpty {
             let url = URL(fileURLWithPath: envRoot, isDirectory: true)
-            if !roots.contains(url) {
-                roots.insert(url, at: 0)
+            if !roots.contains(where: { Self.canonicalPath($0) == Self.canonicalPath(url) }) {
+                roots.insert(Self.canonicalRoot(url), at: 0)
             }
             Task {
                 await scan(.startup(env["MEDDRA_INITIAL_VERSION"]))
@@ -2713,21 +2689,29 @@ final class AppState {
         }
     }
 
+    private static func canonicalPath(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private static func canonicalRoot(_ url: URL) -> URL {
+        URL(fileURLWithPath: canonicalPath(url), isDirectory: true)
+    }
+
     func addRoots(_ urls: [URL]) {
         var added = false
-        for url in urls {
-            let std = url.standardizedFileURL
-            if !roots.contains(std) {
+        let canonical = urls.map(Self.canonicalRoot)
+        for std in canonical {
+            if !roots.contains(where: { Self.canonicalPath($0) == std.path }) {
                 roots.append(std)
                 added = true
             }
         }
         if added { savePreferences() }
-        scheduleScan(.adding(urls.map(\.standardizedFileURL)))
+        scheduleScan(.adding(canonical))
     }
 
     func removeRoot(_ url: URL) {
-        roots.removeAll(where: { $0.standardizedFileURL == url.standardizedFileURL })
+        roots.removeAll(where: { Self.canonicalPath($0) == Self.canonicalPath(url) })
         savePreferences()
         scheduleScan(.refresh)
     }
@@ -2812,7 +2796,7 @@ final class AppState {
         case .adding(let urls):
             for url in urls {
                 target = releases.first { candidate in
-                    candidate.directories.values.contains { $0.pathComponents.starts(with:url.pathComponents) } &&
+                    candidate.directories.values.contains { Self.canonicalRoot($0).pathComponents.starts(with: url.pathComponents) } &&
                     !old.contains { $0.version == candidate.version && $0.sourceSignature == candidate.sourceSignature }
                 }
                 if target != nil { break }
@@ -3429,28 +3413,28 @@ final class AppState {
                 self.coding.pendingDocumentURL = url
                 self.coding.mapperMode = .newImport
 
+                let defaults = doc.defaultCodingSelection()
                 let needsMapper = !autoExtractDemo && (
                     openMapperIfNeeded ||
-                    doc.suggestedColumns.isEmpty ||
                     doc.summaries.contains(where: \.requiresHeaderConfirmation) ||
                     doc.summaries.contains(where: { !$0.headersVerified })
                 )
-                if needsMapper {
+                if needsMapper || defaults.isEmpty {
                     self.coding.isImporting = false
                     self.coding.showColumnMapper = true
-                    if doc.suggestedColumns.isEmpty {
+                    if defaults.isEmpty {
                         self.showToast("未自动识别到待编码列，请在列映射中手动指定", severity: .p2)
                     }
                     return
                 }
 
-                let targetSheets = Set(doc.suggestedColumns.map(\.sheetName).isEmpty ? doc.summaries.prefix(1).map(\.name) : doc.suggestedColumns.map(\.sheetName))
+                let targetSheets = Set(defaults.map(\.sheetName))
                 let prepared = try await Task.detached(priority: .userInitiated) {
                     try ListingParser.prepareSelection(doc, sheetNames: targetSheets)
                 }.value
                 guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
                 let extraction = try await Task.detached(priority: .userInitiated) {
-                    try ListingParser.extract(prepared, columnOverrides: prepared.suggestedColumns, selectedMetaColumns: prepared.suggestedMetaColumns)
+                    try ListingParser.extract(prepared, columnOverrides: defaults, selectedMetaColumns: doc.suggestedMetaColumns)
                 }.value
                 guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
                 let session = try CodingSession(listing: extraction, reader: reader)
@@ -3729,14 +3713,17 @@ final class AppState {
         guard let session = coding.session, let reader = activeReader, !isCodingLocked else {
             throw CodingError.invalidDecision("请先载入本轮数据并切回绑定词典。")
         }
+        let ids = coding.scopedIDs(termIDs)
         await coding.baselineClearTask?.value
-        guard coding.session === session, !coding.baselineDismissed,
+        guard coding.session === session, activeReader === reader, !isCodingLocked, !coding.baselineDismissed,
               !coding.isComparingBaseline, coding.diffSummary != nil else { return 0 }
         coding.isApplyingInherited = true
         defer { coding.isApplyingInherited = false }
-        let ids = coding.scopedIDs(termIDs)
         if let termIDs, ids.count != termIDs.count { throw CodingError.invalidDecision("所选记录不在当前范围") }
-        let count = try await session.applyInheritedDecisions(termIDs: termIDs == nil ? coding.eligibleInheritance(ids) : ids)
+        let targets = termIDs == nil ? coding.eligibleInheritance(ids) : ids
+        let count = try await coding.withVisibleRows(targets, session: session) {
+            try await session.applyInheritedDecisions(termIDs: targets)
+        }
         guard coding.session === session else { throw CodingError.superseded }
         if count > 0 { coding.humanEditRevision += 1 }
         await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false, currentIdentity: { self.activeIdentity })
@@ -3825,11 +3812,13 @@ final class AppState {
 
     func runApplyAllInheritedDecisions() {
         guard coding.hasActiveSession, !isCodingLocked, !coding.isBaselineBusy,
-              (coding.diffSummary?.eligible ?? 0) > 0 else { return }
+              (coding.diffSummary?.eligible ?? 0) > 0, let session = coding.session else { return }
+        let targets = coding.eligibleInheritance(coding.scopedIDs(nil))
+        guard !targets.isEmpty else { return }
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.coding.session === session else { return }
             do {
-                let count = try await self.applyInheritedDecisions()
+                let count = try await self.applyInheritedDecisions(termIDs: targets)
                 self.coding.diagnosticBanner = nil
                 self.showToast(
                     "已沿用 \(count) 条上轮签核编码，已自动跳过变更与词典冲突项",
@@ -3853,10 +3842,10 @@ final class AppState {
 
     func runApplySelectedInheritedDecisions(termIDs: [String]? = nil) {
         guard coding.hasActiveSession, !isCodingLocked, !coding.isBaselineBusy else { return }
-        let ids = termIDs ?? Array(coding.selectedRowIDs)
-        guard !ids.isEmpty else { return }
+        let ids = termIDs ?? coding.snapshotIDs(.selected)
+        guard !ids.isEmpty, let session = coding.session else { return }
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.coding.session === session else { return }
             do {
                 let count = try await self.applyInheritedDecisions(termIDs: ids)
                 self.coding.selectedRowIDs.removeAll()
@@ -3879,20 +3868,28 @@ final class AppState {
 
     @discardableResult
     func requestAI(termID:String) async throws -> CodingRowDelta? {
+        guard coding.isVisible(termID) else { throw CodingError.superseded }
         guard !isCodingLocked, let session = coding.session, let reader = activeReader else { throw CodingError.superseded }
-        guard let delta = try await session.requestAI(id:termID,client:aiClient) else { return nil }
+        let client = aiClient
+        let result = try await coding.withVisibleRows([termID], session: session) {
+            try await session.requestAI(id: termID, client: client)
+        }
+        guard let delta = result else { return nil }
         guard coding.session === session, reader === activeReader else { throw CodingError.superseded }
         coding.apply(delta,reader:reader)
         return delta
     }
 
+    @discardableResult
     func applyCodingDecision(termID: String, input: DecisionInput, toastMessage: String? = nil) async -> Bool {
-        guard !isCodingLocked, let session = coding.session, let reader = activeReader else { return false }
+        guard !isCodingLocked, coding.isVisible(termID), let session = coding.session, let reader = activeReader else { return false }
         do {
             if input.state == .modified && input.note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 throw CodingError.invalidDecision("人工改码请填写审阅依据。")
             }
-            let delta = try await session.applyDecision(termID: termID, input: input)
+            let delta = try await coding.withVisibleRows([termID], session: session) {
+                try await session.applyDecision(termID: termID, input: input)
+            }
             guard coding.session === session, activeReader === reader else { throw CodingError.superseded }
             coding.humanEditRevision += 1
             coding.apply(delta,reader:reader)
@@ -3907,14 +3904,17 @@ final class AppState {
 
     func applyBatchDecisionToSelected(state: ReviewState, note: String = "") async {
         guard !isCodingLocked, let session = coding.session, let reader = activeReader else { return }
-        let ids = coding.scopedIDs(Array(coding.selectedRowIDs))
+        let ids = coding.snapshotIDs(.selected)
         guard !ids.isEmpty else { return }
         if state == .accepted {
             await executeBatchAcceptExact(termIDs: ids)
             return
         }
         do {
-            try await session.applyBatchDecision(termIDs: ids, input: DecisionInput(state: state, note: note))
+            try await coding.withVisibleRows(ids, session: session) {
+                try await session.applyBatchDecision(termIDs: ids, input: DecisionInput(state: state, note: note))
+            }
+            guard coding.session === session, reader === activeReader else { throw CodingError.superseded }
             coding.humanEditRevision += 1
             coding.selectedRowIDs.removeAll()
             await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false, currentIdentity: { [weak self] in self?.activeIdentity })
@@ -3928,7 +3928,12 @@ final class AppState {
     func executeBatchAcceptExact(termIDs: [String]? = nil) async {
         guard !isCodingLocked, let session = coding.session, let reader = activeReader else { return }
         do {
-            let result = try await session.acceptExactMatches(termIDs: coding.scopedIDs(termIDs))
+            let ids = coding.scopedIDs(termIDs)
+            guard !ids.isEmpty else { return }
+            let result = try await coding.withVisibleRows(ids, session: session) {
+                try await session.acceptExactMatches(termIDs: ids)
+            }
+            guard coding.session === session, reader === activeReader else { throw CodingError.superseded }
             coding.lastBatchResult = result
             if result.acceptedCount > 0 { coding.humanEditRevision += 1 }
             if termIDs != nil { coding.selectedRowIDs.removeAll() }
@@ -4098,10 +4103,11 @@ final class AppState {
         return true
     }
 
-    func exportBundle() {
+    func exportBundle(range: CodingState.ResultRange = .filtered) {
         guard let session = coding.session, verifyExportIdentity(for: session) else { return }
-        let scope = coding.exportScope
-        let fullExport = coding.codingTypeFilter == nil
+        let ids = Set(coding.snapshotIDs(range))
+        let scope = CodingScope.ids(ids)
+        let fullExport = ids.count == coding.rowSummaries.count
         let panel = NSSavePanel()
         let baseName = (coding.sourceFilename as NSString).deletingPathExtension
         let ver = coding.boundDictionary?.version ?? ""
@@ -4125,7 +4131,7 @@ final class AppState {
                     }
                 } catch {
                     await MainActor.run {
-                        self.coding.diagnosticBanner = (title: "原子导出失败", detail: error.localizedDescription, severity: .p0)
+                        self.coding.diagnosticBanner = (title: "导出清单失败", detail: error.localizedDescription, severity: .p0)
                         self.showToast("导出失败", severity: .p0)
                     }
                 }
@@ -4133,10 +4139,11 @@ final class AppState {
         }
     }
 
-    func exportCodedCSV() {
+    func exportCodedCSV(range: CodingState.ResultRange = .filtered) {
         guard let session = coding.session, verifyExportIdentity(for: session) else { return }
-        let scope = coding.exportScope
-        let fullExport = coding.codingTypeFilter == nil
+        let ids = Set(coding.snapshotIDs(range))
+        let scope = CodingScope.ids(ids)
+        let fullExport = ids.count == coding.rowSummaries.count
         let panel = NSSavePanel()
         let baseName = (coding.sourceFilename as NSString).deletingPathExtension
         let ver = coding.boundDictionary?.version ?? ""
@@ -4171,8 +4178,8 @@ final class AppState {
         }
     }
 
-    func exportExceptionsCSV() {
-        let scope = coding.exportScope
+    func exportExceptionsCSV(range: CodingState.ResultRange = .filtered) {
+        let scope = coding.exportScope(range)
         guard let session = coding.session, verifyExportIdentity(for: session) else { return }
         let panel = NSSavePanel()
         let baseName = (coding.sourceFilename as NSString).deletingPathExtension
@@ -4238,7 +4245,7 @@ final class AppState {
 
     // MARK: Coding Single-Key Review (D expands embedded inspector WITHOUT leaving Coding tab!)
     func handleCodingShortcut(_ char: String) {
-        guard activeTab == .coding, !hasAnyOverlayOpen, let model = coding.selectedModel else { return }
+        guard activeTab == .coding, !hasAnyOverlayOpen, let session = coding.session, let model = coding.selectedModel else { return }
         let key = char.lowercased()
         if ["a", "e", "r", "u"].contains(key) && isCodingLocked {
             showToast("词典版本与导入时不一致，请先切回原版本", severity: .p0)
@@ -4261,6 +4268,7 @@ final class AppState {
                 return
             }
             Task {
+                guard self.activeTab == .coding, self.coding.session === session, self.coding.selectedTermID == model.id else { return }
                 await applyCodingDecision(
                     termID: model.id,
                     input: DecisionInput(state: .accepted, lltCode: top.term.code, ptCode: top.term.parentPT, note: model.decision.note),
@@ -4277,6 +4285,7 @@ final class AppState {
             )
         case "r":
             Task {
+                guard self.activeTab == .coding, self.coding.session === session, self.coding.selectedTermID == model.id else { return }
                 await applyCodingDecision(
                     termID: model.id,
                     input: DecisionInput(state: .rejected, note: model.decision.note),
@@ -4285,6 +4294,7 @@ final class AppState {
             }
         case "u":
             Task {
+                guard self.activeTab == .coding, self.coding.session === session, self.coding.selectedTermID == model.id else { return }
                 await applyCodingDecision(
                     termID: model.id,
                     input: DecisionInput(state: .pending, note: model.decision.note),

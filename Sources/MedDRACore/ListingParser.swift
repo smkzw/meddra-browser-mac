@@ -66,6 +66,16 @@ public struct SheetSummary: Sendable {
     public var isDirectory = false
     public var headersVerified: Bool = false
     public var rowCountIsComplete: Bool = false
+    public var suggestedColumns: [ColumnOverride] {
+        guard !isDirectory else { return [] }
+        return columns.compactMap { column in
+            guard !column.isSensitive, let domain = column.suggestedCodingType else { return nil }
+            return ColumnOverride(sheetName: name, columnIndex: column.index, codingType: domain)
+        }
+    }
+    fileprivate var hasAuditColumns: Bool {
+        !isDirectory && columns.contains { !$0.isSensitive && AuditField.parse($0.oid ?? $0.name) != nil }
+    }
     public var requiresHeaderConfirmation: Bool { !headersVerified && columns.contains { $0.oid == nil || $0.name.hasPrefix("列") } }
 }
 struct ListingRow: Sendable { let number: Int; let cells: [Int: String] }
@@ -76,11 +86,9 @@ public struct ListingDocument: Sendable {
     let limits: ImportLimits
     var workbookData: Data? = nil
     public var summaries: [SheetSummary] { sheets.map(\.summary) }
-    public var suggestedColumns: [ColumnOverride] {
-        sheets.flatMap { sheet in sheet.summary.columns.compactMap { column in
-            column.suggestedCodingType.map { ColumnOverride(sheetName: sheet.summary.name, columnIndex: column.index, codingType: $0) }
-        } }
-    }
+    public var suggestedColumns: [ColumnOverride] { defaultCodingSelection() }
+    public func defaultCodingSelection() -> [ColumnOverride] { summaries.flatMap(\.suggestedColumns) }
+    public func defaultAuditSelection() -> Set<String> { Set(summaries.filter(\.hasAuditColumns).map(\.name)) }
     public var suggestedMetaColumns: [ColumnReference] {
         suggestedMetaColumns(for: suggestedColumns)
     }
@@ -605,11 +613,26 @@ extension ListingOccurrence {
 }
 
 public struct SheetFocusGroup: Sendable {
+    public var codingCoreSheets: [SheetSummary] { coreSheets.filter { !$0.suggestedColumns.isEmpty } }
+    public var auditCoreSheets: [SheetSummary] { coreSheets.filter(\.hasAuditColumns) }
+    // Compatibility union for the combined sheet browser only.
     public let coreSheets: [SheetSummary], collapsedSheets: [SheetSummary]
     public let samples: [ColumnReference:[String]]
 }
 
 extension ListingDocument {
+    private static let sensitiveSample = "(?i)" + [
+        #"[A-Z0-9._%+-]{1,64}@[A-Z0-9.-]+\.[A-Z]{2,}"#,
+        #"(?<!\d)(?:\d{17}[\dX]|\d{15}|(?:\+?86[- ]?)?1[3-9]\d{9})(?!\d)"#,
+        #"(?:受试者(?:编号|号|ID)?|筛选号|(?:U?SUBJ(?:ECT)?|PATIENT)\s*(?:ID|NO)?|SCR(?:EEN)?|PID)[:：#\s_-]*(?:[A-Z]{1,8}[-_]?)?(?:(?:\d{2,}[-_]){1,3}\d{2,}|\d{6,})"#,
+        #"[A-Z]{1,8}[-_](?:\d{2,}[-_]){1,3}\d{2,}|[A-Z]{1,8}[-_]?\d{6,}|(?<!\d)\d{3,5}[-_]\d{3,6}(?!\d)"#
+    ].joined(separator: "|")
+
+    private static func preview(_ text: String) -> String {
+        // Mask before clipping, including identifiers that straddle the preview boundary.
+        String(text.replacingOccurrences(of: sensitiveSample, with: "••", options: .regularExpression).prefix(36))
+    }
+
     public var focusGroup: SheetFocusGroup {
         var core = [SheetSummary](), collapsed = [SheetSummary](), samples = [ColumnReference:[String]]()
         for sheet in sheets {
@@ -621,7 +644,7 @@ extension ListingDocument {
             for column in columns {
                 let ref = ColumnReference(sheetName:sheet.summary.name,columnIndex:column.index)
                 samples[ref] = sheet.rows.lazy.compactMap { $0.cells[column.index] }.filter { !$0.isEmpty }.prefix(3).map {
-                    String($0.prefix(36)).replacingOccurrences(of:#"[0-9A-Za-z@._+%-]+|(?:姓名|患者|受试者).*"#,with:"••",options:.regularExpression)
+                    Self.preview($0)
                 }
             }
         }

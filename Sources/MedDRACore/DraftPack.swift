@@ -128,7 +128,7 @@ public struct DraftPack: Codable, Sendable {
     }
     static func validateJSONShape(_ data: Data) throws {
         func object(_ value: Any, allowed: Set<String>, required: Set<String>? = nil) throws -> [String: Any] {
-            guard let dict = value as? [String: Any], Set(dict.keys).isSubset(of: allowed), (required ?? allowed).isSubset(of: Set(dict.keys)) else { throw CodingError.invalidDraft("草稿含未知字段或缺少固定 Schema 字段。") }; return dict
+            guard let dict = value as? [String: Any], Set(dict.keys).isSubset(of: allowed), (required ?? allowed).isSubset(of: Set(dict.keys)) else { throw CodingError.invalidDraft("草稿文件格式不正确，含未知字段或缺少必填字段。") }; return dict
         }
         func array(_ value: Any?) throws -> [Any] { guard let values = value as? [Any] else { throw CodingError.invalidDraft("草稿数组结构无效。") }; return values }
         let top = try object(JSONSerialization.jsonObject(with: data), allowed: ["schemaVersion", "exportedAt", "dictionaryVersion", "sourceSignature", "sourceFilename", "columnOverrides", "selectedMetaColumns", "terms", "decisions"])

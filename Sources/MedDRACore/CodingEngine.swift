@@ -201,7 +201,7 @@ public actor CodingSession {
                     var response = engine.search(query, options: options)
                     if let old = Self.nonCurrentSource(query,reader:engine.reader) {
                         let warning = ClinicalWarning(type:.nonCurrentLLT,messageZh:"原词对应非现行 LLT")
-                        let hit = SearchHit(term:old,score:99,matchChannel:.c0,matchLabelZh:"非当前 LLT",
+                        let hit = SearchHit(literalSelection:nil,term:old,score:99,matchChannel:.c0,matchLabelZh:"非当前 LLT",
                             explanationZh:warning.messageZh,primarySOC:engine.reader.primarySOC(for:old),
                             clinicalWarning:warning,isEligibleForExactBatchAccept:false)
                         response = SearchResponse(rawQuery:query,plan:response.plan,
@@ -275,6 +275,7 @@ public actor CodingSession {
         } else if input.lltCode != nil || input.ptCode != nil { throw CodingError.invalidDecision("该状态不接受 LLT/PT 代码，请清除代码后再提交。") }
         let decision = CodingDecision(termID: termID, state: input.state, lltCode: llt, ptCode: pt, primarySOCCode: soc, note: input.note, updatedAt: Self.now())
         try Self.validateDecision(decision, term: term, reader: reader)
+        try Task.checkCancellation()
         return setDecision(decision)
     }
     private func checkedScope(_ scope:CodingScope?) throws -> CodingScope {
@@ -298,19 +299,21 @@ public actor CodingSession {
             guard decisions[id]?.state == .pending, diffs[id]?.category != .dictionaryConflict, !decisionConflicts.contains(id), decisions[id]?.note.hasPrefix("旧档混域｜") != true else { skipped.append(AcceptanceSkip(termID: id, reasonZh: "已有审阅决定，未覆盖")); continue }
             guard let suggestion = suggestions[id] else { skipped.append(AcceptanceSkip(termID: id, reasonZh: "尚未生成建议")); continue }
             let exact = reader.table.ids("raw:" + term.rawTerm).compactMap { reader.term(at: Int($0)) }.filter { $0.level == .llt && $0.current }
-            guard suggestion.compoundAlert == nil, !Self.hasCompound(term, reader: reader), exact.count == 1,
+            guard suggestion.compoundAlert == nil, !Self.hasCompound(term, reader: reader),
+                  let preferred = SearchEngine.preferredLiteral(exact, query: term.rawTerm, reader: reader)?.term,
                   let hit = suggestion.hits.first(where: \.isEligibleForExactBatchAccept), hit.matchChannel == .c0,
-                  hit.term.code == exact[0].code, hit.term.parentPT == exact[0].parentPT,
-                  exact[0].zh.utf8.elementsEqual(term.rawTerm.utf8) || exact[0].en.utf8.elementsEqual(term.rawTerm.utf8) else {
-                skipped.append(AcceptanceSkip(termID: id, reasonZh: "不满足原词字面、唯一当前 LLT、合法父 PT 和非复合四重条件")); continue
+                  hit.term.code == preferred.code, hit.term.parentPT == preferred.parentPT,
+                  preferred.zh.utf8.elementsEqual(term.rawTerm.utf8) || preferred.en.utf8.elementsEqual(term.rawTerm.utf8) else {
+                skipped.append(AcceptanceSkip(termID: id, reasonZh: "未能从非复合原话中精确确定现行 LLT、父 PT 和主 SOC")); continue
             }
             do {
-                let codes = try Self.validatedCodes(llt: exact[0].code, pt: exact[0].parentPT, reader: reader)
+                let codes = try Self.validatedCodes(llt: preferred.code, pt: preferred.parentPT, reader: reader)
                 let decision = CodingDecision(termID: id, state: .accepted, lltCode: codes.0.code, ptCode: codes.1.code, primarySOCCode: codes.2.code, note: decisions[id]?.note ?? "", updatedAt: Self.now())
                 try Self.validateDecision(decision, term: term, reader: reader); accepted.append(decision)
             } catch { skipped.append(AcceptanceSkip(termID: id, reasonZh: error.localizedDescription)) }
         }
         try requireCurrentDictionary()
+        try Task.checkCancellation()
         for decision in accepted { setDecision(decision) }
         return BatchAcceptanceResult(acceptedCount: accepted.count, skipped: skipped)
     }
@@ -410,6 +413,7 @@ extension CodingSession {
             let d=CodingDecision(termID:id,state:input.state,lltCode:llt,ptCode:pt,primarySOCCode:soc,note:input.note,updatedAt:Self.now())
             try Self.validateDecision(d,term:term,reader:reader);staged.append(d)
         }
+        try Task.checkCancellation()
         for decision in staged { setDecision(decision) }
     }
     /// Creates a new bundle directory atomically; an existing destination is never overwritten.
@@ -547,6 +551,8 @@ extension CodingSession {
                 source = old ? "非现行 LLT" : "词典冲突"; risk = .p0
             } else if compound {
                 risk = .p1; source = "复合原话"
+            } else if top?.matchChannel == .c0, top?.clinicalWarning?.type == .ambiguous {
+                source = "同名歧义"
             } else if let saved {
                 code = saved.lltCode; state = .matched; source = "决策库"
             } else if let ai {
@@ -557,24 +563,25 @@ extension CodingSession {
                 if ai.confidence >= 0.9 && !opposite && !crossSOC && !SearchEngine.negated(term.rawTerm) { state = .matched }
             } else if let top, top.clinicalWarning == nil, top.score >= 91, top.matchChannel.rawValue <= 2,
                       !SearchEngine.negated(term.rawTerm),
-                      response?.hits.dropFirst().first?.score != top.score {
+                      top.literalSelection != nil || response?.hits.dropFirst().first?.score != top.score {
                 state = .matched
             }
         }
         let llt = code.flatMap { reader.term(code:$0,level:.llt) }
         let pt = llt.flatMap { reader.term(code:$0.parentPT,level:.pt) }
         let soc = llt.flatMap { reader.term(code:$0.primarySOC,level:.soc) }
-        var same = 0
+        var namesakes = [MedDRATerm]()
         if let llt {
             let name = llt.zh.isEmpty ? llt.en : llt.zh
-            same = reader.table.ids("raw:"+name).compactMap { reader.term(at:Int($0)) }.filter { $0.level == .llt && $0.current }.count
+            namesakes = reader.table.ids("raw:"+name).compactMap { reader.term(at:Int($0)) }
+                .filter { $0.level == .llt && $0.current }.sorted { $0.code < $1.code }
         }
-        if !manual && saved == nil && ai == nil && same > 1 { state = .attention }
+        if !manual && saved == nil && ai == nil && namesakes.count > 1 && top?.literalSelection == nil { state = .attention }
         if state.exportable && (llt?.current != true || pt == nil || soc == nil) { state = .attention; risk = .p0 }
         if state.exportable || state == .ignored { risk = .ok }
         let row = CodingRowSummary(id:id,domain:term.codingType,rawTerm:term.rawTerm,occurrenceCount:term.occurrences.count,
             status:state,risk:risk,source:source,llt:llt.map(CodingName.init),pt:pt.map(CodingName.init),soc:soc.map(CodingName.init),
-            sameNameCount:same,change:diff?.category)
+            sameNameCodes:namesakes.map(\.code),samePTDuplicateCount:namesakes.filter { $0.parentPT == pt?.code && $0.primarySOC == soc?.code }.count,change:diff?.category)
         if let old = rows.updateValue(row,forKey:id) { counts[row.domain,default:[:]][old.status,default:0] -= 1 }
         counts[row.domain,default:[:]][state,default:0] += 1
         viewRevision &+= 1
