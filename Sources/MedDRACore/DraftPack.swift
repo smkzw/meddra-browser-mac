@@ -1,0 +1,127 @@
+import Foundation
+
+public struct DraftMismatch: Sendable {
+    public let pack: DraftPack
+    public let currentVersion: String
+    public let currentSignature: String
+    public var decisionsPreview: [CodingDecision] { pack.decisions }
+}
+public enum DraftDecodeResult: Sendable {
+    case ready(DraftPack), versionMismatch(DraftMismatch), signatureMismatch(DraftMismatch)
+}
+public struct DraftPack: Codable, Sendable {
+    public let schemaVersion: Int
+    public let exportedAt: Date
+    public let dictionaryVersion: String
+    public let sourceSignature: String
+    public let sourceFilename: String
+    public let columnOverrides: [ColumnOverride]
+    public let selectedMetaColumns: [ColumnReference]
+    public let terms: [ListingTerm]
+    public let decisions: [CodingDecision]
+    public var dictionary: DictionaryIdentity { DictionaryIdentity(version: dictionaryVersion, sourceSignature: sourceSignature) }
+    var listing: ListingExtraction { ListingExtraction(sourceFilename: sourceFilename, columnOverrides: columnOverrides, selectedMetaColumns: selectedMetaColumns, terms: terms) }
+    static let maximumBytes = 64 * 1024 * 1024
+    public static func encodeDraftPack(snapshot: CodingSnapshot) throws -> Data {
+        let pack = DraftPack(schemaVersion: 1, exportedAt: CodingSession.now(), dictionaryVersion: snapshot.dictionary.version,
+            sourceSignature: snapshot.dictionary.sourceSignature, sourceFilename: snapshot.sourceFilename,
+            columnOverrides: snapshot.columnOverrides, selectedMetaColumns: snapshot.selectedMetaColumns,
+            terms: snapshot.items.map(\.term), decisions: snapshot.items.map(\.decision))
+        try pack.validate()
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]; encoder.dateEncodingStrategy = .millisecondsSince1970
+        let data = try encoder.encode(pack)
+        guard data.count <= maximumBytes else { throw CodingError.invalidDraft("草稿包超过 64 MB，不能导出。") }
+        return data
+    }
+    public static func decodeDraftPack(_ data: Data, currentRelease: String, currentSignature: String) throws -> DraftDecodeResult {
+        guard data.count <= maximumBytes else { throw CodingError.invalidDraft("草稿包超过 64 MB，不能读取。") }
+        let pack: DraftPack
+        do {
+            try validateJSONShape(data)
+            let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .millisecondsSince1970
+            pack = try decoder.decode(DraftPack.self, from: data)
+            try pack.validate()
+        } catch let error as CodingError { throw error }
+        catch { throw CodingError.invalidDraft("草稿 JSON 不完整、类型错误或内容损坏。") }
+        let mismatch = DraftMismatch(pack: pack, currentVersion: currentRelease, currentSignature: currentSignature)
+        if pack.dictionaryVersion != currentRelease { return .versionMismatch(mismatch) }
+        if pack.sourceSignature != currentSignature { return .signatureMismatch(mismatch) }
+        return .ready(pack)
+    }
+    static func validReference(_ ref: ColumnReference) -> Bool {
+        !ref.sheetName.isEmpty && ref.sheetName.utf8.count <= 1024 && !ref.sheetName.contains("\0") && (0..<16_384).contains(ref.columnIndex)
+    }
+    static func validateListing(_ listing: ListingExtraction) throws {
+        guard listing.terms.count <= 20_000, listing.occurrenceCount <= 100_000,
+              !listing.sourceFilename.isEmpty, listing.sourceFilename.utf8.count <= 1024,
+              !listing.sourceFilename.contains("/"), !listing.sourceFilename.contains("\\"), !listing.sourceFilename.contains("\0"),
+              Set(listing.columnOverrides.map(\.reference)).count == listing.columnOverrides.count,
+              Set(listing.selectedMetaColumns).count == listing.selectedMetaColumns.count,
+              (listing.columnOverrides.map(\.reference) + listing.selectedMetaColumns).allSatisfy(validReference) else { throw CodingError.invalidDraft("草稿来源、列配置或术语数量无效。") }
+        let targets = Dictionary(uniqueKeysWithValues: listing.columnOverrides.map { ($0.reference, $0.codingType) })
+        let selected = Set(listing.selectedMetaColumns)
+        struct Position: Hashable { let column: ColumnReference; let row: Int }
+        var ids = Set<String>(), positions = Set<Position>(), sheets = Set<String>()
+        for term in listing.terms {
+            guard term.rawTerm.utf8.count <= 1_048_576, !term.rawTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  term.id == ListingTerm.key(term.rawTerm, term.codingType), ids.insert(term.id).inserted,
+                  !term.occurrences.isEmpty else { throw CodingError.invalidDraft("草稿术语标识、原话或出现位置无效。") }
+            for occurrence in term.occurrences {
+                let reference = ColumnReference(sheetName: occurrence.sheet, columnIndex: occurrence.column)
+                sheets.insert(occurrence.sheet)
+                guard validReference(reference), (1...200_000).contains(occurrence.row),
+                      targets[reference] == term.codingType, positions.insert(Position(column: reference, row: occurrence.row)).inserted,
+                      Set(occurrence.metadata.map(\.column)).count == occurrence.metadata.count else { throw CodingError.invalidDraft("草稿行号、编码列或出现位置重复/不一致。") }
+                for metadata in occurrence.metadata {
+                    guard selected.contains(metadata.column), metadata.column.sheetName == occurrence.sheet,
+                          !metadata.name.isEmpty, metadata.name.utf8.count <= 1024,
+                          !ListingParser.isSensitiveHeader(metadata.name), metadata.value.utf8.count <= 1_048_576 else {
+                        throw CodingError.invalidDraft("草稿包含未勾选、跨 Sheet 或敏感隐私溯源字段。")
+                    }
+                }
+            }
+        }
+        guard sheets.count <= 40 else { throw CodingError.invalidDraft("草稿超过 40 个 Sheet。") }
+    }
+    func validate() throws {
+        guard schemaVersion == 1 else { throw CodingError.invalidDraft("不支持该草稿 schemaVersion；仅支持版本 1。") }
+        guard dictionaryVersion.range(of: "^[0-9]{1,3}\\.[0-9]{1,2}$", options: .regularExpression) != nil,
+              sourceSignature.range(of: "^[0-9a-fA-F]{64}$", options: .regularExpression) != nil,
+              exportedAt.timeIntervalSince1970.isFinite else { throw CodingError.invalidDraft("草稿词典版本、索引签名或时间无效。") }
+        try Self.validateListing(listing)
+        let ids = Set(terms.map(\.id))
+        guard decisions.count == terms.count, Set(decisions.map(\.termID)) == ids else { throw CodingError.invalidDraft("草稿审阅决定缺失、重复或引用了未知术语。") }
+        for decision in decisions {
+            guard decision.note.utf8.count <= 1_048_576, decision.updatedAt.timeIntervalSince1970.isFinite else { throw CodingError.invalidDraft("草稿备注或审阅时间无效。") }
+            if decision.state == .accepted || decision.state == .modified {
+                guard decision.lltCode != nil, decision.ptCode != nil, decision.primarySOCCode != nil else { throw CodingError.invalidDraft("已编码决定缺少 LLT/PT/主 SOC。") }
+            } else if decision.lltCode != nil || decision.ptCode != nil || decision.primarySOCCode != nil { throw CodingError.invalidDraft("非正式编码状态不能包含 LLT/PT/主 SOC。") }
+        }
+    }
+    private static func validateJSONShape(_ data: Data) throws {
+        func object(_ value: Any, allowed: Set<String>, required: Set<String>? = nil) throws -> [String: Any] {
+            guard let dict = value as? [String: Any], Set(dict.keys).isSubset(of: allowed), (required ?? allowed).isSubset(of: Set(dict.keys)) else { throw CodingError.invalidDraft("草稿含未知字段或缺少固定 Schema 字段。") }; return dict
+        }
+        func array(_ value: Any?) throws -> [Any] { guard let values = value as? [Any] else { throw CodingError.invalidDraft("草稿数组结构无效。") }; return values }
+        let top = try object(JSONSerialization.jsonObject(with: data), allowed: ["schemaVersion", "exportedAt", "dictionaryVersion", "sourceSignature", "sourceFilename", "columnOverrides", "selectedMetaColumns", "terms", "decisions"])
+        for value in try array(top["columnOverrides"]) { _ = try object(value, allowed: ["sheetName", "columnIndex", "codingType"]) }
+        for value in try array(top["selectedMetaColumns"]) { _ = try object(value, allowed: ["sheetName", "columnIndex"]) }
+        for value in try array(top["terms"]) {
+            let term = try object(value, allowed: ["id", "rawTerm", "codingType", "occurrences"])
+            for value in try array(term["occurrences"]) {
+                let occurrence = try object(value, allowed: ["sheet", "column", "row", "metadata"])
+                for value in try array(occurrence["metadata"]) {
+                    let meta = try object(value, allowed: ["column", "name", "value"])
+                    _ = try object(meta["column"] as Any, allowed: ["sheetName", "columnIndex"])
+                }
+            }
+        }
+        for value in try array(top["decisions"]) {
+            _ = try object(value, allowed: ["termID", "state", "lltCode", "ptCode", "primarySOCCode", "note", "updatedAt"], required: ["termID", "state", "note", "updatedAt"])
+        }
+    }
+}
+
+extension DictionaryIdentity {
+    init(version: String, sourceSignature: String) { self.version = version; self.sourceSignature = sourceSignature }
+}

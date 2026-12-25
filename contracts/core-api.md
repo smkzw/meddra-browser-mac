@@ -1,6 +1,6 @@
-# MedDRACore API — M2-A
+# MedDRACore API — M2-A / M2-B 冻结版
 
-Swift 5.9+ / macOS 14+，无外部依赖。核心不依赖 AppKit/SwiftUI，不发网络请求，不自动保存临床审阅状态。M2-B 编码/Listing API 尚未提供。
+Swift 5.9+ / macOS 14+，无外部依赖。核心不依赖 AppKit/SwiftUI，不发网络请求，不自动保存临床审阅状态。本契约供下一阶段原生 SwiftUI/AppKit 界面直接对接；日期 2026-12-25。
 
 ## 线程与生命周期
 
@@ -83,6 +83,117 @@ Reader：
 
 `PinyinIndex.keys(_:)` 返回 full/initials/fuzzy；`fuzzy(_:)`、coveredCharacterCount 可供验证。压缩表 6,780 字，由 Apple Foundation 转写一次性生成，运行时只依赖随包数据和系统 zlib。生成工具见 scripts/generate_pinyin.py。
 
+## Listing 导入、表头与列映射
+
+所有公开输出模型都是 `Sendable` 值类型。索引列号始终 **0-based**；原始行号 **1-based**（CSV 是逻辑记录行，不把引号内换行另算一行）。CSV 导出时来源列显示为 1-based。术语原话保留大小写和首尾空白，仅跳过空白单元格；聚合键是 `SHA256(codingType + NUL + rawTerm)`，同原话同类型跨行/Sheet 聚合，每个出现位置仍独立保留。
+
+```swift
+let document = try await Task.detached {
+    try ListingParser.parse(url: selectedURL)
+}.value
+// 用 summaries 展示表头，建议值预填，可修改后重新调用 extract。
+let extraction = try await Task.detached {
+    try ListingParser.extract(document,
+        columnOverrides: document.suggestedColumns,
+        selectedMetaColumns: document.suggestedMetaColumns)
+}.value
+let session = try CodingSession(listing: extraction, reader: activeReader)
+```
+
+| API / 模型 | 契约 |
+|---|---|
+| `ListingParser.parse(url:limits:) throws -> ListingDocument` | 文件只读；UTF-8/BOM、GB18030；CSV/TSV/TXT、XLSX/XLSM；不支持旧二进制 XLS |
+| `ListingParser.parse(data:filename:limits:)` | 同上，按文件扩展名分派；filename 仅保留末级文件名 |
+| `XLSXParser.parse(data:filename:limits:)` | XLSX/XLSM 便利入口，默认文件名 Listing.xlsx |
+| `ListingParser.extract(_:columnOverrides:selectedMetaColumns:) throws -> ListingExtraction` | 同一 document 可重复调用，无需重新读文件；nil 使用自动建议；传入数组**完整替换**，空数组表示不选任何列；无效/重复/隐私列抛错 |
+| `ListingParser.isSensitiveHeader(_:) -> Bool` | UI 可复用的隐私列判定 |
+| `ImportLimits(...)` | 可调低、不可调高：512 MiB 输入及 ZIP 总声明解压量、40 Sheet、200,000 行/Sheet（包括表头行）、20,000 唯一术语、100,000 出现次数；单元格 1 MiB，最多 16,384 列 |
+| `ListingDocument` | `sourceFilename`、`summaries:[SheetSummary]`、`suggestedColumns:[ColumnOverride]`、`suggestedMetaColumns:[ColumnReference]`；内部持有已过滤隐私列的数据，用完释放 |
+| `SheetSummary` | `name`、`columns`、`headerRows:[Int]`、`dataRowCount` |
+| `ListingColumn` | `index`、`name`、`oid:String?`、`displayName`、`isSensitive`、`suggestedCodingType:CodingType?`、`suggestedMetadata`；含空列位置 |
+| `ColumnReference(sheetName:columnIndex:)` | 可 Hashable/Codable 的精确列标识 |
+| `ColumnOverride(sheetName:columnIndex:codingType:)` | 一列一种编码类型；`reference` 是对应 ColumnReference |
+| `CodingType` | `.ae / .mh / .cm / .ah / .alr / .ds / .procedure / .other`；原始值 AE/MH/CM/AH/ALR/DS/PROCEDURE/OTHER；这是导入分类，不扩展词典内容 |
+| `ListingExtraction` | `sourceFilename`、有效列配置 `columnOverrides/selectedMetaColumns`、`terms`、`occurrenceCount` |
+| `ListingTerm` | `id`、`rawTerm`、`codingType`、`occurrences:[ListingOccurrence]` |
+| `ListingOccurrence` | `sheet`、`column`、`row`、`metadata:[MetadataValue]` |
+| `MetadataValue` | `column:ColumnReference`、`name`（合并表头显示名）、`value`（保留原值，例如 001） |
+
+双行表头在第 2 个非空行含已知 TERM OID（AETERM/MHTERM 等），且所有非空值符合大写英文 OID 格式时合并；`headerRows` 给出实际行号。普通 Sheet1、导出结果、CSV 不依赖 Sheet 前缀，也能识别中文不良事件、既往病史、过敏史、手术/操作名称等列。无法自动识别的表头仍可手工选择。
+
+默认溯源支持中文项目/中心/受试者/筛选/访视/表单/行号，以及 STUDYID/SITEID/USUBJID/SUBJID/VISIT/VISITNUM/FORM/FOLDER/AESPID/MHSPID/AESTDAT/MHSTDAT。隐私判定同时检查中文表头和英文 OID；姓名/NAME/PATNAME/INITIALS、证件、手机/电话、地址/邮箱等列在形成可复用行结构前丢弃值，不能手动选回。原始输入字节与共享字符串解析缓冲在解析期间仍短暂存在；这不是对原话或备注中的自由文本个人信息做内容脱敏。UI 不应额外记录输入正文或解析缓冲。
+
+ZIP 不落盘解包，中央目录处理 Store/Deflate、ZIP64 和 data descriptor；XML 通过有上限的解压 InputStream 交给 XMLParser。拒绝 CRC/尺寸不符、截断、加密、符号链接、成员路径穿越、跨根/外部工作表关系、重复路径/工作表部件、DOCTYPE/实体声明。解析共享/内联/富文本字符串、稀疏坐标、数字与布尔值；公式只读缓存值，不运行宏或公式，不应用样式/Excel 日期显示格式。XLSM 的 VBA 内容不执行。
+
+解析、重新聚合是同步 throwing API，应在后台 Task 中执行；检查取消，不自行写文件。`ListingError`：`.invalidFile / .unsafeContent / .limitExceeded / .invalidColumn(String)`，`localizedDescription` 可直接展示。唯一术语和出现次数上限在 extract 阶段检查，超限整次提取失败，不交付截断的 Listing。
+
+## 批量审阅：CodingSession actor
+
+`init(listing:reader:) throws` 绑定词典版本与来源签名，所有条目 `.pending`。`dictionary:DictionaryIdentity` 含 `version/sourceSignature`。调用方必须在每次切换活动 reader（包括同版本重建索引）时，先 `await session.updateActiveDictionary(newReader)`；UI 不得只换全局 reader 而不通知已打开会话。该方法使进行中的建议任务失效。身份不符即 `.versionLocked(reason)`，切回原身份可恢复 `.ready`。
+
+```swift
+try await session.suggestBatch(chunkSize: 20, candidateLimit: 5) { progress in
+    Task { @MainActor in /* progress.completed / progress.total */ }
+}
+let snapshot = await session.snapshot()
+try await session.applyDecision(termID: item.term.id,
+    input: DecisionInput(state: .modified, lltCode: selectedLLT.code,
+                         ptCode: selectedLLT.parentPT, note: reviewNote))
+let accepted = try await session.acceptExactMatches() // 可选 termIDs 限定勾选项
+let csvData = try await session.exportCodedCSV()
+// 仅 UI 在用户选择保存位置后写 csvData。
+```
+
+- `suggestBatch(chunkSize:candidateLimit:progress:) async throws`：chunkSize 默认 20，限制 1...200；候选默认 5，限制 1...50，仅 LLT。后台 detached 分块搜索，主 actor 保留会话决定；回调先报 0，再每块完成报数。取消不修改决定，可能保留已完成块建议；再次调用可重跑。后启动任务替代旧任务，旧任务抛 `.superseded`。建议永不自动接受，重跑不覆盖任何人工决定。
+- `snapshot() -> CodingSnapshot`：sourceFilename、dictionary、status、columnOverrides、selectedMetaColumns、items、summary。`CodingItem` = term + 可选 suggestion(SearchResponse) + decision；候选可为 nil（尚未生成/草稿恢复后）。
+- `CodingSummary`：totalTerms、occurrenceCount、pending、accepted、modified、rejected、querySplit、eligibleExact、withWarnings；除 occurrenceCount 外均按唯一术语计数。eligibleExact 仅 ready 状态下待审且有安全精确建议的项；withWarnings 统计已生成建议中的警示/复合项，未生成建议不推断为无风险。
+- `ReviewState`：pending 待人工确认、accepted 人工接受、modified 人工改码、rejected 人工拒绝、querySplit 待质疑/复合拆分；`labelZh` 为界面中文。
+- `applyDecision(termID:input:) throws`：`DecisionInput(state:lltCode:ptCode:note:)`；accepted/modified 必须提供当前 LLT，PT 可省略由词典确定，若提供必须一致；主 SOC 总是由词典确定。其他状态不得携带代码。pending 清除编码以重置待审；note 默认为空，最大 1 MiB。
+- `CodingDecision`：termID、state、可选 lltCode/ptCode/primarySOCCode、note、updatedAt；日期为毫秒精度。
+- `acceptExactMatches(termIDs:) throws -> BatchAcceptanceResult`：默认全部；传入重复或未知 ID 抛错；已决定项只跳过不覆盖。必须已有安全精确建议，接受瞬间复核版本/签名、C0、大小写敏感字面、唯一当前 LLT、合法父 PT、非复合。批内先准备再整体提交，取消不会部分接受。返回 acceptedCount 与 skipped（termID/reasonZh）。
+- 复合事件不得直接接受或一键接受；推荐 querySplit，不增行、不改来源行号。如果核查后需要人工改为单一 LLT，必须显式选择 modified 并填写非空依据；后端仍校验 LLT/PT/SOC。
+- 锁版拒绝所有决定修改、建议生成以及两种 CSV 导出。`CodingSessionStatus.versionLocked` 携带 `CodingLockReason.versionMismatch(expected:actual:)` 或 `signatureMismatch(expected:actual:)`，`messageZh` 可展示。
+- `CodingError`: `.versionLocked(reason)`、`.invalidTerm`、`.invalidDecision(String)`、`.invalidDraft(String)`、`.superseded`；另可能抛出 CancellationError。不要把取消显示为完成。
+
+## 受控 JSON 草稿
+
+`try await session.encodeDraftPack() -> Data`，或 `DraftPack.encodeDraftPack(snapshot:) throws -> Data`。锁版仍可显式保存原身份草稿；无 UserDefaults/缓存自动持久化。由 UI 提供保存/打开 `.meddra-draft.json` 的操作。最大 64 MiB。
+
+固定 Schema 1 字段：schemaVersion、exportedAt、dictionaryVersion、sourceSignature、sourceFilename、columnOverrides、selectedMetaColumns、terms、decisions。日期编码为 Unix 毫秒数；terms 使用上述扁平 ListingTerm/ListingOccurrence/MetadataValue；decisions 使用 CodingDecision。不保存候选、词典正文、完整 Listing、未选中元数据或隐私列。备注与原话照存，应由用户在输入时避免混入个人信息。
+
+```swift
+switch try DraftPack.decodeDraftPack(data,
+    currentRelease: activeReader.dictionaryVersion,
+    currentSignature: activeReader.sourceSignature) {
+case .ready(let pack):
+    let restored = try CodingSession(draft: pack, reader: activeReader)
+    // 可重新 suggestBatch；已审决定保留。
+case .versionMismatch(let info), .signatureMismatch(let info):
+    // 展示 info.pack 的原版本/签名、info.currentVersion/currentSignature、
+    // info.decisionsPreview；不生成可修改的旧决定会话。
+    // 用户明确选择“保留原话重新审阅”时才调用：
+    let restarted = try CodingSession.restarting(draft: info.pack, reader: activeReader)
+    // 绑定新身份，所有决定重置 pending，建议清空。
+}
+```
+
+`decodeDraftPack` 拒绝未知/缺失 Schema 字段、损坏 JSON、非法定位、重复术语或定位、未勾选/敏感元数据、数量超限以及不一致的决定结构；身份不同返回结构化预览，不自动套用决定。`.ready` 表示结构与身份通过；随后 `CodingSession(draft:reader:) throws` 再对每条已编码决定核验当前 LLT、父 PT、主 SOC 和复合边界，伪造代码无法恢复。不要绕过该构造器自行把 JSON 决定用于正式导出。
+
+## 双 CSV 导出
+
+两个会话方法均为 actor 隔离、throwing、返回 `Data`，只读会话，无文件副作用；UI await 后保存。两者均重新检查身份，正式编码还逐条重新校验代码。输出 UTF-8 BOM + CRLF，所有单元格双引号转义。
+
+- `exportCodedCSV()`：仅 accepted/modified；每个原始出现位置一条记录，含独立词典版本、索引签名、审阅状态、原词、编码类型、源文件、Sheet、来源列、原始行号、LLT/PT/主 SOC 的 code/中文/英文、选定元数据、原样备注（不追加版本号）。
+- `exportExceptionsCSV()`：pending/rejected/querySplit；同样逐原始出现位置输出，附拆分建议参考，含每个子项的前 3 参考候选和 PT/主 SOC。恢复草稿尚未生成建议时，导出会按需补算复合参考，仍不改变决定或拆行。
+- `CSVExporter.neutralized(_:)` 和 `encode(rows:) -> Data` 可复用通用转义；所有以 = / + / - / @ / TAB / CR 开始的值（含前导空白变体及前导换行）前置单引号。该通用 encode 不承担会话校验；正式编码必须调用 session 的两种导出方法。
+- 输出按唯一术语首次出现顺序及其 occurrence 顺序展开；不保证物理行排序，但来源行号完整保留。同一来源行选中多个待编码列时，每个原始单元格独立一条。
+
+## Swift 并发与 UI 责任
+
+Reader/SearchEngine 可共享读取；ListingDocument/Extraction/Snapshot/DraftPack 为值类型。同步解析、extract、搜索、树/SMQ 调用、草稿 decode/encode 应放后台，避免 MainActor 卡顿。CodingSession actor 串行保护审阅状态，批量建议仅计算块在 detached Task 上运行；同一会话快照可安全传到 MainActor。所有进度回调 `@Sendable`，不保证主线程，界面更新显式切换 MainActor。
+
+列映射变更后重新 extract，并创建新 CodingSession，不能把旧决定盲目复用到另一批术语。词典切换通知、打开/保存面板、安全作用域 URL 生命周期、错误提示、人工确认、界面选择状态由 MedDRAApp 负责。核心不实现 UI、联网、后台自动保存或文件发布。
+
 ## MEDDRAX2 格式 2
 
 魔数、UInt32 小端版本、端序 sentinel、JSON 元数据长度和头，11 个 UInt32 术语列、UTF-8 名称池、排序映射表段。映射表使用 key offset/length、value offset/length 四列和字节池，直接二分 UTF-8 key，不在 reader 建堆索引。
@@ -94,3 +205,5 @@ Reader：
 ## Visual Token
 
 共享 JSON 原件不变，MedDRA 层级色在 tokens/meddra-levels.json。scripts/sync_tokens.py 生成 ThemeTokens.swift 与 DMG CSS，--check 无写入检出漂移。颜色仍是原始字符串，UI 负责 Color/NSColor 适配。
+
+设置页可直接检视 `ClinicalLinguistics.rules` 的分层与警示字段（只读），不要复制一套可漂移规则；离线资源随 SwiftPM Bundle.module 打包。主题变更先编辑单源 JSON，再运行 `python3 scripts/sync_tokens.py`；CI/测试使用 `--check`，不由 UI 启动时改写生成文件。
