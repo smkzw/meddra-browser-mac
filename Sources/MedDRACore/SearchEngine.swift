@@ -41,21 +41,30 @@ public final class SearchEngine:Sendable {
     public let reader:Mdx2Reader
     public init(reader:Mdx2Reader) { self.reader=reader }
     private func allowed(_ t:MedDRATerm,_ options:SearchOptions)->Bool {
-        options.levels.contains(t.level) && (options.includeNonCurrent || t.current) && (options.socCodes.isEmpty || options.socCodes.contains(t.primarySOC) || reader.paths(for:t).contains{options.socCodes.contains($0.soc.code)})
+        options.levels.contains(t.level) && (options.includeNonCurrent || t.current) && (options.socCodes.isEmpty || options.socCodes.contains(t.primarySOC) || reader.containsSOC(term:t,codes:options.socCodes))
     }
     public func search(_ query:String,options:SearchOptions=SearchOptions())->SearchResponse { search(query,options:options,split:true) }
     private func search(_ query:String,options:SearchOptions,split:Bool)->SearchResponse {
         let plan=ClinicalLinguistics.plan(query), n=plan.normalized
         if n.isEmpty { return SearchResponse(rawQuery:query,plan:plan,hits:[],compoundAlert:nil,smqs:[]) }
-        let literal=reader.table.ids("raw:"+query).compactMap{reader.term(at:Int($0))}
+        var decoded=[UInt32:MedDRATerm](), socCache=[UInt32:PrimarySOC]()
+        func term(_ row:UInt32)->MedDRATerm? {
+            if let cached=decoded[row] { return cached }
+            let value=reader.term(at:Int(row));decoded[row]=value;return value
+        }
+        func soc(_ t:MedDRATerm)->PrimarySOC? {
+            if let value=socCache[t.primarySOC] { return value }
+            let value=reader.primarySOC(for:t);socCache[t.primarySOC]=value;return value
+        }
+        let literal=reader.table.ids("raw:"+query).compactMap{term($0)}
         let exactLLTs=literal.filter{$0.level == .llt && $0.current}
         let segments=split && exactLLTs.isEmpty ? ClinicalLinguistics.compoundSegments(query):[]
         var hits=[String:SearchHit]()
         let labels=["完全匹配","英美拼写与词形","临床同义与缩写","去修饰核心命中","拼音与同音纠错","包含与原话覆盖","拼写与易混淆提示","SMQ 与复合事件"]
         func offer(_ ids:[UInt32],_ score:Int,_ channel:MatchChannel,_ reason:String,_ warning:ClinicalWarning?=nil,investigations:Bool=false) {
             for id in ids {
-                guard let t=reader.term(at:Int(id)),allowed(t,options) else { continue }
-                let soc=reader.primarySOC(for:t)
+                guard let t=term(id),allowed(t,options) else { continue }
+                let soc=soc(t)
                 if investigations && soc?.en != "Investigations" { continue }
                 let eligible=channel == .c0 && score==100 && t.level == .llt && t.current && exactLLTs.count==1 && (t.zh==query || t.en==query) && reader.term(code:t.parentPT,level:.pt) != nil && segments.isEmpty
                 let w=warning ?? (!t.current ? ClinicalWarning(type:.nonCurrentLLT,messageZh:"非当前 LLT，不能用于接受编码。"):nil)
@@ -80,13 +89,12 @@ public final class SearchEngine:Sendable {
                 }
             }
         }
-        for rule in ClinicalLinguistics.rules {
-            let source=ClinicalLinguistics.normalize(rule.source)
+        for (rule, source, normalizedTarget) in ClinicalLinguistics.normalizedRules {
             var target:String?=nil
             if rule.tier=="L2" {
                 if n==source && rule.source != "PT" { target=rule.target }
                 else if rule.investigations==true {
-                    var bases=[source,ClinicalLinguistics.normalize(rule.target)]
+                    var bases=[source,normalizedTarget]
                     if rule.target.hasPrefix("血") { bases.append(ClinicalLinguistics.normalize(String(rule.target.dropFirst()))) }
                     if rule.source=="GLU" { bases.append("血糖") }
                     guard let base=bases.sorted(by:{$0.count>$1.count}).first(where:{n.hasPrefix($0)}) else { continue }
@@ -100,7 +108,7 @@ public final class SearchEngine:Sendable {
                 let warning=isL3 ? ClinicalWarning(type:ClinicalWarningType(rawValue:rule.warningType ?? "") ?? .ambiguous,messageZh:rule.note):nil
                 let tn=ClinicalLinguistics.normalize(target)
                 var ids=reader.table.ids("n:"+tn)
-                if ids.isEmpty && !isL3 { ids=containCandidates(tn).filter{reader.term(at:Int($0)).map{ClinicalLinguistics.normalize($0.zh).contains(tn)} ?? false} }
+                if ids.isEmpty && !isL3 { ids=containCandidates(tn).filter{term($0).map{ClinicalLinguistics.normalize($0.zh).contains(tn)} ?? false} }
                 offer(ids,isL3 ? 78:rule.tier=="L1" ? 92:91,isL3 ? .c6:.c2,"「\(query)」→「\(target)」；\(rule.note)",warning,investigations:rule.investigations==true || isTrend)
             }
         }
@@ -109,7 +117,7 @@ public final class SearchEngine:Sendable {
             offer(exact,89,.c3,"已去除修饰语「\(plan.removedModifiers.joined(separator:"、"))」")
             if exact.isEmpty {
                 let covered=containCandidates(plan.core).prefix(150).filter { id in
-                    guard let t=reader.term(at:Int(id)) else { return false }
+                    guard let t=term(id) else { return false }
                     return [t.zh,t.en].filter{!$0.isEmpty}.contains { name in
                         let normalized=ClinicalLinguistics.normalize(name)
                         return normalized.contains(plan.core) || (normalized.count>=3 && plan.core.contains(normalized)) || (abs(normalized.count-plan.core.count)<=1 && ClinicalLinguistics.distance(normalized,plan.core)<=1)
@@ -118,7 +126,6 @@ public final class SearchEngine:Sendable {
                 offer(Array(covered),85,.c3,"已去除修饰语「\(plan.removedModifiers.joined(separator:"、"))」；核心近似候选，须核对")
             }
         }
-        let py=PinyinIndex.keys(n)
         let chinese=n.unicodeScalars.contains{(0x3400...0x9fff).contains($0.value)}
         if !chinese && n.count>=2 {
             offer(reader.table.ids("pf:"+n),86,.c4,"中文全拼匹配")
@@ -126,9 +133,10 @@ public final class SearchEngine:Sendable {
             if n.count>=3 { offer(reader.table.prefixedIDs("pi:"+n),80,.c4,"中文拼音首字母前缀匹配") }
             if n.count>=4 { offer(reader.table.ids("px:"+PinyinIndex.fuzzy(n)),82,.c4,"中文模糊音匹配") }
         } else if chinese {
+            let py=PinyinIndex.keys(n)
             let possible=Set(py.full.flatMap{reader.table.ids("pf:"+$0)}+py.fuzzy.flatMap{reader.table.ids("px:"+$0)})
             let ids=possible.filter{ id in
-                guard let t=reader.term(at:Int(id)) else { return false }
+                guard let t=term(id) else { return false }
                 let aliases=ClinicalLinguistics.rules.filter{$0.tier=="L1" && $0.target==t.zh}.map(\.source)
                 return ([t.zh]+aliases).contains{ !Set($0).intersection(Set(n)).isEmpty && abs($0.count-n.count)<=1 && ClinicalLinguistics.distance($0,n)<=max(1,n.count/3) }
             }
@@ -143,7 +151,7 @@ public final class SearchEngine:Sendable {
         let qgrams=ClinicalLinguistics.grams(n)
         let weights=Dictionary(uniqueKeysWithValues:qgrams.map{($0,log(Double(reader.count+1)/Double(Int(reader.table.ids("idf:"+$0).first ?? 0)+1)))})
         for id in candidates.prefix(hasStrong ? 100:350) {
-            guard let t=reader.term(at:Int(id)) else { continue }
+            guard let t=term(id) else { continue }
             let names=[ClinicalLinguistics.normalize(t.zh),ClinicalLinguistics.normalize(t.en)].filter{!$0.isEmpty}
             if names.contains(where:{$0.contains(n) || (n.contains($0) && $0.count>=2)}) {
                 let overlap=qgrams.reduce(0.0) { sum,g in sum + (t.zh.contains(g) ? (weights[g] ?? 0):0) }
@@ -171,14 +179,16 @@ public final class SearchEngine:Sendable {
         return SearchResponse(rawQuery:query,plan:plan,hits:Array(sorted.prefix(max(0,options.limit))),compoundAlert:compound,smqs:reader.searchSMQ(query,includeNonCurrent:options.includeNonCurrent))
     }
     private func containCandidates(_ n:String)->[UInt32] {
-        let lists=ClinicalLinguistics.grams(n).map{reader.table.ids("g:"+$0)}.filter{!$0.isEmpty}.sorted{$0.count<$1.count}
+        let keys=ClinicalLinguistics.grams(n).map { "g:"+$0 }.map { ($0,reader.table.postingCount(key:$0)) }.filter { $0.1>0 }.sorted { $0.1 < $1.1 }
+        let lists=keys.prefix(3).map { reader.table.ids($0.0,offset:0,limit:5000) }
         var scores=[UInt32:Int]()
         for list in lists.prefix(3) { for id in list.prefix(5_000) { scores[id,default:0]+=1 } }
         return scores.keys.sorted { scores[$0]==scores[$1] ? $0<$1:scores[$0]!>scores[$1]! }
     }
     public func advanced(_ first:SearchCondition,_ second:SearchCondition,operation:BooleanOperator,options:SearchOptions=SearchOptions())->[MedDRATerm] {
+        let needles = [first.text:ClinicalLinguistics.normalize(first.text,ignoreDiacritics:options.ignoreDiacritics)].merging([second.text:ClinicalLinguistics.normalize(second.text,ignoreDiacritics:options.ignoreDiacritics)]) { a,_ in a }
         func matches(_ term:MedDRATerm,_ condition:SearchCondition)->Bool {
-            let needle=ClinicalLinguistics.normalize(condition.text,ignoreDiacritics:options.ignoreDiacritics)
+            let needle=needles[condition.text]!
             return [term.zh,term.en,String(term.code)].contains{ raw in
                 let name=ClinicalLinguistics.normalize(raw,ignoreDiacritics:options.ignoreDiacritics)
                 switch condition.operation { case .contains:return name.contains(needle);case .exact:return name==needle;case .begins:return name.hasPrefix(needle);case .ends:return name.hasSuffix(needle) }
@@ -200,7 +210,7 @@ public final class SearchEngine:Sendable {
         for i in ids.sorted() {
             guard let t=reader.term(at:Int(i)),allowed(t,options) else { continue }
             let a=matches(t,first),b=matches(t,second)
-            if operation == .and ? a && b:operation == .or ? a || b:a && !b { result.append(t) }
+            if operation == .and ? a && b:operation == .or ? a || b:a && !b { result.append(t); if result.count >= max(0,options.limit) { break } }
         }
         return Array(result.prefix(max(0,options.limit)))
     }

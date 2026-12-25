@@ -24,8 +24,13 @@ def run(*args, **kwargs):
     return subprocess.run(list(map(str,args)), check=True, **kwargs)
 before = snapshot()
 try:
-    with tempfile.TemporaryDirectory(prefix='meddra-m4-verify-') as temp:
-        work = Path(temp); mount = work/'volume'; mount.mkdir()
+    with tempfile.TemporaryDirectory(prefix='meddra-m4-verify-',dir='/tmp') as temp:
+        work = Path(temp); os.chmod(work,0o700)
+        dictionary=work/'dictionary';dictionary.mkdir()
+        for source in files:
+            target=dictionary/source.relative_to(a.dictionary_root)
+            target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(source,target)
+        mount = work/'volume'; mount.mkdir()
         run('hdiutil','attach',ROOT/'dist/meddra-browser-mac.dmg','-mountpoint',mount,'-nobrowse')
         try:
             scan(mount)
@@ -33,13 +38,14 @@ try:
             shutil.copy2(mount/'安装指引.pdf', evidence/'guide.pdf')
             shutil.copy2(mount/'.background/background.png', evidence/'background.png')
             app = mount/'MedDRA Browser Mac.app'
+            run('python3', ROOT/'scripts/verify_icon.py', app)
             assert (mount/'安装指引.pdf').read_bytes().startswith(b'%PDF')
             assert os.readlink(mount/'Applications') == '/Applications'
             assert (mount/'.DS_Store').is_file()
             run('codesign','--verify','--deep','--strict',app)
             copy = work/app.name; shutil.copytree(app,copy)
             executable = copy/'Contents/MacOS/MedDRAApp'
-            env = dict(os.environ, MEDDRA_SOURCE_ROOT=str(a.dictionary_root), MEDDRA_INITIAL_VERSION='29.1',
+            env = dict(os.environ, MEDDRA_SOURCE_ROOT=str(dictionary), MEDDRA_INITIAL_VERSION='29.1',
                        MEDDRA_CACHE_DIR=str(work/'cache'), MEDDRA_EPHEMERAL_PREFS='1', MEDDRA_NO_ACTIVATE='1',
                        MEDDRA_SMOKE_TEST='1', MEDDRA_INITIAL_QUERY='xmz')
             run(executable,'--verify-resources',env=env,cwd=work,timeout=30)

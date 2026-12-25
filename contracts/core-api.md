@@ -207,3 +207,61 @@ Reader/SearchEngine 可共享读取；ListingDocument/Extraction/Snapshot/DraftP
 共享 JSON 原件不变，MedDRA 层级色在 tokens/meddra-levels.json。scripts/sync_tokens.py 生成 ThemeTokens.swift 与 DMG CSS，--check 无写入检出漂移。颜色仍是原始字符串，UI 负责 Color/NSColor 适配。
 
 设置页可直接检视 `ClinicalLinguistics.rules` 的分层与警示字段（只读），不要复制一套可漂移规则；离线资源随 SwiftPM Bundle.module 打包。主题变更先编辑单源 JSON，再运行 `python3 scripts/sync_tokens.py`；CI/测试使用 `--check`，不由 UI 启动时改写生成文件。
+
+## v2.0 frozen additions — Sprint V2-1
+
+Format **3** invalidates earlier caches. No new SwiftPM dependency is required.
+
+```swift
+reader.pathsPage(for: MedDRATerm, offset: Int = 0, limit: Int = 50,
+                 filter: String? = nil) -> PathPage
+reader.indexOfChild(_ child: MedDRATerm, under parent: MedDRATerm,
+                    includeNonCurrent: Bool = false) -> Int?
+reader.smqMembershipSummaries(for: MedDRATerm,
+                             includeNonCurrent: Bool = false) -> [SMQMembershipSummary]
+reader.searchSMQRanked(_ query: String,
+                       includeNonCurrent: Bool = false) -> [SMQSearchHit]
+try ListingParser.prepareSelection(_ document: ListingDocument,
+                                   sheetNames: Set<String>) -> ListingDocument
+await session.itemsPage(filter: CodingFilter = CodingFilter(), sort: CodingSort = .source,
+                        offset: Int = 0, limit: Int = 50) -> CodingItemsPage
+await session.occurrencesPage(termID: String, offset: Int = 0, limit: Int = 100) -> OccurrencePage
+try await session.applyBatchDecision(termIDs: [String], input: DecisionInput)
+try await session.exportBundle(to: URL) -> CodingExportBundle
+try await session.saveDraftPack(to: URL) -> UInt64
+await session.markSaved(revision: UInt64)
+try await DraftPack.decodeDraftPack(url: URL, currentRelease: String,
+                                   currentSignature: String) -> DraftDecodeResult
+```
+
+### Hierarchy and SMQ
+
+`PathPage` exposes `items`, exact `total`, and `nextOffset`. Paths are deduplicated and sorted at build time: primary first, official SOC order, HLGT, HLT, PT. Unfiltered paging reads only the requested contiguous records (limit capped at 200), without materializing the full path list. Negative offsets clamp to zero; nonpositive limits and offsets beyond the end return empty items. A new text filter resolves matching offsets once; the immutable reader caches up to eight filter results, and subsequent pages decode only their selected offsets. Initial text filtering is O(total paths), explicitly distinct from the O(page size) paging operation. The cache belongs to the reader/version identity.
+
+Child postings have separate current/all lists. `indexOfChild` performs binary search in the corresponding list, returning the exact offset used by `children`; it never decodes all siblings.
+
+`SMQMembershipSummary` exposes `smq`, stored `scope`, `category`, `memberCode`, `memberLevel`, and `status`. Multiple records for one SMQ are preserved rather than collapsing different scopes or categories. Parent-SMQ records have scope 0; they do not imply a narrow/broad membership. Current-only membership follows only active edges through active intermediate SMQs and current terms. Queries use the precomputed reverse posting and never inspect a truncated member page.
+
+`SMQSearchHit` exposes `smq` and `matchSource` (`name`, `code`, `member`, `description`), ordered in that priority with code as a stable tiebreaker. Exact member names and codes are resolved through reverse membership. A numeric description match is not mislabeled as member evidence.
+
+### Listing workflow
+
+1. `parse` reads the directory and at most 32 worksheet rows for preview. The decompression stream itself stops, with a bounded read-ahead block. Shared-string references are collected first; only referenced strings are retained in a compact UTF-8 pool. All ZIP paths and workbook relationships are validated. Default maximum sheets: 256.
+2. Display candidate columns and `SheetSummary.requiresHeaderConfirmation`. `headersVerified == false` indicates that a preview has not read trailing merge metadata. `dataRowCount` is a window count unless `rowCountIsComplete` is true; do not label it a workbook total.
+3. After the user selects business sheets, call `prepareSelection` off the main actor. It fully scans only those sheets under the inflated-byte budget, reads trailing `mergeCells`, propagates header titles, re-evaluates privacy, and returns verified summaries. Reconfirm the resulting column mapping before extraction. This is the coordinator-approved deferred merge strategy; unrelated sheets are never scanned to the end for merge metadata.
+4. `extract` reads only selected sheets and retains selected term/provenance fields. It rechecks sensitive headers after merge propagation. Selected coding cells containing Excel errors produce an explicit import error rather than silently disappearing or entering coding suggestions. Date styles recognize 1900/1904 systems; Excel serial 60 is represented explicitly as its fictitious 1900-02-29 date.
+5. Release the `ListingDocument` when replacing/closing its preview. Coding sessions retain the extraction, not the original workbook.
+
+`ListingColumn.role` distinguishes `privateField`, `existingCoding`, `requiresExplicitSelection`, `recommendedTerm`, `metadata`, and `other`. CMTERM, MHATRT, SHREAS and MHPADESC require explicit selection; LLT/PT/HLT/HLGT/SOC coding fields are references. Numbered domain OIDs (e.g. MH1TERM, PR2TERM) use a generic domain rule. Private fields, including DOB/BIRTH/出生日期, remain prohibited even when manually selected.
+
+ZIP declared total size is capped separately at 16 GiB. Actual decompression across each parsing phase is bounded by `ImportLimits.maxUncompressedBytes` (up to 512 MiB), independently of the directory's declared total. CRC and size are verified for every completely consumed member. Intentionally truncated previews cannot certify the CRC or XML after the preview window; selected-sheet preparation/extraction performs complete validation. Macros and formulas are never executed.
+
+### Coding, revisions and file ownership
+
+`CodingItemsPage` exposes `items`, `total`, and `revision`. Each `CodingItemRow` contains ID, raw term, type, occurrence count, decision, resolved LLT/PT and primary SOC; it contains no expanded occurrence array. Filter/sort index lists are cached until decisions change. `OccurrencePage` exposes bounded `items` and `total` (limit capped at 500). Obtain `session.summary` directly for incrementally maintained counts.
+
+`applyBatchDecision` validates all proposed decisions before mutating any item. `editRevision` is monotonic. `savedRevision` advances only to a revision actually written; `isDirty` compares the two. `saveDraftPack(to:)` freezes a snapshot/revision, writes term/decision records in the background, atomically replaces the destination, then marks only that revision saved. The existing save action also checks session identity and its UI edit generation before clearing its unsaved flag. Custom save integrations must capture the revision together with the saved snapshot and call `markSaved` only after success.
+
+`exportBundle(to:)` requires a new destination directory. It freezes one snapshot/revision before asynchronous I/O, writes 64 KiB-buffered CSVs and a count-only manifest in a private sibling directory, then moves the complete directory to the destination. Existing bundles are never overwritten. `CodingExportBundle` exposes `directory`, `revision`, `codedCSV`, `exceptionsCSV`, and `manifest` URLs. Cancellation/failure removes the private staging directory. Export does not mark a draft saved.
+
+The draft URL decoder checks size before mapping the file, frames top-level JSON and decodes terms/decisions one record at a time, retaining the resulting review model. Maximum encoded size remains 64 MiB. A single very large term record can still require memory proportional to its occurrences; this is record streaming, not an assertion of constant memory. Unknown schema fields and duplicate root fields are rejected. The older Data APIs remain source-compatible.

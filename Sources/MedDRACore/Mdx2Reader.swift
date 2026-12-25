@@ -8,6 +8,10 @@ public final class Mdx2Reader: @unchecked Sendable {
     private let columnsStart: Int
     private let poolStart: Int
     let table: MappedTable
+    private let pathCacheLock=NSLock()
+    private var pathFilterCache=[String:[Int]]()
+    func cachedPathOffsets(_ key:String)->[Int]? { pathCacheLock.lock();defer { pathCacheLock.unlock() };return pathFilterCache[key] }
+    func cachePathOffsets(_ offsets:[Int],key:String) { pathCacheLock.lock();defer { pathCacheLock.unlock() };if pathFilterCache.count>=8 { pathFilterCache.removeAll() };pathFilterCache[key]=offsets }
     public var count: Int { header.termCount }
     public var dictionaryVersion: String { header.dictionaryVersion }
     public var sourceSignature: String { header.sourceSignature }

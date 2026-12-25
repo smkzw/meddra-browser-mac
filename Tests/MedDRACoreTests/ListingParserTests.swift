@@ -112,7 +112,7 @@ final class ListingParserTests: XCTestCase {
         XCTAssertThrowsError(try ListingParser.extract(unique))
         let occurrence = try ListingParser.parse(data: Data("AETERM\nNausea\nNausea\n".utf8), filename: "data.csv", limits: ImportLimits(maxOccurrences: 1))
         XCTAssertThrowsError(try ListingParser.extract(occurrence))
-        let fortyOne = (0..<41).map { ("Sheet\($0)", XLSXFixture.sheet("")) }
+        let fortyOne = (0..<257).map { ("Sheet\($0)", XLSXFixture.sheet("")) }
         XCTAssertThrowsError(try XLSXParser.parse(data: XLSXFixture.zip(XLSXFixture.files(sheets: fortyOne), deflated: true)))
         let bomb = try XLSXFixture.zip([("large.xml", Data(repeating: 65, count: 100_000))], deflated: true)
         XCTAssertThrowsError(try XLSXParser.parse(data: bomb, limits: ImportLimits(maxUncompressedBytes: 10_000)))

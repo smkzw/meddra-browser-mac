@@ -51,7 +51,7 @@ public enum Mdx2Builder {
                 }
             }
         }
-        let ordered = rows.values.sorted { ($0.code, $0.level.rawValue) < ($1.code, $1.level.rawValue) }
+        var ordered = rows.values.sorted { ($0.code, $0.level.rawValue) < ($1.code, $1.level.rawValue) }
         var columns = Array(repeating: Data(), count: Mdx2Format.columns)
         var pool = Data()
         func string(_ value: String) -> (UInt32, UInt32) {
@@ -72,9 +72,10 @@ public enum Mdx2Builder {
             MedDRATerm(code: row.code, level: row.level, zh: row.zh, en: row.en, parentPT: row.pt,
                         primarySOC: row.level == .soc ? row.code : primary[row.level == .llt ? row.pt : row.code] ?? 0, current: row.current)
         }
+        rows.removeAll(keepingCapacity:false); ordered.removeAll(keepingCapacity:false); primary.removeAll(keepingCapacity:false)
         let extras = try IndexBuilder.build(release: release, terms: terms, progress: progress)
         guard try DictionaryDiscovery.signature(directories: release.directories, synonyms: release.synonymFiles) == signature else { throw MedDRAError.sourceChanged }
-        let header = Mdx2Header(dictionaryVersion: release.version, sourceSignature: signature, termCount: ordered.count, poolSize: pool.count, extraSize: extras.count)
+        let header = Mdx2Header(dictionaryVersion: release.version, sourceSignature: signature, termCount: terms.count, poolSize: pool.count, extraSize: extras.count)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let metadata = try encoder.encode(header)
         var output = Mdx2Format.magic
@@ -82,8 +83,17 @@ public enum Mdx2Builder {
         Mdx2Format.append(Mdx2Format.endian, to: &output)
         Mdx2Format.append(UInt32(metadata.count), to: &output)
         output.append(metadata)
-        columns.forEach { output.append($0) }; output.append(pool); output.append(extras)
-        try output.write(to: destination, options: .atomic)
+        let temporary = destination.deletingLastPathComponent().appendingPathComponent(".mdx2-" + UUID().uuidString)
+        guard FileManager.default.createFile(atPath: temporary.path, contents: nil) else { throw MedDRAError.invalidIndex("无法创建临时索引") }
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let handle = try FileHandle(forWritingTo: temporary)
+        do {
+            try handle.write(contentsOf: output)
+            for column in columns { try handle.write(contentsOf: column) }
+            try handle.write(contentsOf: pool); try handle.write(contentsOf: extras)
+            try handle.synchronize(); try handle.close()
+        } catch { try? handle.close(); throw error }
+        guard rename(temporary.path, destination.path) == 0 else { throw MedDRAError.invalidIndex("无法原子替换索引") }
         progress(BuildProgress(stage: "基础术语快照已保存", fraction: 1))
     }
 
@@ -98,10 +108,36 @@ public enum Mdx2Builder {
         }
     }
 
-    static func asciiRows(_ url: URL) throws -> [[String]] {
-        var text = try String(contentsOf: url, encoding: .utf8)
-        if text.first == "\u{feff}" { text.removeFirst() }
-        // Dollar delimiters in official ASC are structural; quotes inside names are literal.
-        return text.split(whereSeparator: \.isNewline).map { $0.components(separatedBy: "$") }
+    static func asciiRows(_ url: URL) throws -> ASCRows {
+        try ASCRows(url: url)
+    }
+}
+
+/// Mapped UTF-8 byte scanner. Only the current row is decoded; dollar fields remain literal.
+struct ASCRows: Sequence {
+    let data: Data
+    init(url: URL) throws {
+        data = try Data(contentsOf:url,options:.mappedIfSafe)
+        guard data.withUnsafeBytes({ ListingParser.isUTF8($0.bindMemory(to:UInt8.self)) }) else { throw MedDRAError.invalidSource("ASC 不是有效 UTF-8") }
+    }
+    func makeIterator() -> Iterator { Iterator(data: data, cursor: data.starts(with: [0xef,0xbb,0xbf]) ? 3 : 0) }
+    struct Iterator: IteratorProtocol {
+        let data: Data
+        var cursor: Int
+        mutating func next() -> [String]? {
+            let bytes=data
+            return bytes.withUnsafeBytes { raw in
+                let buffer=raw.bindMemory(to:UInt8.self)
+                while cursor<buffer.count && (buffer[cursor]==10 || buffer[cursor]==13) { cursor += 1 }
+                guard cursor<buffer.count else { return nil }
+                var fields=[String](),start=cursor
+                while cursor<buffer.count && buffer[cursor] != 10 && buffer[cursor] != 13 {
+                    if buffer[cursor]==36 { fields.append(String(decoding:buffer[start..<cursor],as:UTF8.self));start=cursor+1 }
+                    cursor += 1
+                }
+                fields.append(String(decoding:buffer[start..<cursor],as:UTF8.self))
+                return fields
+            }
+        }
     }
 }

@@ -34,7 +34,7 @@ extension Mdx2Reader {
         guard !get("status").isEmpty, includeNonCurrent || get("status")=="A" else { return nil }
         return SMQ(code:code,zh:get("zh:name"),en:get("en:name"),descriptionZh:get("zh:description"),descriptionEn:get("en:description"),sourceZh:get("zh:source"),sourceEn:get("en:source"),noteZh:get("zh:note"),noteEn:get("en:note"),level:Int(get("level")) ?? 0,status:get("status"),algorithm:get("algorithm"),version:get("version"))
     }
-    private func member(_ index: UInt32) -> SMQMember? {
+    func member(_ index: UInt32) -> SMQMember? {
         func val(_ c:Int)->UInt32? {
             guard let r=table.lookup("mc:\(c)"), Int(index)<r.count/4 else { return nil }
             return Mdx2Format.uint(table.data,r.lowerBound+Int(index)*4)
@@ -92,5 +92,52 @@ extension Mdx2Reader {
             lines.append([String(code),String(m.termCode),String(m.termLevel),m.term?.zh ?? "",m.term?.en ?? "",m.scopeLabelZh,m.category,String(m.weight),m.status,dictionaryVersion,sourceSignature].map(cell).joined(separator:","))
         }
         return "\u{feff}"+lines.joined(separator:"\r\n")+"\r\n"
+    }
+}
+
+public struct SMQMembershipSummary: Sendable {
+    public let smq: SMQ
+    public let scope: Int
+    public let category: String
+    public let memberCode: UInt32
+    public let memberLevel: Int
+    public let status: String
+}
+public enum SMQMatchSource: String, Sendable { case name, code, member, description }
+public struct SMQSearchHit: Sendable {
+    public let smq: SMQ
+    public let matchSource: SMQMatchSource
+}
+extension Mdx2Reader {
+    /// Exact stored membership records, including inherited parent-SMQ records.
+    /// A SMQ may have multiple records with distinct scopes/categories.
+    public func smqMembershipSummaries(for term: MedDRATerm, includeNonCurrent: Bool = false) -> [SMQMembershipSummary] {
+        guard includeNonCurrent || term.current else { return [] }
+        return table.ids("membership:\(term.id)" + (includeNonCurrent ? "":":current")).compactMap { id in
+            guard let m = member(id), includeNonCurrent || (m.status == "A" && (m.term?.current ?? true)),
+                  let group = smq(code:m.smqCode,includeNonCurrent:includeNonCurrent) else { return nil }
+            return SMQMembershipSummary(smq:group,scope:m.scope,category:m.category,memberCode:m.termCode,memberLevel:m.termLevel,status:m.status)
+        }
+    }
+    public func searchSMQRanked(_ query: String, includeNonCurrent: Bool = false) -> [SMQSearchHit] {
+        let n = ClinicalLinguistics.normalize(query)
+        var groups=Dictionary(uniqueKeysWithValues:searchSMQ(query,includeNonCurrent:includeNonCurrent).map { ($0.code,$0) })
+        var members=Set<UInt32>()
+        let relatedTerms=UInt32(n).map { terms(code:$0) } ?? table.ids("n:"+n).compactMap { term(at:Int($0)) }
+        for term in relatedTerms {
+            for summary in smqMembershipSummaries(for:term,includeNonCurrent:includeNonCurrent) {
+                members.insert(summary.smq.code);groups[summary.smq.code]=summary.smq
+            }
+        }
+        func source(_ group: SMQ) -> SMQMatchSource {
+            if [group.zh,group.en].contains(where:{ ClinicalLinguistics.normalize($0).contains(n) }) { return .name }
+            if String(group.code).contains(n) { return .code }
+            if members.contains(group.code) { return .member }
+            return .description
+        }
+        let rank: [SMQMatchSource:Int] = [.name:0,.code:1,.member:2,.description:3]
+        return groups.values.map { SMQSearchHit(smq:$0,matchSource:source($0)) }.sorted {
+            (rank[$0.matchSource]!, $0.smq.code) < (rank[$1.matchSource]!, $1.smq.code)
+        }
     }
 }

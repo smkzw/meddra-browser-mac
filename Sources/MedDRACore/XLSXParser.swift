@@ -17,8 +17,10 @@ struct ListingZIP {
     let data: Data
     let entries: [String: ZipEntry]
     let centralStart: Int
+    let budget: InflationBudget
     init(_ data: Data, limits: ImportLimits) throws {
         self.data = data
+        self.budget = InflationBudget(limit:limits.maxUncompressedBytes)
         func u16(_ p: Int) throws -> UInt16 { try Self.number(data, p, UInt16.self) }
         func u32(_ p: Int) throws -> UInt32 { try Self.number(data, p, UInt32.self) }
         func u64(_ p: Int) throws -> UInt64 { try Self.number(data, p, UInt64.self) }
@@ -78,7 +80,7 @@ struct ListingZIP {
             }
             guard (uncompressed != 0xffffffff && compressed != 0xffffffff && offset != 0xffffffff) || found64, disk == 0 else { throw ListingError.invalidFile("ZIP64 信息缺失或使用分卷") }
             let unc = try Self.int(uncompressed), comp = try Self.int(compressed), off = try Self.int(offset)
-            guard unc <= limits.maxUncompressedBytes - total else { throw ListingError.limitExceeded("ZIP 总解压内容超过 512 MB 或指定上限") }
+            guard unc <= 16 * 1024 * 1024 * 1024 - total else { throw ListingError.limitExceeded("ZIP 声明总量超过 16 GiB 安全上限") }
             total += unc
             guard entries[name] == nil else { throw ListingError.unsafeContent("ZIP 包含重复路径") }
             entries[name] = ZipEntry(name: name, method: method, flags: flags, crc: try u32(cursor + 16), compressed: comp, uncompressed: unc, offset: off)
@@ -104,7 +106,7 @@ struct ListingZIP {
         guard !name.hasPrefix("/"), !name.contains("\\"), !name.contains(":"), !name.contains("\0"),
               !parts.contains(".."), !parts.contains("."), !parts.dropLast().contains("") else { throw ListingError.unsafeContent("ZIP 成员含路径穿越或绝对路径") }
     }
-    func stream(_ name: String) throws -> ZipXMLStream {
+    func stream(_ name: String, previewRows: Int? = nil) throws -> ZipXMLStream {
         guard let entry = entries[name], !name.hasSuffix("/") else { throw ListingError.invalidFile("工作簿缺少 \(name)") }
         let p = entry.offset
         guard try Self.number(data, p, UInt32.self) == 0x04034b50 else { throw ListingError.invalidFile("ZIP 本地文件头无效") }
@@ -114,17 +116,31 @@ struct ListingZIP {
         guard flags == entry.flags, method == entry.method, start <= centralStart, entry.compressed <= centralStart - start,
               try Self.decodeName(data.subdata(in: p + 30..<p + 30 + nameLength), flags: flags) == name else { throw ListingError.invalidFile("ZIP 本地头与中央目录不一致或内容越界") }
         if method == 0 && entry.compressed != entry.uncompressed { throw ListingError.invalidFile("Store 成员尺寸不一致") }
-        return ZipXMLStream(data: data, start: start, entry: entry)
+        return ZipXMLStream(data: data, start: start, entry: entry, budget:budget, previewRows:previewRows)
+    }
+}
+
+final class InflationBudget {
+    let limit: Int
+    var used = 0
+    init(limit:Int) { self.limit = limit }
+    func consume(_ count:Int) throws {
+        guard count <= limit-used else { throw ListingError.limitExceeded("实际读取解压量超过预算") }
+        used += count
     }
 }
 
 final class ZipXMLStream: InputStream {
     private let data: Data, start: Int, entry: ZipEntry
+    private let budget: InflationBudget
+    private let previewRows: Int?
+    private var rowMatch = 0, rowsRead = 0
+    private let rowEnd = Array("</row>".utf8)
     private var cursor = 0, outputCount = 0, checksum: uLong = 0
     private var inflater = z_stream(), initialized = false, status: Stream.Status = .notOpen
     private var failure: Error?, doctypeMatch = 0, validated = false
     private let doctype = Array("<!DOCTYPE".utf8)
-    init(data: Data, start: Int, entry: ZipEntry) { self.data = data; self.start = start; self.entry = entry; super.init(data: Data()) }
+    init(data: Data, start: Int, entry: ZipEntry, budget: InflationBudget, previewRows: Int?) { self.previewRows = previewRows; self.budget = budget; self.data = data; self.start = start; self.entry = entry; super.init(data: Data()) }
     override var streamStatus: Stream.Status { status }
     override var streamError: Error? { failure }
     override var hasBytesAvailable: Bool { status == .open }
@@ -142,6 +158,7 @@ final class ZipXMLStream: InputStream {
     private func fail(_ error: Error) { failure = error; status = .error }
     private func validate(_ buffer: UnsafeMutablePointer<UInt8>, _ count: Int, complete: Bool) throws {
         guard count <= entry.uncompressed - outputCount else { throw ListingError.limitExceeded("ZIP 实际解压量超过声明或安全上限") }
+        try budget.consume(count)
         outputCount += count
         checksum = crc32(checksum, buffer, uInt(count))
         for i in 0..<count {
@@ -156,18 +173,30 @@ final class ZipXMLStream: InputStream {
             validated = true; status = .atEnd
         }
     }
+    private func visible(_ buffer: UnsafeMutablePointer<UInt8>, _ count: Int) -> Int {
+        guard let previewRows else { return count }
+        for i in 0..<count {
+            let byte=buffer[i]
+            if byte == rowEnd[rowMatch] { rowMatch += 1 } else { rowMatch = byte == 60 ? 1:0 }
+            if rowMatch == rowEnd.count {
+                rowMatch=0;rowsRead += 1
+                if rowsRead >= previewRows { status = .atEnd;return i+1 }
+            }
+        }
+        return count
+    }
     override func read(_ buffer: UnsafeMutablePointer<UInt8>, maxLength len: Int) -> Int {
         if status == .notOpen { open() }
         if status == .error { return -1 }; if status != .open || len == 0 { return 0 }
         do {
             try Task.checkCancellation()
             if entry.method == 0 {
-                let amount = min(len, entry.compressed - cursor)
+                let amount = min(previewRows == nil ? len:min(len,8192), entry.compressed - cursor)
                 data.copyBytes(to: buffer, from: start + cursor..<start + cursor + amount); cursor += amount
-                try validate(buffer, amount, complete: cursor == entry.compressed); return amount
+                try validate(buffer, amount, complete: cursor == entry.compressed); return visible(buffer,amount)
             }
             while true {
-                let available = min(entry.compressed - cursor, Int(UInt32.max)), capacity = min(len, Int(UInt32.max))
+                let available = min(entry.compressed - cursor, Int(UInt32.max)), capacity = min(previewRows == nil ? len:min(len,8192), Int(UInt32.max))
                 var produced = 0
                 let result: Int32 = data.withUnsafeBytes { raw in
                     inflater.next_in = UnsafeMutablePointer(mutating: raw.bindMemory(to: UInt8.self).baseAddress!.advanced(by: start + cursor))
@@ -179,7 +208,7 @@ final class ZipXMLStream: InputStream {
                 }
                 guard result == Z_OK || result == Z_STREAM_END else { throw ListingError.invalidFile("ZIP Deflate 数据损坏或截断") }
                 try validate(buffer, produced, complete: result == Z_STREAM_END)
-                if produced > 0 || result == Z_STREAM_END { return produced }
+                if produced > 0 || result == Z_STREAM_END { return visible(buffer,produced) }
                 guard available > 0 else { throw ListingError.invalidFile("ZIP Deflate 未正常结束") }
             }
         } catch { fail(error); return -1 }
@@ -195,6 +224,7 @@ final class ZipXMLStream: InputStream {
 
 private class SpreadsheetXML: NSObject, XMLParserDelegate {
     var failure: Error?
+    var previewComplete = false
     func reject(_ parser: XMLParser, _ message: String) { failure = ListingError.invalidFile(message); parser.abortParsing() }
     func parser(_ parser: XMLParser, foundInternalEntityDeclarationWithName name: String, value: String?) { failure = ListingError.unsafeContent("XML 不允许实体声明"); parser.abortParsing() }
     func parser(_ parser: XMLParser, foundExternalEntityDeclarationWithName name: String, publicID: String?, systemID: String?) { failure = ListingError.unsafeContent("XML 不允许外部实体"); parser.abortParsing() }
@@ -206,6 +236,7 @@ private class SpreadsheetXML: NSObject, XMLParserDelegate {
         let parser = XMLParser(stream: stream); parser.delegate = self; parser.shouldResolveExternalEntities = false
         let succeeded = parser.parse()
         if let error = stream.streamError { throw error }; if let failure { throw failure }
+        if previewComplete { return }
         guard succeeded else { throw ListingError.invalidFile("工作簿 XML 无效：\(parser.parserError?.localizedDescription ?? "未知错误")") }
         try stream.finishValidation()
     }
@@ -220,40 +251,111 @@ private final class RelationshipXML: SpreadsheetXML {
 }
 private final class WorkbookXML: SpreadsheetXML {
     var sheets = [(String, String)]()
+    var date1904 = false
     let limit: Int
     init(limit: Int) { self.limit = limit }
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String]) {
+        if Self.local(elementName) == "workbookPr" { date1904 = ["1","true"].contains(attributes["date1904"] ?? "") }
         guard Self.local(elementName) == "sheet" else { return }
         guard let name = attributes["name"], let id = Self.attribute(attributes, "id"), !name.isEmpty,
               !sheets.contains(where: { $0.0 == name || $0.1 == id }), sheets.count < limit else { reject(parser, "工作表超过 40 个或存在重复/无效名称"); return }
         sheets.append((name, id))
     }
 }
-private final class SharedStringsXML: SpreadsheetXML {
-    var strings = [String](), text = "", active = false, inText = false, phonetic = false
-    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String]) {
-        switch Self.local(elementName) { case "si": active = true; text = ""; case "rPh": phonetic = true; case "t": inText = true; default: break }
-    }
-    func parser(_ parser: XMLParser, foundCharacters string: String) {
-        if active && inText && !phonetic { text += string; if text.utf8.count > 1_048_576 { reject(parser, "共享字符串超过 1 MB") } }
-    }
-    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+private final class StylesXML: SpreadsheetXML {
+    var formats = [Int:String](), dateStyles = Set<Int>(), inCellFormats = false, index = 0
+    func parser(_ parser:XMLParser,didStartElement elementName:String,namespaceURI:String?,qualifiedName:String?,attributes:[String:String]) {
         switch Self.local(elementName) {
-        case "si": if strings.count >= 1_000_000 { reject(parser, "共享字符串数量超过安全上限") } else { strings.append(text) }; text = ""; active = false
-        case "rPh": phonetic = false
-        case "t": inText = false
-        default: break
+        case "numFmt": if let id=Int(attributes["numFmtId"] ?? ""), let code=attributes["formatCode"] { formats[id]=code }
+        case "cellXfs": inCellFormats=true;index=0
+        case "xf" where inCellFormats:
+            let id=Int(attributes["numFmtId"] ?? "") ?? 0
+            let code=(formats[id] ?? "").replacingOccurrences(of:"\"[^\"]*\"|\\\\.",with:"",options:.regularExpression).lowercased()
+            if (14...22).contains(id) || (45...47).contains(id) || code.contains("yy") || code.contains("dd") { dateStyles.insert(index) }
+            index += 1
+        default:break
+        }
+    }
+    func parser(_ parser:XMLParser,didEndElement elementName:String,namespaceURI:String?,qualifiedName:String?) { if Self.local(elementName) == "cellXfs" { inCellFormats=false } }
+}
+private final class StringReferencesXML: SpreadsheetXML {
+    let preview:Bool, columns:Set<Int>?, headersOnly:Bool
+    var wanted=Set<Int>(), row=0, column=0, shared=false, capture=false, text=""
+    init(preview:Bool,columns:Set<Int>?,headersOnly:Bool) { self.preview=preview;self.columns=columns;self.headersOnly=headersOnly }
+    func parser(_ parser:XMLParser,didStartElement elementName:String,namespaceURI:String?,qualifiedName:String?,attributes:[String:String]) {
+        switch Self.local(elementName) {
+        case "row": row=Int(attributes["r"] ?? "") ?? row+1;column = -1
+        case "c":
+            column += 1
+            if let r=attributes["r"] { column=r.prefix { $0.isASCII && $0.isLetter }.uppercased().utf8.reduce(0) { $0*26+Int($1)-64 }-1 }
+            shared=attributes["t"]=="s" && (row<=32 || (!headersOnly && (columns?.contains(column) ?? true)));text=""
+        case "v":capture=true
+        default:break
+        }
+    }
+    func parser(_ parser:XMLParser,foundCharacters string:String) { if shared && capture { text += string;if text.count>32 { reject(parser,"共享字符串索引无效") } } }
+    func parser(_ parser:XMLParser,didEndElement elementName:String,namespaceURI:String?,qualifiedName:String?) {
+        switch Self.local(elementName) {
+        case "v":capture=false
+        case "c":if shared,let id=Int(text) { wanted.insert(id) };shared=false
+        case "row":if preview && row>=32 { previewComplete=true;parser.abortParsing() }
+        default:break
+        }
+    }
+}
+private struct SharedStringTable {
+    var bytes = Data(), offsets = [Int:Range<Int>]()
+    var count=0
+    mutating func append(_ value:String,retain:Bool) {
+        if retain { let start=bytes.count;bytes.append(contentsOf:value.utf8);offsets[count]=start..<bytes.count }
+        count += 1
+    }
+    func contains(_ index:Int)->Bool { offsets[index] != nil }
+    subscript(_ index:Int)->String { String(decoding:bytes[offsets[index]!],as:UTF8.self) }
+}
+private final class SharedStringsXML: SpreadsheetXML {
+    let wanted:Set<Int>
+    init(wanted:Set<Int>) { self.wanted=wanted }
+    var strings=SharedStringTable(),text="",active=false,inText=false,phonetic=false
+    func parser(_ parser:XMLParser,didStartElement elementName:String,namespaceURI:String?,qualifiedName:String?,attributes:[String:String]) {
+        switch Self.local(elementName) { case "si":active=wanted.contains(strings.count);text="";case "rPh":phonetic=true;case "t":inText=true;default:break }
+    }
+    func parser(_ parser:XMLParser,foundCharacters string:String) {
+        if active && inText && !phonetic { text += string;if text.utf8.count>1_048_576 { reject(parser,"共享字符串超过 1 MB") } }
+    }
+    func parser(_ parser:XMLParser,didEndElement elementName:String,namespaceURI:String?,qualifiedName:String?) {
+        switch Self.local(elementName) {
+        case "si":if strings.count>=1_000_000 { reject(parser,"共享字符串数量超过安全上限") } else { strings.append(text,retain:active) };text="";active=false
+        case "rPh":phonetic=false
+        case "t":inText=false
+        default:break
         }
     }
 }
 private final class WorksheetXML: SpreadsheetXML {
-    let shared: [String], collector: SheetCollector
+    let shared: SharedStringTable, collector: SheetCollector
+    let dateStyles:Set<Int>, date1904:Bool
+    var styleIndex = 0
+    let headersOnly:Bool
+    var merges = [(Int,Int,Int,Int)]()
+    let preview: Bool
+    let projection: Set<Int>?
     var row = 0, column = 0, nextColumn = 0, inRow = false, inCell = false, value = "", cellType = "", capture = false, phonetic = false
     var cells = [Int: String](), seen = Set<Int>()
-    init(shared: [String], collector: SheetCollector) { self.shared = shared; self.collector = collector }
+    init(shared: SharedStringTable, collector: SheetCollector, preview: Bool, projection: Set<Int>?, dateStyles:Set<Int>, date1904:Bool, headersOnly:Bool) { self.headersOnly=headersOnly; self.dateStyles=dateStyles;self.date1904=date1904; self.shared = shared; self.collector = collector; self.preview = preview; self.projection = projection }
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes: [String: String]) {
         let name = Self.local(elementName)
-        if name == "row" {
+        if name == "mergeCell", let reference=attributes["ref"] {
+            let pieces=reference.split(separator:":").map(String.init)
+            func coordinate(_ text:String)->(Int,Int)? {
+                let letters=text.prefix { $0.isASCII && $0.isLetter }
+                guard !letters.isEmpty,letters.count<=3,let row=Int(text.dropFirst(letters.count)),row>0 else { return nil }
+                let col=letters.uppercased().utf8.reduce(0) { $0*26+Int($1)-64 }-1
+                return col<16384 ? (col,row):nil
+            }
+            guard pieces.count==2,let a=coordinate(pieces[0]),let b=coordinate(pieces[1]),a.0<=b.0,a.1<=b.1 else { reject(parser,"合并单元格范围无效");return }
+            if a.1<=32 && b.1<=32 { merges.append((a.0,a.1,b.0,b.1)) }
+        } else if name == "row" {
             guard !inRow else { reject(parser, "工作表 row 嵌套无效"); return }
             if let r = attributes["r"] { guard let number = Int(r), number > row else { reject(parser, "工作表行号重复或无效"); return }; row = number } else { row += 1 }
             inRow = true; cells = [:]; seen = []; nextColumn = 0
@@ -269,10 +371,12 @@ private final class WorksheetXML: SpreadsheetXML {
                 column = result - 1
             }
             guard column >= 0 && column < 16_384, seen.insert(column).inserted else { reject(parser, "单元格列号超出范围或重复"); return }
+            styleIndex = Int(attributes["s"] ?? "") ?? 0
             nextColumn = column + 1; value = ""; cellType = attributes["t"] ?? "n"; inCell = true
         } else if name == "rPh" { phonetic = true }
         else if name == "v" || name == "t" { capture = true }
     }
+    private static let dateFormatter: ISO8601DateFormatter = { let f=ISO8601DateFormatter(); f.formatOptions=[.withInternetDateTime];return f }()
     func parser(_ parser: XMLParser, foundCharacters string: String) {
         if inCell && capture && !phonetic { value += string; if value.utf8.count > 1_048_576 { reject(parser, "单元格内容超过 1 MB") } }
     }
@@ -281,17 +385,27 @@ private final class WorksheetXML: SpreadsheetXML {
         case "v", "t": capture = false
         case "rPh": phonetic = false
         case "c":
+            if row>32 && (headersOnly || projection.map { !$0.contains(column) } == true) { inCell=false;value="";return }
             if cellType == "s" {
-                guard let index = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)), shared.indices.contains(index) else { reject(parser, "共享字符串引用越界"); return }; cells[column] = shared[index]
+                guard let index = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)), shared.contains(index) else { reject(parser, "共享字符串引用越界"); return }; cells[column] = shared[index]
             } else if cellType == "b" {
                 guard value == "0" || value == "1" else { reject(parser, "布尔单元格值无效"); return }; cells[column] = value == "1" ? "TRUE" : "FALSE"
-            } else if cellType == "e" { cells[column] = "" } // Excel error is not a clinical verbatim.
-            else { cells[column] = value }
+            } else if cellType == "e" { cells[column] = "[ExcelError] " + value }
+            else if cellType == "n", dateStyles.contains(styleIndex), let serial=Double(value), serial.isFinite, abs(serial)<3_000_000 {
+                if !date1904 && serial >= 60 && serial < 61 { cells[column] = "1900-02-29" }
+                else {
+                    let base = date1904 ? -2_082_844_800.0 : -2_209_161_600.0
+                    let adjusted = !date1904 && serial < 60 ? serial+1 : serial
+                    cells[column] = Self.dateFormatter.string(from:Date(timeIntervalSince1970:base+adjusted*86400))
+                }
+            } else { cells[column] = value }
+            if row > 32, let projection, !projection.contains(column) { cells.removeValue(forKey:column) }
             inCell = false; value = ""
         case "row":
-            do { try collector.consume(ListingRow(number: row, cells: cells)) }
+            do { if !headersOnly || row<=32 { try collector.consume(ListingRow(number: row, cells: cells)) } }
             catch { failure = error; parser.abortParsing() }
             cells = [:]; inRow = false
+            if preview && row >= 32 { previewComplete = true; parser.abortParsing() }
         default: break
         }
     }
@@ -311,7 +425,7 @@ public enum XLSXParser {
         }
         let name = stack.joined(separator: "/"); try ListingZIP.validateName(name); return name
     }
-    static func read(_ data: Data, limits: ImportLimits) throws -> [ParsedSheet] {
+    static func read(_ data: Data, limits: ImportLimits, projection: [String:Set<Int>]? = nil, headersOnly:Bool = false) throws -> [ParsedSheet] {
         let zip = try ListingZIP(data, limits: limits)
         var workbook = "xl/workbook.xml"
         if zip.entries["_rels/.rels"] != nil {
@@ -324,14 +438,29 @@ public enum XLSXParser {
         let path = workbook.split(separator: "/").dropLast().joined(separator: "/")
         let relationshipsPath = (path.isEmpty ? "" : path + "/") + "_rels/" + (workbook as NSString).lastPathComponent + ".rels"
         let rels = RelationshipXML(); try rels.run(zip.stream(relationshipsPath))
-        var strings = [String]()
+        let styles = StylesXML()
+        if let relation=rels.relationships.values.first(where:{$0.type.hasSuffix("/styles")}) {
+            guard !relation.external else { throw ListingError.unsafeContent("样式不能来自外部地址") }
+            try styles.run(zip.stream(resolved(relation.target,relativeTo:workbook)))
+        }
+        var wanted=Set<Int>(), referenceParts=Set<String>()
+        for (name,id) in book.sheets {
+            guard let relation=rels.relationships[id],!relation.external,relation.type.hasSuffix("/worksheet") else { throw ListingError.unsafeContent("工作表关系无效") }
+            let part=try resolved(relation.target,relativeTo:workbook)
+            guard referenceParts.insert(part).inserted else { throw ListingError.unsafeContent("重复工作表关系") }
+            if let projection,projection[name]==nil { continue }
+            let refs=StringReferencesXML(preview:projection==nil,columns:projection?[name],headersOnly:headersOnly)
+            try refs.run(zip.stream(part,previewRows:projection==nil ? 32:nil))
+            wanted.formUnion(refs.wanted)
+        }
+        var strings = SharedStringTable()
         let stringRels = rels.relationships.values.filter { $0.type.hasSuffix("/sharedStrings") }
         guard stringRels.count <= 1 else { throw ListingError.invalidFile("共享字符串关系重复") }
         if let relation = stringRels.first {
             guard !relation.external else { throw ListingError.unsafeContent("共享字符串不能来自外部地址") }
-            let parser = SharedStringsXML(); try parser.run(zip.stream(resolved(relation.target, relativeTo: workbook))); strings = parser.strings
+            let parser = SharedStringsXML(wanted:wanted); try parser.run(zip.stream(resolved(relation.target, relativeTo: workbook))); strings = parser.strings
         } else if zip.entries[path + "/sharedStrings.xml"] != nil {
-            let parser = SharedStringsXML(); try parser.run(zip.stream(path + "/sharedStrings.xml")); strings = parser.strings
+            let parser = SharedStringsXML(wanted:wanted); try parser.run(zip.stream(path + "/sharedStrings.xml")); strings = parser.strings
         }
         var result = [ParsedSheet](), visitedParts = Set<String>()
         for (name, id) in book.sheets {
@@ -339,12 +468,14 @@ public enum XLSXParser {
             guard let relation = rels.relationships[id], relation.type.hasSuffix("/worksheet"), !relation.external else { throw ListingError.unsafeContent("工作表关系缺失、类型错误或指向外部") }
             let part = try resolved(relation.target, relativeTo: workbook)
             guard visitedParts.insert(part).inserted else { throw ListingError.unsafeContent("多个工作表重复引用同一 XML 部件") }
+            if let projection, projection[name] == nil { continue }
             let collector = SheetCollector(name: name, limits: limits)
-            let parser = WorksheetXML(shared: strings, collector: collector)
-            try parser.run(zip.stream(part))
-            result.append(try collector.finish())
+            let parser = WorksheetXML(shared: strings, collector: collector, preview:projection == nil, projection:projection?[name],dateStyles:styles.dateStyles,date1904:book.date1904,headersOnly:headersOnly)
+            try parser.run(zip.stream(part,previewRows:projection == nil ? 32:nil))
+            if projection != nil { collector.applyHeaderMerges(parser.merges) }
+            result.append(try collector.finish(complete:projection != nil && !headersOnly))
         }
-        guard !result.isEmpty else { throw ListingError.invalidFile("工作簿没有可读取的工作表") }
+        guard !result.isEmpty || projection != nil else { throw ListingError.invalidFile("工作簿没有可读取的工作表") }
         return result
     }
 }

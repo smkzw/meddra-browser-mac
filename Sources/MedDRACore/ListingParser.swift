@@ -14,10 +14,10 @@ public struct ImportLimits: Sendable {
     public let maxRowsPerSheet: Int
     public let maxUniqueTerms: Int
     public let maxOccurrences: Int
-    public init(maxUncompressedBytes: Int = 512 * 1024 * 1024, maxSheets: Int = 40,
+    public init(maxUncompressedBytes: Int = 512 * 1024 * 1024, maxSheets: Int = 256,
                 maxRowsPerSheet: Int = 200_000, maxUniqueTerms: Int = 20_000, maxOccurrences: Int = 100_000) {
         self.maxUncompressedBytes = min(max(1, maxUncompressedBytes), 512 * 1024 * 1024)
-        self.maxSheets = min(max(1, maxSheets), 40)
+        self.maxSheets = min(max(1, maxSheets), 256)
         self.maxRowsPerSheet = min(max(1, maxRowsPerSheet), 200_000)
         self.maxUniqueTerms = min(max(1, maxUniqueTerms), 20_000)
         self.maxOccurrences = min(max(1, maxOccurrences), 100_000)
@@ -40,6 +40,7 @@ public struct ColumnOverride: Codable, Equatable, Sendable {
         self.sheetName = sheetName; self.columnIndex = columnIndex; self.codingType = codingType
     }
 }
+public enum ListingColumnRole: String, Sendable { case privateField, existingCoding, requiresExplicitSelection, recommendedTerm, metadata, other }
 public struct ListingColumn: Sendable {
     public let index: Int
     public let name: String
@@ -47,6 +48,13 @@ public struct ListingColumn: Sendable {
     public let isSensitive: Bool
     public let suggestedCodingType: CodingType?
     public let suggestedMetadata: Bool
+    public var role: ListingColumnRole {
+        if isSensitive { return .privateField }
+        if ListingParser.isCodingReference(oid ?? name) { return .existingCoding }
+        if ["CMTERM","MHATRT","SHREAS","MHPADESC"].contains(oid ?? name) { return .requiresExplicitSelection }
+        if suggestedCodingType != nil { return .recommendedTerm }
+        return suggestedMetadata ? .metadata : .other
+    }
     public var displayName: String { oid.map { name == $0 ? name : "\(name) (\($0))" } ?? name }
 }
 public struct SheetSummary: Sendable {
@@ -54,6 +62,9 @@ public struct SheetSummary: Sendable {
     public let columns: [ListingColumn]
     public let headerRows: [Int]
     public let dataRowCount: Int
+    public var headersVerified: Bool = false
+    public var rowCountIsComplete: Bool = false
+    public var requiresHeaderConfirmation: Bool { !headersVerified && columns.contains { $0.oid == nil || $0.name.hasPrefix("列") } }
 }
 struct ListingRow: Sendable { let number: Int; let cells: [Int: String] }
 struct ParsedSheet: Sendable { let summary: SheetSummary; let rows: [ListingRow] }
@@ -61,6 +72,7 @@ public struct ListingDocument: Sendable {
     public let sourceFilename: String
     let sheets: [ParsedSheet]
     let limits: ImportLimits
+    var workbookData: Data? = nil
     public var summaries: [SheetSummary] { sheets.map(\.summary) }
     public var suggestedColumns: [ColumnOverride] {
         sheets.flatMap { sheet in sheet.summary.columns.compactMap { column in
@@ -103,22 +115,47 @@ public enum ListingParser {
     static func key(_ s: String) -> String {
         s.precomposedStringWithCompatibilityMapping.uppercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
     }
-    static let oidTypes: [String: CodingType] = ["AETERM": .ae, "MHTERM": .mh, "CMTERM": .cm, "AHTERM": .ah, "ALRTERM": .alr, "DSTERM": .ds, "PRTERM": .procedure]
+    static let oidTypes: [String: CodingType] = ["AETERM": .ae, "MHTERM": .mh, "AHTERM": .ah, "ALRTERM": .alr, "DSTERM": .ds, "PRTERM": .procedure, "SHTERM": .procedure, "PRTRT": .procedure, "MHARSN": .alr]
+    static func oidType(_ oid:String)->CodingType? {
+        let normalized=oid.uppercased()
+        if let type=oidTypes[normalized] { return type }
+        // Repeating EDC forms commonly number the clinical domain before TERM/TRT.
+        for (domain,type) in [("AE",CodingType.ae),("MH",.mh),("SH",.procedure),("PR",.procedure),("AH",.ah),("ALR",.alr)] {
+            guard normalized.hasPrefix(domain) else { continue }
+            let suffix=String(normalized.dropFirst(domain.count))
+            let digits=suffix.prefix { $0.isASCII && $0.isNumber }
+            let field=suffix.dropFirst(digits.count)
+            if !digits.isEmpty && (field=="TERM" || (domain=="PR" && field=="TRT")) { return type }
+        }
+        return nil
+    }
     static let metaNames: Set<String> = ["项目编号", "中心编号", "表单编号", "受试者编号", "筛选号", "访视", "行号", "STUDYID", "SITEID", "USUBJID", "SUBJID", "VISIT", "VISITNUM", "FORM", "FOLDER", "AESPID", "MHSPID", "AESTDAT", "MHSTDAT"]
     public static func isSensitiveHeader(_ name: String) -> Bool {
         let k = key(name)
         let safeNames: Set<String> = ["AENAME", "ADVERSEEVENTNAME", "DISEASENAME", "PROCEDURENAME", "TERMNAME"]
         let personKey = safeNames.reduce(k) { $0.replacingOccurrences(of: $1, with: "") }
         if personKey.contains("NAME") || k.contains("INITIALS") { return true }
-        return ["姓名", "身份证", "证件号", "手机号", "电话", "住址", "地址", "邮箱", "电子邮件", "患者名", "病人名", "IDCARD", "NATIONALID", "PASSPORT", "PHONE", "MOBILE", "ADDRESS", "EMAIL"].contains { k.contains($0) }
+        return ["姓名", "身份证", "证件号", "手机号", "电话", "住址", "地址", "邮箱", "电子邮件", "患者名", "病人名", "IDCARD", "NATIONALID", "PASSPORT", "PHONE", "MOBILE", "ADDRESS", "EMAIL", "DOB", "BIRTH", "出生日期"].contains { k.contains($0) }
     }
     static func inferType(_ name: String) -> CodingType? {
-        let k = key(name)
-        if let type = oidTypes[k] { return type }
+        let k = key(extractOID(name) ?? name)
+        if isCodingReference(name) { return nil }
+        if ["CMTERM","MHATRT","SHREAS","MHPADESC"].contains(k) { return nil }
+        if let type = oidType(k) { return type }
         let chinese: [String: CodingType] = ["不良事件名称": .ae, "不良事件": .ae, "AE名称": .ae, "AENAME": .ae, "ADVERSEEVENTNAME": .ae,
             "既往病史": .mh, "疾病名称": .mh, "伴随疾病": .mh, "病史": .mh, "过敏史": .alr,
-            "手术操作名称": .procedure, "操作名称": .procedure, "手术名称": .procedure, "伴随用药": .cm]
-        return chinese[k]
+            "治疗措施": .procedure, "治疗名称": .procedure, "过敏反应": .alr, "手术操作名称": .procedure, "操作名称": .procedure, "手术名称": .procedure]
+        let label=name.precomposedStringWithCompatibilityMapping.components(separatedBy:CharacterSet(charactersIn:"([")).first ?? name
+        return chinese[k] ?? chinese[key(label)]
+    }
+    static func extractOID(_ name: String) -> String? {
+        let normalized = name.precomposedStringWithCompatibilityMapping
+        let pieces = normalized.components(separatedBy: CharacterSet(charactersIn: "()[]"))
+        return pieces.dropFirst().first { $0.range(of:"^[A-Z][A-Z0-9_]{1,31}$",options:.regularExpression) != nil }
+    }
+    public static func isCodingReference(_ name: String) -> Bool {
+        let oid = (extractOID(name) ?? name).uppercased()
+        return ["LLTTERM","LLTCODE","PTTERM","PTCODE","HLTTERM","HLTCODE","HLGTTERM","HLGTCODE","SOCTERM","SOCCODE","MDRAVER","MDRALANG"].contains(oid) || ["_LLT","_PT","_SOC","_CD"].contains(where:oid.hasSuffix)
     }
     public static func parse(url: URL, limits: ImportLimits = ImportLimits()) throws -> ListingDocument {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -137,26 +174,46 @@ public enum ListingParser {
             sheets = [try collector.finish()]
         default: throw ListingError.invalidFile("仅支持 XLSX、XLSM、CSV 或 TSV 文件")
         }
-        return ListingDocument(sourceFilename: (filename as NSString).lastPathComponent, sheets: sheets, limits: limits)
+        return ListingDocument(sourceFilename: (filename as NSString).lastPathComponent, sheets: sheets, limits: limits, workbookData: ["xlsx","xlsm"].contains(ext) ? data : nil)
+    }
+    /// Complete only selected sheets before the caller confirms their final column mapping.
+    public static func prepareSelection(_ document:ListingDocument, sheetNames:Set<String>) throws -> ListingDocument {
+        guard sheetNames.isSubset(of:Set(document.summaries.map(\.name))) else { throw ListingError.invalidColumn("所选工作表不存在") }
+        guard let data=document.workbookData else { return document }
+        let selected=try XLSXParser.read(data,limits:document.limits,projection:Dictionary(uniqueKeysWithValues:sheetNames.map { ($0,Set<Int>()) }),headersOnly:true)
+        let byName=Dictionary(uniqueKeysWithValues:selected.map { ($0.summary.name,$0) })
+        return ListingDocument(sourceFilename:document.sourceFilename,sheets:document.sheets.map { byName[$0.summary.name] ?? $0 },limits:document.limits,workbookData:data)
     }
     public static func extract(_ document: ListingDocument, columnOverrides: [ColumnOverride]? = nil,
                                selectedMetaColumns: [ColumnReference]? = nil) throws -> ListingExtraction {
         let targets = columnOverrides ?? document.suggestedColumns
         let metas = selectedMetaColumns ?? document.suggestedMetaColumns
-        let allColumns = Dictionary(uniqueKeysWithValues: document.sheets.flatMap { s in s.summary.columns.map { (ColumnReference(sheetName: s.summary.name, columnIndex: $0.index), $0) } })
+        var allColumns = Dictionary(uniqueKeysWithValues: document.sheets.flatMap { s in s.summary.columns.map { (ColumnReference(sheetName: s.summary.name, columnIndex: $0.index), $0) } })
         guard Set(targets.map(\.reference)).count == targets.count, Set(metas).count == metas.count else { throw ListingError.invalidColumn("列映射存在重复项") }
         for ref in targets.map(\.reference) + metas {
             guard let column = allColumns[ref] else { throw ListingError.invalidColumn("所选 Sheet 或列不存在") }
             guard !column.isSensitive else { throw ListingError.unsafeContent("姓名、身份证、电话等隐私列不能用于编码或溯源") }
         }
         var order = [String](), raws = [String: (String, CodingType)](), occurrences = [String: [ListingOccurrence]](), count = 0
-        for sheet in document.sheets {
+        let projected: [ParsedSheet]
+        if let data = document.workbookData {
+            let columns = Dictionary(grouping: targets.map(\.reference) + metas, by: \.sheetName).mapValues { Set($0.map(\.columnIndex)) }
+            projected = try XLSXParser.read(data, limits:document.limits, projection:columns)
+        } else { projected = document.sheets }
+        for sheet in projected {
+            for column in sheet.summary.columns { allColumns[ColumnReference(sheetName:sheet.summary.name,columnIndex:column.index)] = column }
+        }
+        for ref in targets.map(\.reference) + metas {
+            guard let column=allColumns[ref], !column.isSensitive else { throw ListingError.unsafeContent("完整表头确认存在隐私列，不能提取") }
+        }
+        for sheet in projected {
             let selected = targets.filter { $0.sheetName == sheet.summary.name }
             let metadata = metas.filter { $0.sheetName == sheet.summary.name }
             for row in sheet.rows {
                 try Task.checkCancellation()
                 for target in selected {
                     let raw = row.cells[target.columnIndex] ?? ""
+                    if raw.hasPrefix("[ExcelError] ") { throw ListingError.invalidFile("所选编码列存在 Excel 错误单元格，请修正后导入") }
                     if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
                     let id = ListingTerm.key(raw, target.codingType)
                     if raws[id] == nil {
@@ -175,7 +232,7 @@ public enum ListingParser {
     }
     // Validate UTF-8 without materializing the entire decoded file. GB18030 also keeps
     // CSV punctuation outside multibyte sequences, so tokenization can operate on bytes.
-    private static func isUTF8(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
+    static func isUTF8(_ bytes: UnsafeBufferPointer<UInt8>) -> Bool {
         var i = 0
         while i < bytes.count {
             let byte = bytes[i]
@@ -192,6 +249,18 @@ public enum ListingParser {
         return true
     }
     static func readDelimited(_ data: Data, delimiter explicit: Character?, limits: ImportLimits, row: (ListingRow) throws -> Void) throws {
+        if data.starts(with:[0xff,0xfe]) || data.starts(with:[0xfe,0xff]) {
+            guard let text = String(data:data,encoding:.utf16) else { throw ListingError.invalidFile("UTF-16 文本无效") }
+            return try readDelimited(Data(text.utf8),delimiter:explicit,limits:limits,row:row)
+        }
+        let probe=Array(data.prefix(128))
+        let evenZeros=probe.enumerated().filter { $0.offset%2==0 && $0.element==0 }.count
+        let oddZeros=probe.enumerated().filter { $0.offset%2==1 && $0.element==0 }.count
+        if data.count%2==0 && max(evenZeros,oddZeros)>=max(2,probe.count/8) && evenZeros != oddZeros {
+            let encoding:String.Encoding=oddZeros>evenZeros ? .utf16LittleEndian:.utf16BigEndian
+            guard let text=String(data:data,encoding:encoding) else { throw ListingError.invalidFile("UTF-16 字节序或内容无效") }
+            return try readDelimited(Data(text.utf8),delimiter:explicit,limits:limits,row:row)
+        }
         try data.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
             let gb = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
@@ -199,11 +268,23 @@ public enum ListingParser {
             var i = data.starts(with: [0xef, 0xbb, 0xbf]) ? 3 : 0
             var delimiter: UInt8 = explicit == "\t" ? 9 : 44
             if explicit == nil {
-                var j = i, tab = false, comma = false
-                while j < bytes.count && bytes[j] != 10 && bytes[j] != 13 {
-                    tab = tab || bytes[j] == 9; comma = comma || bytes[j] == 44; j += 1
+                var j=i,quoted=false,lineCounts:[UInt8:Int]=[9:0,44:0,59:0],records=[[UInt8:Int]]()
+                while j<min(bytes.count,i+65536) && records.count<32 {
+                    let byte=bytes[j]
+                    if byte==34 { quoted.toggle() }
+                    if !quoted {
+                        if lineCounts[byte] != nil { lineCounts[byte,default:0] += 1 }
+                        if byte==10 { records.append(lineCounts);lineCounts=[9:0,44:0,59:0] }
+                    }
+                    j += 1
                 }
-                if tab && !comma { delimiter = 9 }
+                if lineCounts.values.contains(where:{$0>0}) { records.append(lineCounts) }
+                func score(_ delimiter:UInt8)->Int {
+                    let counts=records.map { $0[delimiter,default:0] }.filter { $0>0 }
+                    let frequency=Dictionary(grouping:counts,by:{$0}).values.map(\.count).max() ?? 0
+                    return frequency*10000 + counts.count*100 + min(counts.reduce(0,+),99)
+                }
+                delimiter=[UInt8(44),9,59].max { score($0)<score($1) } ?? 44
             }
             var cells = [Int: String](), cell = [UInt8](), column = 0, record = 1
             var quoted = false, closedQuote = false, sawAny = false
@@ -251,6 +332,8 @@ final class SheetCollector {
     private var firstRows = [ListingRow](), columns = [ListingColumn](), headerRows = [Int](), rows = [ListingRow]()
     private var initialized = false, lastRow = 0
     private var privateIndices = Set<Int>()
+    private var headerSource = [ListingRow]()
+    var headersVerified = false
     init(name: String, limits: ImportLimits) { self.name = name; self.limits = limits }
     func consume(_ row: ListingRow) throws {
         guard row.number > lastRow, row.number <= limits.maxRowsPerSheet else { throw ListingError.limitExceeded("工作表行号无效、重复或超过上限") }
@@ -258,20 +341,33 @@ final class SheetCollector {
         if !initialized {
             if row.cells.values.allSatisfy({ $0.isEmpty }) { return }
             firstRows.append(row)
-            if firstRows.count == 2 { initialize() }
+            if firstRows.count == 8 { initialize() }
         } else { store(row) }
     }
     private func initialize() {
-        guard let first = firstRows.first else { initialized = true; return }
-        let second = firstRows.count > 1 ? firstRows[1] : nil
+        guard !firstRows.isEmpty else { initialized = true; return }
+        func score(_ row: ListingRow) -> Int {
+            row.cells.values.reduce(0) { sum,value in
+                let oid=ListingParser.extractOID(value) ?? value
+                if ListingParser.oidType(oid) != nil { return sum+100 }
+                if ListingParser.isCodingReference(value) || ListingParser.metaNames.contains(ListingParser.key(oid)) { return sum+10 }
+                return sum+(ListingParser.inferType(value) != nil ? 5:0)
+            }
+        }
+        let best = firstRows.indices.max { score(firstRows[$0]) < score(firstRows[$1]) } ?? 0
+        var start = score(firstRows[best]) > 0 ? best : 0
+        if start > 0 && firstRows[start].cells.values.contains(where: { ListingParser.oidType($0) != nil }) && score(firstRows[start-1]) > 0 { start -= 1 }
+        headerSource = Array(firstRows.prefix(start+2))
+        let first = firstRows[start]
+        let second = start+1 < firstRows.count ? firstRows[start+1] : nil
         let oidValues = second?.cells.values.filter { !$0.isEmpty } ?? []
-        let recognized = oidValues.filter { ListingParser.oidTypes[ListingParser.key($0)] != nil }
+        let recognized = oidValues.filter { ListingParser.oidType(ListingParser.key($0)) != nil }
         let doubleHeader = !recognized.isEmpty && oidValues.allSatisfy { $0.range(of: "^[A-Z][A-Z0-9_]{1,31}$", options: .regularExpression) != nil }
         let maxColumn = max(first.cells.keys.max() ?? 0, doubleHeader ? second?.cells.keys.max() ?? 0 : 0)
         headerRows = [first.number] + (doubleHeader ? [second!.number] : [])
         columns = (0...maxColumn).map { index in
             let name = first.cells[index].flatMap { $0.isEmpty ? nil : $0 } ?? "列\(index + 1)"
-            let oid = doubleHeader ? second?.cells[index] : nil
+            let oid = doubleHeader ? second?.cells[index] : (ListingParser.extractOID(name) ?? (name.range(of:"^[A-Z][A-Z0-9_]{1,31}$",options:.regularExpression) != nil ? name:nil))
             let sensitive = ListingParser.isSensitiveHeader(name) || oid.map(ListingParser.isSensitiveHeader) == true
             let type = sensitive ? nil : (oid.flatMap(ListingParser.inferType) ?? ListingParser.inferType(name))
             let meta = !sensitive && (ListingParser.metaNames.contains(ListingParser.key(name)) || oid.map { ListingParser.metaNames.contains(ListingParser.key($0)) } == true)
@@ -279,7 +375,14 @@ final class SheetCollector {
         }
         privateIndices = Set(columns.filter(\.isSensitive).map(\.index))
         initialized = true
-        if !doubleHeader, let second { store(second) }
+        var dataStart = start + (doubleHeader ? 2 : 1)
+        if dataStart < firstRows.count {
+            let cells = firstRows[dataStart].cells.values.filter { !$0.isEmpty }
+            if !cells.isEmpty && cells.allSatisfy({ $0.range(of:"(?i)^(单位|units?)(提示|[:： ].*)?$|^(无单位|-|%|mg|kg|mmHg|mmol/L|mg/L)$",options:.regularExpression) != nil }) {
+                headerRows.append(firstRows[dataStart].number); dataStart += 1
+            }
+        }
+        for row in firstRows.dropFirst(dataStart) { store(row) }
         firstRows.removeAll(keepingCapacity: false)
     }
     private func store(_ row: ListingRow) {
@@ -289,8 +392,24 @@ final class SheetCollector {
         // Raw private values are discarded before any persistent in-memory row/provenance structure.
         rows.append(ListingRow(number: row.number, cells: row.cells.filter { !privateIndices.contains($0.key) && $0.key < columns.count }))
     }
-    func finish() throws -> ParsedSheet {
+    func applyHeaderMerges(_ merges:[(Int,Int,Int,Int)]) {
         if !initialized { initialize() }
-        return ParsedSheet(summary: SheetSummary(name: name, columns: columns, headerRows: headerRows, dataRowCount: rows.count), rows: rows)
+        for (startColumn,startRow,endColumn,endRow) in merges where startRow <= (headerRows.max() ?? 0) && endRow <= (headerRows.max() ?? 0) {
+            guard let title=headerSource.first(where:{$0.number==startRow})?.cells[startColumn], !title.isEmpty else { continue }
+            for index in startColumn...endColumn where columns.indices.contains(index) {
+                let old=columns[index]
+                let name = old.name == title ? title : title + " / " + old.name
+                let sensitive=old.isSensitive || ListingParser.isSensitiveHeader(title)
+                columns[index]=ListingColumn(index:index,name:name,oid:old.oid,isSensitive:sensitive,suggestedCodingType:sensitive ? nil:old.suggestedCodingType,suggestedMetadata:!sensitive && old.suggestedMetadata)
+            }
+        }
+        privateIndices=Set(columns.filter(\.isSensitive).map(\.index))
+        rows=rows.map { ListingRow(number:$0.number,cells:$0.cells.filter { !privateIndices.contains($0.key) }) }
+        headerSource.removeAll()
+        headersVerified=true
+    }
+    func finish(complete:Bool = true) throws -> ParsedSheet {
+        if !initialized { initialize() }
+        return ParsedSheet(summary: SheetSummary(name: name, columns: columns, headerRows: headerRows, dataRowCount: rows.count,headersVerified:headersVerified,rowCountIsComplete:complete), rows: rows)
     }
 }

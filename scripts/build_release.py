@@ -41,6 +41,27 @@ def render(source, destination, profile, pdf=False, size='800,560'):
     if not destination.is_file():
         raise RuntimeError('Chrome rendering failed')
 
+def build_icon_assets(work, resources):
+    icon = work / 'icon.png'; profile = work / 'chrome'
+    iconset = work / 'AppIcon.iconset'
+    run('swift', ROOT / 'scripts/render_app_icon.swift', ROOT / 'tokens/design-tokens.json', iconset)
+    import json
+    catalog = work / 'Assets.xcassets'; appicons = catalog / 'AppIcon.appiconset'; appicons.mkdir(parents=True)
+    images = []
+    for size in (16,32,128,256,512):
+        for scale in (1,2):
+            filename = f'icon_{size}x{size}{"@2x" if scale == 2 else ""}.png'
+            shutil.copy2(iconset / filename, appicons / filename)
+            images.append(dict(idiom='mac',size=f'{size}x{size}',scale=f'{scale}x',filename=filename))
+    (appicons / 'Contents.json').write_text(json.dumps(dict(images=images,info=dict(version=1,author='xcode'))))
+    accent = catalog / 'AccentColor.colorset'; accent.mkdir()
+    token = json.loads((ROOT / 'tokens/design-tokens.json').read_text())['themes']['light']['interactive']['primary'].lstrip('#')
+    components = {key:f'{int(token[i:i+2],16)/255:.8f}' for key,i in [('red',0),('green',2),('blue',4)]}; components['alpha']='1.0'
+    (accent / 'Contents.json').write_text(json.dumps(dict(colors=[dict(idiom='universal',color={'color-space':'srgb','components':components})],info=dict(version=1,author='xcode'))))
+    run('xcrun','actool',catalog,'--compile',resources,'--platform','macosx','--minimum-deployment-target','14.0','--app-icon','AppIcon','--accent-color','AccentColor','--output-partial-info-plist',work / 'asset-info.plist')
+    run('iconutil', '-c', 'icns', iconset, '-o', resources / 'AppIcon.icns')
+    return icon
+
 def build(arch):
     run('python3', ROOT / 'scripts/sync_tokens.py', '--check', cwd=ROOT)
     # Debug paths are excluded at compilation, not patched out of signed binaries.
@@ -63,22 +84,15 @@ def build(arch):
         for bundle in bundles:
             shutil.copytree(bundle, resources / bundle.name)
         # Xcode SwiftPM accessor uses Bundle.main.resourceURL; verified below in isolation.
-        icon_html = work / 'icon.html'
-        icon_html.write_text('<style>html,body{margin:0;width:1024px;height:1024px}svg{width:100%;height:100%}</style>' + (ROOT / 'assets/app-icon.svg').read_text())
-        icon = work / 'icon.png'; profile = work / 'chrome'
-        render(icon_html, icon, profile, size='1024,1024')
-        iconset = work / 'AppIcon.iconset'; iconset.mkdir()
-        for size in (16, 32, 128, 256, 512):
-            for scale in (1, 2):
-                run('sips', '-z', size * scale, size * scale, icon, '--out', iconset / f'icon_{size}x{size}{"@2x" if scale == 2 else ""}.png', stdout=subprocess.DEVNULL)
-        run('iconutil', '-c', 'icns', iconset, '-o', resources / 'AppIcon.icns')
+        icon = build_icon_assets(work, resources); profile = work / 'chrome'
         info = dict(CFBundleExecutable='MedDRAApp', CFBundleIdentifier='com.smkzw.meddra-browser-mac',
                     CFBundleName='MedDRA Browser Mac', CFBundleDisplayName='MedDRA 智能编码',
-                    CFBundlePackageType='APPL', CFBundleShortVersionString='1.0.0', CFBundleVersion='1',
-                    LSMinimumSystemVersion='14.0', NSHighResolutionCapable=True, CFBundleIconFile='AppIcon',
+                    CFBundlePackageType='APPL', CFBundleShortVersionString='2.0.0', CFBundleVersion='2',
+                    LSMinimumSystemVersion='14.0', NSHighResolutionCapable=True, CFBundleIconFile='AppIcon', CFBundleIconName='AppIcon',
                     CFBundleDocumentTypes=[dict(CFBundleTypeName='Clinical Listing and MedDRA Draft',
                         CFBundleTypeRole='Viewer', LSHandlerRank='Alternate', CFBundleTypeExtensions=['xlsx','xlsm','csv','tsv','meddra-draft.json','json'])])
         (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
+        run('python3', ROOT / 'scripts/verify_icon.py', app)
         run('xattr', '-cr', app)
         run('codesign', '--force', '--deep', '--sign', '-', app)
         run('codesign', '--verify', '--deep', '--strict', app)
@@ -90,7 +104,7 @@ def build(arch):
         for file in ('background.html', 'guide.html', 'tokens.css'):
             shutil.copy2(ROOT / 'scripts/dmg' / file, work / file)
         bg = work / 'background.html'
-        bg.write_text(bg.read_text().replace('{{layout}}','').replace('{{meta}}', f'1.0.0 · {arch} · macOS 14+'))
+        bg.write_text(bg.read_text().replace('{{layout}}','').replace('{{meta}}', f'2.0.0 · {arch} · macOS 14+'))
         guide = work / 'guide.html'
         guide.write_text(guide.read_text().replace('/Applications/MedDRA 智能编码.app','/Applications/MedDRA Browser Mac.app').replace('{{background}}', (stage / '.background/background.png').as_uri()).replace('{{icon}}', icon.as_uri()))
         (stage / '.background').mkdir()

@@ -75,16 +75,23 @@ public struct BatchAcceptanceResult: Sendable { public let acceptedCount: Int; p
 public actor CodingSession {
     public let dictionary: DictionaryIdentity
     private let listing: ListingExtraction
+    private let occurrenceTotal: Int
     private var reader: Mdx2Reader
     private var decisions: [String: CodingDecision]
     private var suggestions = [String: SearchResponse]()
+    public private(set) var editRevision: UInt64 = 0
+    public private(set) var savedRevision: UInt64 = 0
+    private var stateCounts = [ReviewState:Int]()
+    private var warningCount = 0, exactCount = 0
+    private var pageCache = [CodingPageKey:[Int]]()
     private var generation = 0
     private let termsByID: [String: ListingTerm]
     static func now() -> Date { Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 * 1000) / 1000) }
     public init(listing: ListingExtraction, reader: Mdx2Reader) throws {
         try DraftPack.validateListing(listing)
-        self.listing = listing; self.reader = reader; dictionary = DictionaryIdentity(reader: reader)
+        self.listing = listing; self.occurrenceTotal = listing.occurrenceCount; self.reader = reader; dictionary = DictionaryIdentity(reader: reader)
         termsByID = Dictionary(uniqueKeysWithValues: listing.terms.map { ($0.id, $0) })
+        stateCounts = [.pending:listing.terms.count]
         let now = Self.now()
         decisions = Dictionary(uniqueKeysWithValues: listing.terms.map {
             ($0.id, CodingDecision(termID: $0.id, state: .pending, lltCode: nil, ptCode: nil, primarySOCCode: nil, note: "", updatedAt: now))
@@ -99,10 +106,14 @@ public actor CodingSession {
             guard let term = indexedTerms[decision.termID] else { throw CodingError.invalidTerm }
             try Self.validateDecision(decision, term: term, reader: reader)
         }
-        listing = extraction; self.reader = reader; dictionary = DictionaryIdentity(reader: reader)
+        listing = extraction; self.occurrenceTotal = extraction.occurrenceCount; self.reader = reader; dictionary = DictionaryIdentity(reader: reader)
         termsByID = Dictionary(uniqueKeysWithValues: extraction.terms.map { ($0.id, $0) })
         decisions = Dictionary(uniqueKeysWithValues: draft.decisions.map { ($0.termID, $0) })
+        for decision in draft.decisions { stateCounts[decision.state,default:0] += 1 }
     }
+    /// Marks only the captured revision saved; later edits remain dirty.
+    public func markSaved(revision:UInt64) { if revision <= editRevision { savedRevision = max(savedRevision,revision) } }
+    public var isDirty:Bool { editRevision != savedRevision }
     /// Explicitly starts a new review from the draft's verbatim and selected provenance.
     /// No old decision or candidate is carried across dictionary identities.
     public static func restarting(draft: DraftPack, reader: Mdx2Reader) throws -> CodingSession {
@@ -119,16 +130,21 @@ public actor CodingSession {
     private func requireCurrentDictionary() throws {
         if let reason = Self.lockReason(bound: dictionary, current: DictionaryIdentity(reader: reader)) { throw CodingError.versionLocked(reason) }
     }
+    public var summary: CodingSummary {
+        CodingSummary(totalTerms:listing.terms.count,occurrenceCount:occurrenceTotal,
+            pending:stateCounts[.pending,default:0],accepted:stateCounts[.accepted,default:0],modified:stateCounts[.modified,default:0],rejected:stateCounts[.rejected,default:0],querySplit:stateCounts[.querySplit,default:0],eligibleExact:status == .ready ? exactCount:0,withWarnings:warningCount)
+    }
+    private func eligible(_ id:String) -> Bool { decisions[id]?.state == .pending && suggestions[id]?.compoundAlert == nil && suggestions[id]?.hits.contains(where: \.isEligibleForExactBatchAccept) == true }
+    private func warned(_ id:String) -> Bool { suggestions[id]?.compoundAlert != nil || suggestions[id]?.hits.contains(where:{$0.clinicalWarning != nil}) == true }
+    private func setDecision(_ decision:CodingDecision) {
+        let id = decision.termID, oldEligible = eligible(id)
+        stateCounts[decisions[id]!.state,default:0] -= 1
+        decisions[id] = decision; stateCounts[decision.state,default:0] += 1
+        exactCount += (eligible(id) ? 1:0) - (oldEligible ? 1:0)
+        editRevision += 1; pageCache.removeAll()
+    }
     public func snapshot() -> CodingSnapshot {
         let items = listing.terms.map { CodingItem(term: $0, suggestion: suggestions[$0.id], decision: decisions[$0.id]!) }
-        let summary = CodingSummary(totalTerms: items.count, occurrenceCount: listing.occurrenceCount,
-            pending: items.filter { $0.decision.state == .pending }.count,
-            accepted: items.filter { $0.decision.state == .accepted }.count,
-            modified: items.filter { $0.decision.state == .modified }.count,
-            rejected: items.filter { $0.decision.state == .rejected }.count,
-            querySplit: items.filter { $0.decision.state == .querySplit }.count,
-            eligibleExact: status == .ready ? items.filter { $0.decision.state == .pending && $0.suggestion?.hits.contains(where: \.isEligibleForExactBatchAccept) == true && $0.suggestion?.compoundAlert == nil }.count : 0,
-            withWarnings: items.filter { $0.suggestion?.compoundAlert != nil || $0.suggestion?.hits.contains(where: { $0.clinicalWarning != nil }) == true }.count)
         return CodingSnapshot(sourceFilename: listing.sourceFilename, dictionary: dictionary, status: status,
                               columnOverrides: listing.columnOverrides, selectedMetaColumns: listing.selectedMetaColumns, items: items, summary: summary)
     }
@@ -149,7 +165,12 @@ public actor CodingSession {
             let results = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
             try Task.checkCancellation(); try requireCurrentDictionary()
             guard taskGeneration == generation else { throw CodingError.superseded }
-            for (id, response) in results { suggestions[id] = response }
+            for (id, response) in results {
+                let oldExact = eligible(id), oldWarning = warned(id)
+                suggestions[id] = response
+                exactCount += (eligible(id) ? 1:0) - (oldExact ? 1:0)
+                warningCount += (warned(id) ? 1:0) - (oldWarning ? 1:0)
+            }
             progress(SuggestionProgress(completed: min(total, offset + size), total: total))
         }
     }
@@ -183,7 +204,7 @@ public actor CodingSession {
         } else if input.lltCode != nil || input.ptCode != nil { throw CodingError.invalidDecision("该状态不接受 LLT/PT 代码，请清除代码后再提交。") }
         let decision = CodingDecision(termID: termID, state: input.state, lltCode: llt, ptCode: pt, primarySOCCode: soc, note: input.note, updatedAt: Self.now())
         try Self.validateDecision(decision, term: term, reader: reader)
-        decisions[termID] = decision
+        setDecision(decision)
     }
     public func acceptExactMatches(termIDs: [String]? = nil) throws -> BatchAcceptanceResult {
         try requireCurrentDictionary(); try Task.checkCancellation()
@@ -209,8 +230,15 @@ public actor CodingSession {
             } catch { skipped.append(AcceptanceSkip(termID: id, reasonZh: error.localizedDescription)) }
         }
         try requireCurrentDictionary()
-        for decision in accepted { decisions[decision.termID] = decision }
+        for decision in accepted { setDecision(decision) }
         return BatchAcceptanceResult(acceptedCount: accepted.count, skipped: skipped)
+    }
+    public func saveDraftPack(to url:URL) async throws -> UInt64 {
+        let frozen=snapshot(),revision=editRevision
+        let task=Task.detached(priority:.userInitiated) { try DraftPack.write(snapshot:frozen,to:url) }
+        try await withTaskCancellationHandler(operation:{try await task.value},onCancel:{task.cancel()})
+        markSaved(revision:revision)
+        return revision
     }
     public func encodeDraftPack() throws -> Data { try DraftPack.encodeDraftPack(snapshot: snapshot()) }
     public func exportCodedCSV() throws -> Data {
@@ -220,5 +248,85 @@ public actor CodingSession {
         try requireCurrentDictionary()
         // Generate missing compound references without modifying review state.
         return try CSVExporter.exceptions(snapshot: snapshot(), reader: reader)
+    }
+}
+
+public struct CodingFilter: Hashable, Sendable {
+    public var state: ReviewState?
+    public var text: String
+    public init(state:ReviewState? = nil,text:String = "") { self.state=state;self.text=text }
+}
+public enum CodingSort: Hashable, Sendable { case source, rawTerm }
+private struct CodingPageKey:Hashable { let filter:CodingFilter; let sort:CodingSort }
+public struct CodingItemRow: Sendable {
+    public let id:String, rawTerm:String
+    public let codingType:CodingType
+    public let occurrenceCount:Int
+    public let decision:CodingDecision
+    public let llt:MedDRATerm?, pt:MedDRATerm?, primarySOC:PrimarySOC?
+}
+public struct CodingItemsPage: Sendable { public let items:[CodingItemRow]; public let total:Int; public let revision:UInt64 }
+public struct OccurrencePage: Sendable { public let items:[ListingOccurrence]; public let total:Int }
+public struct CodingExportBundle: Sendable {
+    public let directory:URL
+    public let revision:UInt64
+    public var codedCSV:URL { directory.appendingPathComponent("coded.csv") }
+    public var exceptionsCSV:URL { directory.appendingPathComponent("exceptions.csv") }
+    public var manifest:URL { directory.appendingPathComponent("manifest.json") }
+}
+extension CodingSession {
+    public func itemsPage(filter:CodingFilter = CodingFilter(),sort:CodingSort = .source,offset:Int=0,limit:Int=50) -> CodingItemsPage {
+        let key=CodingPageKey(filter:filter,sort:sort)
+        let cached=pageCache[key]
+        var indices = cached ?? listing.terms.indices.filter { index in
+            let term=listing.terms[index]
+            return (filter.state == nil || decisions[term.id]?.state == filter.state) && (filter.text.isEmpty || term.rawTerm.localizedCaseInsensitiveContains(filter.text))
+        }
+        if cached == nil && sort == .rawTerm { indices.sort { (listing.terms[$0].rawTerm,$0) < (listing.terms[$1].rawTerm,$1) } }
+        if pageCache.count > 8 { pageCache.removeAll() };pageCache[key] = indices
+        let rows = indices.dropFirst(max(0,offset)).prefix(max(0,min(limit,200))).map { index in
+            let t=listing.terms[index],d=decisions[t.id]!
+            let llt=d.lltCode.flatMap { reader.term(code:$0,level:.llt) } ?? suggestions[t.id]?.hits.first?.term
+            let pt=llt.flatMap { reader.term(code:$0.parentPT,level:.pt) }
+            return CodingItemRow(id:t.id,rawTerm:t.rawTerm,codingType:t.codingType,occurrenceCount:t.occurrences.count,decision:d,llt:llt,pt:pt,primarySOC:llt.flatMap { reader.primarySOC(for:$0) })
+        }
+        return CodingItemsPage(items:rows,total:indices.count,revision:editRevision)
+    }
+    public func occurrencesPage(termID:String,offset:Int=0,limit:Int=100) -> OccurrencePage {
+        let values=termsByID[termID]?.occurrences ?? []
+        return OccurrencePage(items:Array(values.dropFirst(max(0,offset)).prefix(max(0,min(limit,500)))),total:values.count)
+    }
+    public func applyBatchDecision(termIDs:[String],input:DecisionInput) throws {
+        try requireCurrentDictionary()
+        guard Set(termIDs).count == termIDs.count else { throw CodingError.invalidTerm }
+        var staged=[CodingDecision]()
+        for id in termIDs {
+            guard let term=termsByID[id] else { throw CodingError.invalidTerm }
+            var llt:UInt32?,pt:UInt32?,soc:UInt32?
+            if input.state == .accepted || input.state == .modified {
+                let codes=try Self.validatedCodes(llt:input.lltCode,pt:input.ptCode,reader:reader)
+                llt=codes.0.code;pt=codes.1.code;soc=codes.2.code
+            } else if input.lltCode != nil || input.ptCode != nil { throw CodingError.invalidDecision("该状态不能携带编码") }
+            let d=CodingDecision(termID:id,state:input.state,lltCode:llt,ptCode:pt,primarySOCCode:soc,note:input.note,updatedAt:Self.now())
+            try Self.validateDecision(d,term:term,reader:reader);staged.append(d)
+        }
+        for decision in staged { setDecision(decision) }
+    }
+    /// Creates a new bundle directory atomically; an existing destination is never overwritten.
+    public func exportBundle(to destination:URL) async throws -> CodingExportBundle {
+        try requireCurrentDictionary()
+        let frozen=snapshot(), revision=editRevision, reader=self.reader
+        let task=Task.detached(priority:.userInitiated) {
+            let fm=FileManager.default, temp=destination.deletingLastPathComponent().appendingPathComponent(".export-"+UUID().uuidString)
+            try fm.createDirectory(at:temp,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            defer { try? fm.removeItem(at:temp) }
+            try CSVExporter.write(snapshot:frozen,reader:reader,url:temp.appendingPathComponent("coded.csv"),exceptions:false)
+            try CSVExporter.write(snapshot:frozen,reader:reader,url:temp.appendingPathComponent("exceptions.csv"),exceptions:true)
+            let manifest:[String:Any] = ["revision":revision,"terms":frozen.summary.totalTerms,"occurrences":frozen.summary.occurrenceCount,"dictionaryVersion":frozen.dictionary.version]
+            try JSONSerialization.data(withJSONObject:manifest,options:.sortedKeys).write(to:temp.appendingPathComponent("manifest.json"))
+            try Task.checkCancellation();try fm.moveItem(at:temp,to:destination)
+            return CodingExportBundle(directory:destination,revision:revision)
+        }
+        return try await withTaskCancellationHandler(operation:{try await task.value},onCancel:{task.cancel()})
     }
 }

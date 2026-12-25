@@ -9,13 +9,16 @@ enum IndexBuilder {
         for (i,t) in terms.enumerated() {
             if i % 1024 == 0 { try Task.checkCancellation() }
             let id = UInt32(i)
+            var chineseGrams:[String]?
             for name in [t.zh,t.en] where !name.isEmpty {
                 add("raw:"+name,id)
                 let n = ClinicalLinguistics.normalize(name)
                 add("n:"+n,id)
-                for g in ClinicalLinguistics.grams(n) { add("g:"+g,id) }
+                let grams=ClinicalLinguistics.grams(n)
+                if name == t.zh && n == t.zh { chineseGrams=grams }
+                for g in grams { add("g:"+g,id) }
                 if name == t.en {
-                    let uk = ClinicalLinguistics.englishKey(name)
+                    let uk = ClinicalLinguistics.englishKeyNormalized(n)
                     add("uk:"+uk,id)
                     for token in Set(uk.split(separator:" ").map(String.init)) { add("word:"+token,id) }
                 }
@@ -23,7 +26,7 @@ enum IndexBuilder {
             if !t.zh.isEmpty {
                 let p = PinyinIndex.keys(t.zh)
                 p.full.forEach { add("pf:"+$0,id) }; p.initials.forEach { add("pi:"+$0,id) }; p.fuzzy.forEach { add("px:"+$0,id) }
-                for g in ClinicalLinguistics.grams(t.zh) { add("idf:"+g,id) }
+                for g in chineseGrams ?? ClinicalLinguistics.grams(t.zh) { add("idf:"+g,id) }
             }
             if t.level == .llt, let parent = lookup["3:\(t.parentPT)"] { add("down:\(parent)",id) }
         }
@@ -72,6 +75,39 @@ enum IndexBuilder {
                 add("sm:\(smq)",UInt32(i)); add("sr:\(term)",UInt32(i))
             }
         }
+        // Expand direct PT/LLT and ancestor-SMQ membership once at build time.
+        // Store member-row IDs, preserving scope/category/status rather than collapsing them.
+        let memberLevels = lists["mc:2"] ?? [], memberSMQs = lists["mc:0"] ?? []
+        let memberStatus=lists["mc:6"] ?? [], memberCodes=lists["mc:1"] ?? []
+        func active(_ id:UInt32)->Bool {
+            let i=Int(id)
+            guard memberStatus[i]==65, text["sq:\(memberSMQs[i]):status"] == Data("A".utf8) else { return false }
+            if memberLevels[i]==0 { return text["sq:\(memberCodes[i]):status"] == Data("A".utf8) }
+            if memberLevels[i]==5, let row=lookup["4:\(memberCodes[i])"] { return terms[Int(row)].current }
+            return true
+        }
+        for t in terms where t.level == .pt || t.level == .llt {
+          for currentOnly in [false,true] {
+            if currentOnly && !t.current { continue }
+            var ids = Set<UInt32>()
+            func include(_ code: UInt32, _ level: UInt32) {
+                for id in lists["sr:\(code)"] ?? [] where memberLevels[Int(id)] == level && (!currentOnly || active(id)) { ids.insert(id) }
+            }
+            if t.level == .llt { include(t.code,5); include(t.parentPT,4) }
+            else {
+                include(t.code,4)
+                if let row = lookup[t.id] { for child in lists["down:\(row)"] ?? [] { include(terms[Int(child)].code,5) } }
+            }
+            var queue = Array(ids), cursor = 0
+            while cursor < queue.count {
+                let parent = memberSMQs[Int(queue[cursor])]; cursor += 1
+                for id in lists["sr:\(parent)"] ?? [] where memberLevels[Int(id)] == 0 && (!currentOnly || active(id)) {
+                    if ids.insert(id).inserted { queue.append(id) }
+                }
+            }
+            if !ids.isEmpty { lists["membership:\(t.id)" + (currentOnly ? ":current":"")] = Array(ids) }
+        }
+        }
         var groups=[String:Set<String>]()
         for file in release.synonymFiles {
             for f in try Mdx2Builder.asciiRows(file) where f.count>=2 {
@@ -84,6 +120,21 @@ enum IndexBuilder {
             let ids=Array(Set(names.flatMap{lists["n:"+$0] ?? []})).sorted()
             for name in names { lists["alias:"+name,default:[]] += ids;put("syn:"+name,names.joined(separator:"\n")) }
         }
+        let rootOrder = Dictionary(uniqueKeysWithValues: (lists["roots"] ?? []).enumerated().map { (terms[Int($0.element)].code, $0.offset) })
+        for key in Array(lists.keys) where key.hasPrefix("path:") {
+            let values = lists[key]!
+            var records = Set<[UInt32]>()
+            for i in stride(from: 0, to: values.count, by: 5) { records.insert(Array(values[i..<i+5])) }
+            lists[key] = records.sorted { a,b in
+                if a[4] != b[4] { return a[4] > b[4] }
+                return (rootOrder[a[3]] ?? 999,a[2],a[1],a[0]) < (rootOrder[b[3]] ?? 999,b[2],b[1],b[0])
+            }.flatMap { $0 }
+        }
+        for key in Array(lists.keys) where key.hasPrefix("down:") {
+            let ordered = Array(Set(lists[key]!)).sorted()
+            lists[key] = ordered
+            lists[key + ":current"] = ordered.filter { terms[Int($0)].current }
+        }
         for (key,ids) in lists {
             var bytes=Data()
             let ordered: [UInt32]
@@ -92,6 +143,7 @@ enum IndexBuilder {
             else { let sorted=ids.sorted();var unique=[UInt32]();unique.reserveCapacity(sorted.count);for id in sorted where unique.last != id { unique.append(id) };ordered=unique }
             if key.hasPrefix("idf:") { Mdx2Format.append(UInt32(ordered.count),to:&bytes) } else { ordered.forEach{Mdx2Format.append($0,to:&bytes)} }; text[key]=bytes
         }
+        lists.removeAll(keepingCapacity:false)
         try Task.checkCancellation()
         progress(BuildProgress(stage:"写入映射倒排段",fraction:0.95))
         return MappedTable.encode(text)

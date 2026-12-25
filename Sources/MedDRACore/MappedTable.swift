@@ -55,25 +55,35 @@ struct MappedTable {
         guard let r = lookup(key), r.count % 4 == 0 else { return [] }
         return stride(from: r.lowerBound, to: r.upperBound, by: 4).map { Mdx2Format.uint(data, $0) }
     }
+    func postingCount(key: String) -> Int { lookup(key).map { $0.count / 4 } ?? 0 }
+    func ids(_ key: String, offset: Int, limit: Int) -> [UInt32] {
+        guard offset >= 0, limit > 0, let r = lookup(key), r.count % 4 == 0, offset < r.count / 4 else { return [] }
+        let count = min(limit, r.count / 4 - offset)
+        return (0..<count).map { Mdx2Format.uint(data, r.lowerBound + (offset + $0) * 4) }
+    }
     func text(_ key: String) -> String? {
         lookup(key).map { String(decoding: data[$0], as: UTF8.self) }
     }
     static func encode(_ values: [String: Data]) -> Data {
         let keys = values.keys.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
-        var columns = Array(repeating: Data(), count: 4), keyPool = Data(), valuePool = Data()
-        let keyBytes=keys.reduce(0){$0+$1.utf8.count}
-        keyPool.reserveCapacity(keyBytes)
-        // Keep binary-search keys together: probing keys must not page in large postings.
-        for key in keys {
-            let k = Data(key.utf8), v = values[key]!
-            Mdx2Format.append(UInt32(keyPool.count),to:&columns[0])
-            Mdx2Format.append(UInt32(k.count),to:&columns[1])
-            Mdx2Format.append(UInt32(keyBytes+valuePool.count),to:&columns[2])
-            Mdx2Format.append(UInt32(v.count),to:&columns[3])
-            keyPool.append(k);valuePool.append(v)
+        let keyBytes = keys.reduce(0) { $0 + $1.utf8.count }
+        let headerBytes = 4 + keys.count * 16
+        let totalBytes = headerBytes + keyBytes + values.values.reduce(0) { $0 + $1.count }
+        var out = Data(count:headerBytes)
+        out.reserveCapacity(totalBytes)
+        func set(_ value:UInt32,_ offset:Int) {
+            var le=value.littleEndian
+            withUnsafeBytes(of:&le) { bytes in out.replaceSubrange(offset..<offset+4,with:bytes) }
         }
-        var out = Data(); Mdx2Format.append(UInt32(keys.count), to: &out)
-        columns.forEach { out.append($0) }; out.append(keyPool);out.append(valuePool)
+        set(UInt32(keys.count),0)
+        var keyOffset=0,valueOffset=keyBytes
+        for (i,key) in keys.enumerated() {
+            let size=key.utf8.count, valueSize=values[key]!.count
+            set(UInt32(keyOffset),4+i*4);set(UInt32(size),4+(keys.count+i)*4)
+            set(UInt32(valueOffset),4+(2*keys.count+i)*4);set(UInt32(valueSize),4+(3*keys.count+i)*4)
+            out.append(contentsOf:key.utf8);keyOffset += size;valueOffset += valueSize
+        }
+        for key in keys { out.append(values[key]!) }
         return out
     }
 }

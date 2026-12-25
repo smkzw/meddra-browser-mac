@@ -4,7 +4,7 @@
   <defs>
     <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#FFB01F"/>
-      <stop offset="1" stop-color="#F78C00"/>
+      <stop offset="1" stop-color="#F08300"/>
     </linearGradient>
   </defs>
   <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#fill)"/>

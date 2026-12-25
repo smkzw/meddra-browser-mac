@@ -287,6 +287,7 @@ final class CodingState {
     var session: CodingSession?
     var snapshot: CodingSnapshot?
     var hasUnsavedHumanEdits: Bool = false
+    var humanEditRevision: UInt64 = 0
 
     var isImporting: Bool = false
     var isSuggesting: Bool = false
@@ -685,7 +686,7 @@ final class AppState {
             coding.expandedOccurrenceIDs.insert(first.term.id)
         }
         coding.snapshot = await session.snapshot()
-        coding.hasUnsavedHumanEdits = true
+        coding.hasUnsavedHumanEdits = true; coding.humanEditRevision += 1
     }
 
     // MARK: Dictionary Discovery & Selection
@@ -1134,7 +1135,7 @@ final class AppState {
         do {
             try await session.applyDecision(termID: termID, input: input)
             coding.snapshot = await session.snapshot()
-            coding.hasUnsavedHumanEdits = true
+            coding.hasUnsavedHumanEdits = true; coding.humanEditRevision += 1
             if let toastMessage { showToast(toastMessage, severity: .ok) }
             return true
         } catch {
@@ -1149,7 +1150,7 @@ final class AppState {
             let result = try await session.acceptExactMatches()
             coding.lastBatchResult = result
             coding.snapshot = await session.snapshot()
-            if result.acceptedCount > 0 { coding.hasUnsavedHumanEdits = true }
+            if result.acceptedCount > 0 { coding.hasUnsavedHumanEdits = true; coding.humanEditRevision += 1 }
             showToast("批量接受完成：已接受 \(result.acceptedCount) 条，跳过 \(result.skipped.count) 条", severity: result.acceptedCount > 0 ? .ok : .p2)
         } catch {
             showToast(error.localizedDescription, severity: .p0)
@@ -1165,12 +1166,14 @@ final class AppState {
         panel.title = "保存受控编码审阅草稿包"
         panel.message = "草稿包不包含未勾选元数据与隐私列；请勿在备注中混入受试者个人信息。"
         if panel.runModal() == .OK, let url = panel.url {
+            let uiRevision = coding.humanEditRevision
             Task {
                 do {
-                    let data = try await session.encodeDraftPack()
-                    try data.write(to: url, options: .atomic)
+                    _ = try await session.saveDraftPack(to:url)
+                    let dirty = await session.isDirty
                     await MainActor.run {
-                        self.coding.hasUnsavedHumanEdits = false
+                        guard self.coding.session === session else { return }
+                        self.coding.hasUnsavedHumanEdits = dirty || self.coding.humanEditRevision != uiRevision
                         self.showToast("已保存草稿包：\(url.lastPathComponent)", severity: .ok)
                     }
                 } catch {

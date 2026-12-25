@@ -33,6 +33,15 @@ public struct DraftPack: Codable, Sendable {
         guard data.count <= maximumBytes else { throw CodingError.invalidDraft("草稿包超过 64 MB，不能导出。") }
         return data
     }
+    public static func decodeDraftPack(url:URL,currentRelease:String,currentSignature:String) async throws -> DraftDecodeResult {
+        let task=Task.detached(priority:.userInitiated) {
+            let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max
+            guard size <= maximumBytes else { throw CodingError.invalidDraft("草稿包超过 64 MB，不能读取。") }
+            try Task.checkCancellation()
+            return try readStream(Data(contentsOf:url,options:.mappedIfSafe),currentRelease:currentRelease,currentSignature:currentSignature)
+        }
+        return try await withTaskCancellationHandler(operation:{try await task.value},onCancel:{task.cancel()})
+    }
     public static func decodeDraftPack(_ data: Data, currentRelease: String, currentSignature: String) throws -> DraftDecodeResult {
         guard data.count <= maximumBytes else { throw CodingError.invalidDraft("草稿包超过 64 MB，不能读取。") }
         let pack: DraftPack
@@ -81,7 +90,7 @@ public struct DraftPack: Codable, Sendable {
                 }
             }
         }
-        guard sheets.count <= 40 else { throw CodingError.invalidDraft("草稿超过 40 个 Sheet。") }
+        guard sheets.count <= 256 else { throw CodingError.invalidDraft("草稿超过 256 个 Sheet。") }
     }
     func validate() throws {
         guard schemaVersion == 1 else { throw CodingError.invalidDraft("不支持该草稿 schemaVersion；仅支持版本 1。") }
@@ -98,7 +107,7 @@ public struct DraftPack: Codable, Sendable {
             } else if decision.lltCode != nil || decision.ptCode != nil || decision.primarySOCCode != nil { throw CodingError.invalidDraft("非正式编码状态不能包含 LLT/PT/主 SOC。") }
         }
     }
-    private static func validateJSONShape(_ data: Data) throws {
+    static func validateJSONShape(_ data: Data) throws {
         func object(_ value: Any, allowed: Set<String>, required: Set<String>? = nil) throws -> [String: Any] {
             guard let dict = value as? [String: Any], Set(dict.keys).isSubset(of: allowed), (required ?? allowed).isSubset(of: Set(dict.keys)) else { throw CodingError.invalidDraft("草稿含未知字段或缺少固定 Schema 字段。") }; return dict
         }

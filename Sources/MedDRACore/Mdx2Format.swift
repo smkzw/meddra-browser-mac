@@ -35,7 +35,7 @@ struct Mdx2Header: Codable {
 // current, reserved, reserved. Sorted by code then level.
 enum Mdx2Format {
     static let magic = Data("MEDDRAX2".utf8)
-    static let version: UInt32 = 2
+    static let version: UInt32 = 3
     static let endian: UInt32 = 0x01020304
     static let columns = 11
     static func append(_ number: UInt32, to data: inout Data) {

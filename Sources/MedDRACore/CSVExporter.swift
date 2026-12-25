@@ -30,21 +30,33 @@ public enum CSVExporter {
         if let reason = CodingSession.lockReason(bound: snapshot.dictionary, current: DictionaryIdentity(reader: reader)) { throw CodingError.versionLocked(reason) }
     }
     static func coded(snapshot: CodingSnapshot, reader: Mdx2Reader) throws -> Data {
+        var result = Data([0xef,0xbb,0xbf])
+        try codedRows(snapshot:snapshot,reader:reader) { result.append(line($0)) }
+        return result
+    }
+    static func line(_ row:[String]) -> Data {
+        Data((row.map { "\"" + neutralized($0).replacingOccurrences(of:"\"",with:"\"\"") + "\"" }.joined(separator:",") + "\r\n").utf8)
+    }
+    static func codedRows(snapshot: CodingSnapshot, reader: Mdx2Reader, emit: ([String]) throws -> Void) throws {
         try validate(snapshot, reader: reader)
         let codeHeaders = ["LLT代码", "LLT中文", "LLT英文", "PT代码", "PT中文", "PT英文", "主SOC代码", "主SOC中文", "主SOC英文"]
-        var rows = [baseHeaders + codeHeaders + metaHeaders(snapshot) + ["备注"]]
+        try emit(baseHeaders + codeHeaders + metaHeaders(snapshot) + ["备注"])
         for item in snapshot.items where item.decision.state == .accepted || item.decision.state == .modified {
             try Task.checkCancellation()
             try CodingSession.validateDecision(item.decision, term: item.term, reader: reader)
             let (llt, pt, soc) = try CodingSession.validatedCodes(llt: item.decision.lltCode, pt: item.decision.ptCode, reader: reader)
             let codes = [String(llt.code), llt.zh, llt.en, String(pt.code), pt.zh, pt.en, String(soc.code), soc.zh, soc.en]
-            for occurrence in item.term.occurrences { rows.append(base(snapshot, item, occurrence) + codes + metadata(snapshot, occurrence) + [item.decision.note]) }
+            for occurrence in item.term.occurrences { try emit(base(snapshot, item, occurrence) + codes + metadata(snapshot, occurrence) + [item.decision.note]) }
         }
-        return encode(rows: rows)
     }
     static func exceptions(snapshot: CodingSnapshot, reader: Mdx2Reader) throws -> Data {
+        var result = Data([0xef,0xbb,0xbf])
+        try exceptionRows(snapshot:snapshot,reader:reader) { result.append(line($0)) }
+        return result
+    }
+    static func exceptionRows(snapshot: CodingSnapshot, reader: Mdx2Reader, emit: ([String]) throws -> Void) throws {
         try validate(snapshot, reader: reader)
-        var rows = [baseHeaders + metaHeaders(snapshot) + ["备注", "拆分建议参考"]]
+        try emit(baseHeaders + metaHeaders(snapshot) + ["备注", "拆分建议参考"])
         let engine = SearchEngine(reader: reader)
         for item in snapshot.items where item.decision.state != .accepted && item.decision.state != .modified {
             try Task.checkCancellation()
@@ -57,8 +69,25 @@ public enum CSVExporter {
                 }.joined(separator: "；")
                 return "\(segment.text)：\(choices.isEmpty ? "暂无参考候选，请人工核查" : choices)"
             }.joined(separator: " | ") ?? ""
-            for occurrence in item.term.occurrences { rows.append(base(snapshot, item, occurrence) + metadata(snapshot, occurrence) + [item.decision.note, reference]) }
+            for occurrence in item.term.occurrences { try emit(base(snapshot, item, occurrence) + metadata(snapshot, occurrence) + [item.decision.note, reference]) }
         }
-        return encode(rows: rows)
+
+    }
+}
+
+extension CSVExporter {
+    static func write(snapshot: CodingSnapshot, reader:Mdx2Reader, url:URL, exceptions:Bool) throws {
+        guard FileManager.default.createFile(atPath:url.path,contents:Data([0xef,0xbb,0xbf])) else { throw CocoaError(.fileWriteUnknown) }
+        let handle = try FileHandle(forWritingTo:url)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        var buffer = Data()
+        func emit(_ row:[String]) throws {
+            try Task.checkCancellation(); buffer.append(line(row))
+            if buffer.count >= 65536 { try handle.write(contentsOf:buffer); buffer.removeAll(keepingCapacity:true) }
+        }
+        if exceptions { try exceptionRows(snapshot:snapshot,reader:reader,emit:emit) }
+        else { try codedRows(snapshot:snapshot,reader:reader,emit:emit) }
+        try handle.write(contentsOf:buffer); try handle.synchronize()
     }
 }

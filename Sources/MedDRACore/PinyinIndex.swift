@@ -15,9 +15,9 @@ public enum PinyinIndex {
         var full = [""], initials = [""]
         for char in text {
             let c = String(char)
-            let readings = table[c] ?? [c.lowercased()]
-            full = Array(full.flatMap { prefix in readings.map { prefix + $0 } }.prefix(8))
-            initials = Array(initials.flatMap { prefix in readings.map { prefix + String($0.prefix(1)) } }.prefix(8))
+            let readings = char.isASCII ? [c.lowercased()] : (table[c] ?? [c.lowercased()])
+            full = Array(full.lazy.flatMap { prefix in readings.lazy.map { prefix + $0 } }.prefix(8))
+            initials = Array(initials.lazy.flatMap { prefix in readings.lazy.map { prefix + String($0.prefix(1)) } }.prefix(8))
         }
         return (Array(Set(full)).sorted(), Array(Set(initials)).sorted(), Array(Set(full.map(fuzzy))).sorted())
     }

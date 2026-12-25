@@ -16,6 +16,7 @@ public struct QueryPlan: Sendable {
 }
 public enum ClinicalLinguistics {
     public static let rules: [ClinicalRule] = decode("lexicon_zh")
+    static let normalizedRules = rules.map { ($0, normalize($0.source), normalize($0.target)) }
     static let spelling: [String: String] = decode("uk_us_spelling")
     static func decode<T: Decodable>(_ name: String) -> T {
         try! JSONDecoder().decode(T.self, from: Data(contentsOf: Bundle.module.url(forResource: name, withExtension: "json")!))
@@ -29,7 +30,10 @@ public enum ClinicalLinguistics {
         return s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
     public static func englishKey(_ raw: String) -> String {
-        let tokens = normalize(raw).split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        englishKeyNormalized(normalize(raw))
+    }
+    static func englishKeyNormalized(_ normalized:String)->String {
+        let tokens = normalized.split { !$0.isLetter && !$0.isNumber }.map(String.init)
         return tokens.map { token in
             var s = token
             s = spelling[s] ?? s
@@ -43,10 +47,11 @@ public enum ClinicalLinguistics {
         guard chars.count > 1 else { return chars.map(String.init) }
         return Array(Set((0..<(chars.count-1)).map { String(chars[$0...($0+1)]) })).sorted()
     }
+    private static let modifierRegex = try! NSRegularExpression(pattern: "给药后|用药后|服药后|注射后|输液后|术后|餐后|活动后|右侧|左侧|双侧|单侧|多发性|局限性|弥漫性|全身性|轻度|中度|重度|轻微|明显|显著|极度|[1-4一二三四]级|grade [1-4]|一过性|偶发|偶尔|反复|间断|持续性|持续|阵发性|亚急性|急性|慢性|复发性|新发|既往|夜间|晨起|[0-9]+(?:天|小时)")
+    private static let compoundRegex = try! NSRegularExpression(pattern: "伴有|伴随|合并|伴|及|和|与|、|\\+|/|；")
     public static func plan(_ raw: String) -> QueryPlan {
         let n = normalize(raw)
-        let pattern = "给药后|用药后|服药后|注射后|输液后|术后|餐后|活动后|右侧|左侧|双侧|单侧|多发性|局限性|弥漫性|全身性|轻度|中度|重度|轻微|明显|显著|极度|[1-4一二三四]级|grade [1-4]|一过性|偶发|偶尔|反复|间断|持续性|持续|阵发性|亚急性|急性|慢性|复发性|新发|既往|夜间|晨起|[0-9]+(?:天|小时)"
-        let regex = try! NSRegularExpression(pattern: pattern)
+        let regex = modifierRegex
         let ns = n as NSString
         let matches = regex.matches(in: n, range: NSRange(location: 0,length: ns.length))
         let removed = matches.map { ns.substring(with: $0.range) }
@@ -56,7 +61,7 @@ public enum ClinicalLinguistics {
     public static func compoundSegments(_ text: String) -> [String] {
         let known = ["恶心呕吐":["恶心","呕吐"],"头晕乏力":["头晕","乏力"],"腹痛腹泻":["腹痛","腹泻"],"发热咳嗽":["发热","咳嗽"],"胸闷气短":["胸闷","呼吸困难"],"畏寒发热":["畏寒","发热"],"注射部位红肿硬结":["注射部位红斑","注射部位肿胀","注射部位硬结"]]
         if let parts = known[text] { return parts }
-        let regex = try! NSRegularExpression(pattern: "伴有|伴随|合并|伴|及|和|与|、|\\+|/|；")
+        let regex = compoundRegex
         let ns = text as NSString
         let split = regex.stringByReplacingMatches(in:text,range:NSRange(location:0,length:ns.length),withTemplate:"\n").components(separatedBy:"\n").map { $0.trimmingCharacters(in:.whitespaces) }.filter { !$0.isEmpty }
         return split.count > 1 ? split : []
@@ -66,20 +71,20 @@ public enum ClinicalLinguistics {
         let a = Array(lhs), b = Array(rhs), m = a.count, n = b.count
         if m == 0 { return n }; if n == 0 { return m }
         let inf = m+n
-        var d = Array(repeating:Array(repeating:0,count:n+2),count:m+2), last = [Character:Int]()
-        d[0][0] = inf
-        for i in 0...m { d[i+1][0]=inf; d[i+1][1]=i }
-        for j in 0...n { d[0][j+1]=inf; d[1][j+1]=j }
+        var d = Array(repeating:0,count:(m+2)*(n+2)), last = [Character:Int]()
+        d[(0)*(n+2)+(0)] = inf
+        for i in 0...m { d[(i+1)*(n+2)+(0)]=inf; d[(i+1)*(n+2)+(1)]=i }
+        for j in 0...n { d[(0)*(n+2)+(j+1)]=inf; d[(1)*(n+2)+(j+1)]=j }
         for i in 1...m {
             var db = 0
             for j in 1...n {
                 let i1 = last[b[j-1]] ?? 0, j1 = db
                 let cost = a[i-1] == b[j-1] ? 0 : 1
                 if cost == 0 { db=j }
-                d[i+1][j+1] = min(d[i][j]+cost,d[i+1][j]+1,d[i][j+1]+1,d[i1][j1]+(i-i1-1)+1+(j-j1-1))
+                d[(i+1)*(n+2)+(j+1)] = min(d[(i)*(n+2)+(j)]+cost,d[(i+1)*(n+2)+(j)]+1,d[(i)*(n+2)+(j+1)]+1,d[(i1)*(n+2)+(j1)]+(i-i1-1)+1+(j-j1-1))
             }
             last[a[i-1]]=i
         }
-        return d[m+1][n+1]
+        return d[(m+1)*(n+2)+(n+1)]
     }
 }
