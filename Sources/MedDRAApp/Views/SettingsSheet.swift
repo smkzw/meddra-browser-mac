@@ -10,6 +10,7 @@ struct SettingsView: View {
 
     @State private var ruleTierFilter: String = "ALL"
     @State private var ruleSearch: String = ""
+    @State private var aiDiagnosticGen: UInt64 = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -204,16 +205,10 @@ struct SettingsView: View {
                                     .foregroundStyle(palette.inkMuted)
                             }
                             Spacer()
-                            Toggle("", isOn: Binding(
-                                get: { appState.aiEnabled },
-                                set: { next in
-                                    appState.aiEnabled = next
-                                    appState.rebuildAIClient()
-                                }
-                            ))
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .tint(palette.primary)
+                            Toggle("", isOn: $appState.aiEnabled)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .tint(palette.primary)
                         }
 
                         Divider().overlay(palette.borderSubtle)
@@ -228,7 +223,6 @@ struct SettingsView: View {
                                 ForEach(presets, id: \.0) { idx, title in
                                     Button {
                                         appState.aiPresetIndex = idx
-                                        appState.rebuildAIClient()
                                     } label: {
                                         HStack {
                                             Text(title)
@@ -254,7 +248,6 @@ struct SettingsView: View {
                                     .frame(height: AppPalette.formControlHeight)
                                     .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
-                                    .onChange(of: appState.aiCustomURL) { _, _ in appState.rebuildAIClient() }
                             }
                             HStack(spacing: 12) {
                                 Text("模型名称")
@@ -292,13 +285,13 @@ struct SettingsView: View {
                                 .font(AppPalette.bodyFont(weight: .medium))
                                 .frame(width: 80, alignment: .leading)
                             SecureField("仅驻留当前内存，不写入磁盘", text: $appState.aiApiKey)
+                                .id("aiKey:\(appState.aiPresetID)")
                                 .textFieldStyle(.plain)
                                 .font(AppPalette.codeFont(size: 12))
                                 .padding(.horizontal, 10)
                                 .frame(height: AppPalette.formControlHeight)
                                 .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
-                                .onChange(of: appState.aiApiKey) { _, _ in appState.rebuildAIClient() }
 
                             if appState.aiPresetIndex == 0 {
                                 SecondaryActionButton(title: "一键读本地 Key", form: true) {
@@ -316,12 +309,20 @@ struct SettingsView: View {
                             ) {
                                 testAIConnection()
                             }
-                            .disabled(appState.aiTesting)
+                            .disabled(!appState.aiEnabled || appState.aiTesting)
+                            .accessibilityIdentifier("settings.ai.testButton")
 
                             SecondaryActionButton(title: "拉取模型列表", form: true) {
                                 fetchAIModels()
                             }
-                            .disabled(appState.aiTesting)
+                            .disabled(!appState.aiEnabled || appState.aiTesting)
+                            .accessibilityIdentifier("settings.ai.modelsButton")
+
+                            if !appState.aiEnabled {
+                                Text("开启 AI 兜底后可测试连通与拉取模型列表")
+                                    .font(AppPalette.microFont())
+                                    .foregroundStyle(palette.inkMuted)
+                            }
                         }
 
                         if let status = appState.aiTestStatus {
@@ -575,7 +576,10 @@ struct SettingsView: View {
 
     // MARK: - AI Network Tests (user-initiated only)
     private func testAIConnection() {
-        appState.rebuildAIClient()
+        guard appState.aiEnabled else { return }
+        aiDiagnosticGen &+= 1
+        let gen = aiDiagnosticGen
+        let presetID = appState.aiPresetID
         appState.aiTesting = true
         appState.aiTestStatus = nil
         let client = appState.aiClient
@@ -583,11 +587,13 @@ struct SettingsView: View {
             do {
                 let res = try await client.testConnection()
                 await MainActor.run {
+                    guard self.aiDiagnosticGen == gen, self.appState.aiPresetID == presetID else { return }
                     appState.aiTestStatus = "连通成功 · 模型 \(res.model.isEmpty ? client.preset.model : res.model) · \(String(format: "%.2f", res.seconds)) 秒"
                     appState.aiTesting = false
                 }
             } catch {
                 await MainActor.run {
+                    guard self.aiDiagnosticGen == gen, self.appState.aiPresetID == presetID else { return }
                     appState.aiTestStatus = "连接失败：\(error.localizedDescription)"
                     appState.aiTesting = false
                 }
@@ -596,19 +602,24 @@ struct SettingsView: View {
     }
 
     private func fetchAIModels() {
-        appState.rebuildAIClient()
+        guard appState.aiEnabled else { return }
+        aiDiagnosticGen &+= 1
+        let gen = aiDiagnosticGen
+        let presetID = appState.aiPresetID
         appState.aiTesting = true
         let client = appState.aiClient
         Task {
             do {
                 let list = try await client.models()
                 await MainActor.run {
+                    guard self.aiDiagnosticGen == gen, self.appState.aiPresetID == presetID else { return }
                     appState.aiAvailableModels = list
                     appState.aiTestStatus = "已拉取 \(list.count) 个模型"
                     appState.aiTesting = false
                 }
             } catch {
                 await MainActor.run {
+                    guard self.aiDiagnosticGen == gen, self.appState.aiPresetID == presetID else { return }
                     appState.aiTestStatus = "拉取失败：\(error.localizedDescription)"
                     appState.aiTesting = false
                 }

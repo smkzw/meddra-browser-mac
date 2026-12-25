@@ -8,8 +8,7 @@ struct ColumnMapperSheet: View {
     @Bindable var appState: AppState
 
     @State private var enabledSheets: Set<String> = []
-    @State private var primaryColumnBySheet: [String: ColumnReference] = [:]
-    @State private var domainBySheet: [String: CodingType] = [:]
+    @State private var selectedColumns: [ColumnReference: CodingType] = [:]
     @State private var metaSet: Set<ColumnReference> = []
     @State private var expandedColumnsSheets: Set<String> = []
     @State private var showCollapsedSheets = false
@@ -48,8 +47,11 @@ struct ColumnMapperSheet: View {
 
             if let doc {
                 let focus = doc.focusGroup
-                let visibleCore = focus.coreSheets + focus.collapsedSheets.filter { manuallyAddedSheets.contains($0.name) }
-                let remainingCollapsed = focus.collapsedSheets.filter { !manuallyAddedSheets.contains($0.name) }
+                let defaultCoreSheets = isAuditMode ? focus.auditCoreSheets : focus.codingCoreSheets
+                let defaultCoreNames = Set(defaultCoreSheets.map(\.name))
+                let modeCollapsedSheets = doc.summaries.filter { !defaultCoreNames.contains($0.name) }
+                let visibleCore = defaultCoreSheets + modeCollapsedSheets.filter { manuallyAddedSheets.contains($0.name) }
+                let remainingCollapsed = modeCollapsedSheets.filter { !manuallyAddedSheets.contains($0.name) }
                 let filteredCollapsed = remainingCollapsed.filter { sheet in
                     let q = collapsedSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     return q.isEmpty || sheet.name.lowercased().contains(q)
@@ -58,17 +60,23 @@ struct ColumnMapperSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         if visibleCore.isEmpty {
-                            Text("未自动识别到待编码列，请在下方展开工作表手动勾选。")
+                            Text(isAuditMode
+                                 ? "未检测到包含已有编码列的工作表，请在下方展开工作表手动勾选。"
+                                 : "未自动识别到待编码列，请在下方展开工作表手动勾选。")
                                 .font(AppPalette.bodyFont())
                                 .foregroundStyle(palette.inkMuted)
                                 .padding(14)
                         } else {
                             ForEach(visibleCore, id: \.name) { sheet in
-                                coreSheetCard(sheet: sheet, doc: doc, samplesMap: focus.samples)
+                                if isAuditMode {
+                                    auditSheetCard(sheet: sheet, samplesMap: focus.samples)
+                                } else {
+                                    coreSheetCard(sheet: sheet, doc: doc, samplesMap: focus.samples)
+                                }
                             }
                         }
 
-                        // Collapsible footer row for the remaining 50+ irrelevant sheets (bidirectional toggle!)
+                        // Collapsible footer row for the remaining irrelevant sheets (bidirectional toggle!)
                         if !remainingCollapsed.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
                                 Button {
@@ -80,9 +88,7 @@ struct ColumnMapperSheet: View {
                                         Image(systemName: showCollapsedSheets ? "chevron.down" : "chevron.right")
                                             .font(.system(size: 10.5, weight: .semibold))
                                             .foregroundStyle(palette.inkMuted)
-                                        Text(showCollapsedSheets
-                                             ? "收起其余 \(remainingCollapsed.count) 张工作表"
-                                             : "其余 \(remainingCollapsed.count) 张未识别到编码列的工作表（点击展开）")
+                                        Text(collapsedToggleTitle(count: remainingCollapsed.count))
                                             .font(AppPalette.compactFont(weight: .medium))
                                             .foregroundStyle(palette.inkBody)
                                         Spacer()
@@ -119,13 +125,6 @@ struct ColumnMapperSheet: View {
                                                 Button {
                                                     manuallyAddedSheets.insert(sheet.name)
                                                     enabledSheets.insert(sheet.name)
-                                                    if domainBySheet[sheet.name] == nil {
-                                                        domainBySheet[sheet.name] = .other
-                                                    }
-                                                    if primaryColumnBySheet[sheet.name] == nil,
-                                                       let first = sheet.columns.first(where: { !$0.isSensitive }) {
-                                                        primaryColumnBySheet[sheet.name] = ColumnReference(sheetName: sheet.name, columnIndex: first.index)
-                                                    }
                                                 } label: {
                                                     HStack(spacing: 4) {
                                                         Image(systemName: "plus.circle")
@@ -169,9 +168,10 @@ struct ColumnMapperSheet: View {
             Divider().overlay(palette.borderSubtle)
 
             // Footer: Single amber primary CTA
-            let selectedCount = enabledSheets.count
+            let overrides = doc.map { activeOverrides(in: $0) } ?? []
+            let activeSheetCount = isAuditMode ? enabledSheets.count : Set(overrides.map(\.sheetName)).count
             HStack {
-                Text("已启用 \(selectedCount) 张工作表 · 隐私字段自动跳过")
+                Text(footerSummary(activeSheetCount: activeSheetCount, columnCount: overrides.count))
                     .font(AppPalette.compactFont())
                     .foregroundStyle(palette.inkMuted)
                 Spacer()
@@ -180,13 +180,15 @@ struct ColumnMapperSheet: View {
                     dismiss()
                 }
                 PrimaryActionButton(
-                    title: primaryCTATitle(selectedCount: selectedCount),
+                    title: primaryCTATitle(activeSheetCount: activeSheetCount, columnCount: overrides.count),
                     icon: isAuditMode ? "checkmark.shield" : "bolt.fill",
                     form: true
                 ) {
                     submitMapping()
                 }
-                .disabled(selectedCount == 0 || appState.coding.isImporting || appState.isStartingAudit)
+                .disabled(isAuditMode
+                          ? (enabledSheets.isEmpty || appState.isStartingAudit)
+                          : (overrides.isEmpty || appState.coding.isImporting))
                 .accessibilityIdentifier("mapper.startButton")
             }
             .padding(14)
@@ -197,26 +199,41 @@ struct ColumnMapperSheet: View {
         .onAppear { seedFromDocument() }
     }
 
-    private func primaryCTATitle(selectedCount: Int) -> String {
+    private func collapsedToggleTitle(count: Int) -> String {
         if isAuditMode {
-            return appState.isStartingAudit ? "正在核查…" : "开始审核（\(selectedCount) 张表）"
+            return showCollapsedSheets
+                ? "收起其余 \(count) 张工作表"
+                : "其余 \(count) 张未检测到已有编码列的工作表（点击展开）"
         }
-        return appState.coding.isImporting ? "正在编码…" : "开始编码（\(selectedCount) 张表）"
+        return showCollapsedSheets
+            ? "收起其余 \(count) 张工作表"
+            : "其余 \(count) 张未识别到编码列的工作表（点击展开）"
     }
 
-    private func coreSheetCard(sheet: SheetSummary, doc: ListingDocument, samplesMap: [ColumnReference: [String]]) -> some View {
+    private func footerSummary(activeSheetCount: Int, columnCount: Int) -> String {
+        if isAuditMode {
+            return "已启用 \(activeSheetCount) 张工作表 · 隐私字段自动跳过"
+        }
+        return "已启用 \(activeSheetCount) 张工作表 · \(columnCount) 列待编码 · 隐私字段自动跳过"
+    }
+
+    private func primaryCTATitle(activeSheetCount: Int, columnCount: Int) -> String {
+        if isAuditMode {
+            return appState.isStartingAudit ? "正在核查…" : "开始审核（\(activeSheetCount) 张表）"
+        }
+        if appState.coding.isImporting { return "正在编码…" }
+        if columnCount > activeSheetCount {
+            return "开始编码（\(columnCount) 列）"
+        }
+        return "开始编码（\(activeSheetCount) 张表）"
+    }
+
+    private func auditSheetCard(sheet: SheetSummary, samplesMap: [ColumnReference: [String]]) -> some View {
         let isEnabled = enabledSheets.contains(sheet.name)
-        let domain = domainBySheet[sheet.name] ?? .other
-        let selectedRef = primaryColumnBySheet[sheet.name]
-        let nonSensitiveCols = sheet.columns.filter { !$0.isSensitive }
-        let selectedCol = nonSensitiveCols.first(where: { $0.index == selectedRef?.columnIndex })
-        let samples = selectedRef.flatMap { samplesMap[$0] } ?? []
-        let sheetMetas = nonSensitiveCols.filter { metaSet.contains(ColumnReference(sheetName: sheet.name, columnIndex: $0.index)) }
-        let isExpanded = expandedColumnsSheets.contains(sheet.name)
+        let codingCols = sheet.columns.filter { !$0.isSensitive && $0.role == .existingCoding }
         let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
 
-        return VStack(alignment: .leading, spacing: 10) {
-            // Row 1: Checkbox + Sheet Name + Row Count + Domain picker
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Toggle(isOn: Binding(
                     get: { isEnabled },
@@ -236,64 +253,201 @@ struct ColumnMapperSheet: View {
                 .toggleStyle(.checkbox)
 
                 Spacer()
-
-                CleanDropdownButton {
-                    ForEach([CodingType.ae, .mh, .sh, .pr, .allergy, .ds, .other], id: \.self) { t in
-                        Button {
-                            domainBySheet[sheet.name] = t
-                        } label: {
-                            HStack {
-                                Text(t.labelZh)
-                                if domain == t { Image(systemName: "checkmark") }
-                            }
-                        }
-                    }
-                } label: {
-                    ToolbarDropdownLabel(title: domain.labelZh, active: isEnabled)
+                if !codingCols.isEmpty {
+                    SeverityBadge(severity: .p3, text: "\(codingCols.count) 列已有编码")
                 }
             }
 
-            // Row 2: Verbatim column picker + up to 3 samples
-            HStack(spacing: 8) {
-                Text("原话列")
+            if codingCols.isEmpty {
+                Text("未检测到标准编码列（手动选入）")
                     .font(AppPalette.compactFont())
                     .foregroundStyle(palette.inkMuted)
-                    .frame(width: 44, alignment: .leading)
-
-                CleanDropdownButton {
-                    ForEach(nonSensitiveCols, id: \.index) { col in
-                        Button {
-                            primaryColumnBySheet[sheet.name] = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
-                        } label: {
-                            HStack {
-                                Text(cleanColumnTitle(col.name))
-                                if selectedRef?.columnIndex == col.index { Image(systemName: "checkmark") }
-                            }
-                        }
-                    }
-                } label: {
-                    ToolbarDropdownLabel(
-                        title: selectedCol.map { cleanColumnTitle($0.name) } ?? "选择列",
-                        minWidth: 160
-                    )
-                }
-
-                if !samples.isEmpty {
-                    HStack(spacing: 4) {
-                        ForEach(Array(samples.prefix(3).enumerated()), id: \.offset) { _, s in
-                            Text(s)
-                                .font(AppPalette.microFont())
-                                .foregroundStyle(palette.inkBody)
-                                .lineLimit(1)
+                    .opacity(isEnabled ? 1 : 0.45)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(codingCols, id: \.index) { col in
+                        let ref = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
+                        let samples = samplesMap[ref] ?? []
+                        HStack(spacing: 8) {
+                            Text(columnLabel(col, in: sheet))
+                                .font(AppPalette.microFont(weight: .medium))
+                                .foregroundStyle(palette.inkPrimary)
                                 .padding(.horizontal, 7)
                                 .frame(height: 24)
-                                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(palette.borderSubtle, lineWidth: 0.75))
+
+                            ForEach(Array(samples.prefix(3).enumerated()), id: \.offset) { _, s in
+                                Text(s)
+                                    .font(AppPalette.microFont())
+                                    .foregroundStyle(palette.inkBody)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 7)
+                                    .frame(height: 24)
+                                    .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                            Spacer(minLength: 0)
                         }
                     }
                 }
-                Spacer(minLength: 0)
+                .opacity(isEnabled ? 1 : 0.45)
             }
-            .opacity(isEnabled ? 1 : 0.45)
+        }
+        .padding(14)
+        .background(palette.dataSurface, in: shape)
+        .overlay(
+            shape.strokeBorder(isEnabled ? palette.borderStrong : palette.borderSubtle, lineWidth: isEnabled ? 0.95 : 0.75)
+        )
+    }
+
+    private func coreSheetCard(sheet: SheetSummary, doc: ListingDocument, samplesMap: [ColumnReference: [String]]) -> some View {
+        let isEnabled = enabledSheets.contains(sheet.name)
+        let nonSensitiveCols = sheet.columns.filter { !$0.isSensitive }
+        let selectedInSheet = nonSensitiveCols.filter {
+            selectedColumns[ColumnReference(sheetName: sheet.name, columnIndex: $0.index)] != nil
+        }
+        let suggestedIndices = sheet.suggestedColumns.map(\.columnIndex)
+        let selectedIndices = selectedInSheet.map(\.index)
+        let listedSet = Set(suggestedIndices).union(selectedIndices)
+        let listedCols = nonSensitiveCols.filter { listedSet.contains($0.index) }
+        let addableCols = nonSensitiveCols.filter {
+            selectedColumns[ColumnReference(sheetName: sheet.name, columnIndex: $0.index)] == nil
+        }
+        let sheetMetas = nonSensitiveCols.filter { metaSet.contains(ColumnReference(sheetName: sheet.name, columnIndex: $0.index)) }
+        let isExpanded = expandedColumnsSheets.contains(sheet.name)
+        let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            // Row 1: Checkbox + Sheet Name + Row Count + multi-column badge + "+ 添加原话列"
+            HStack(spacing: 10) {
+                Toggle(isOn: Binding(
+                    get: { isEnabled },
+                    set: { on in
+                        if on { enabledSheets.insert(sheet.name) } else { enabledSheets.remove(sheet.name) }
+                    }
+                )) {
+                    HStack(spacing: 6) {
+                        Text(sheet.name)
+                            .font(AppPalette.sectionFont(weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                        Text("约 \(sheet.dataRowCount) 行")
+                            .font(AppPalette.codeFont(size: 11))
+                            .foregroundStyle(palette.inkMuted)
+                    }
+                }
+                .toggleStyle(.checkbox)
+
+                if selectedInSheet.count > 1 {
+                    SeverityBadge(severity: .p3, text: "\(selectedInSheet.count) 列待编码")
+                }
+
+                Spacer()
+
+                if !addableCols.isEmpty {
+                    CleanDropdownButton {
+                        ForEach(addableCols, id: \.index) { col in
+                            Button(columnLabel(col, in: sheet)) {
+                                let ref = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
+                                selectedColumns[ref] = col.suggestedCodingType ?? .other
+                                enabledSheets.insert(sheet.name)
+                            }
+                        }
+                    } label: {
+                        ToolbarDropdownLabel(title: "+ 添加原话列", showsChevron: false)
+                    }
+                }
+            }
+
+            // Row 2: Verbatim column rows (supports multiple domains/columns per sheet)
+            if listedCols.isEmpty {
+                HStack(spacing: 8) {
+                    Text("尚未选择原话列，点击右侧「选择原话列」手动指定。")
+                        .font(AppPalette.compactFont())
+                        .foregroundStyle(palette.inkMuted)
+                    Spacer()
+                    if !nonSensitiveCols.isEmpty {
+                        CleanDropdownButton {
+                            ForEach(nonSensitiveCols, id: \.index) { col in
+                                Button(columnLabel(col, in: sheet)) {
+                                    let ref = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
+                                    selectedColumns[ref] = col.suggestedCodingType ?? .other
+                                    enabledSheets.insert(sheet.name)
+                                }
+                            }
+                        } label: {
+                            ToolbarDropdownLabel(title: "选择原话列", active: true)
+                        }
+                    }
+                }
+                .opacity(isEnabled ? 1 : 0.45)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(listedCols, id: \.index) { col in
+                        let ref = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
+                        let colDomain = selectedColumns[ref]
+                        let isColChecked = colDomain != nil
+                        let displayDomain = colDomain ?? col.suggestedCodingType ?? .other
+                        let samples = samplesMap[ref] ?? []
+                        let baseDomains: [CodingType] = [.ae, .mh, .sh, .pr, .allergy, .ds, .other]
+                        let domainChoices = baseDomains.contains(displayDomain) ? baseDomains : baseDomains + [displayDomain]
+
+                        HStack(spacing: 8) {
+                            Toggle(isOn: Binding(
+                                get: { isColChecked },
+                                set: { on in
+                                    if on {
+                                        selectedColumns[ref] = col.suggestedCodingType ?? .other
+                                        enabledSheets.insert(sheet.name)
+                                    } else {
+                                        selectedColumns.removeValue(forKey: ref)
+                                    }
+                                }
+                            )) {
+                                Text(columnLabel(col, in: sheet))
+                                    .font(AppPalette.compactFont(weight: .medium))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .lineLimit(1)
+                            }
+                            .toggleStyle(.checkbox)
+                            .frame(minWidth: 132, maxWidth: 210, alignment: .leading)
+
+                            CleanDropdownButton {
+                                ForEach(domainChoices, id: \.self) { t in
+                                    Button {
+                                        selectedColumns[ref] = t
+                                        enabledSheets.insert(sheet.name)
+                                    } label: {
+                                        HStack {
+                                            Text(t.labelZh)
+                                            if displayDomain == t && isColChecked { Image(systemName: "checkmark") }
+                                        }
+                                    }
+                                }
+                            } label: {
+                                ToolbarDropdownLabel(title: displayDomain.labelZh, active: isEnabled && isColChecked, minWidth: 126)
+                            }
+                            .disabled(!isColChecked)
+                            .opacity(isColChecked ? 1 : 0.5)
+
+                            if !samples.isEmpty {
+                                HStack(spacing: 4) {
+                                    ForEach(Array(samples.prefix(3).enumerated()), id: \.offset) { _, s in
+                                        Text(s)
+                                            .font(AppPalette.microFont())
+                                            .foregroundStyle(palette.inkBody)
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 7)
+                                            .frame(height: 24)
+                                            .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    }
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .opacity(isEnabled ? 1 : 0.45)
+            }
 
             // Row 3: Compact metadata chips + bidirectional expand/collapse button
             HStack(spacing: 6) {
@@ -347,7 +501,7 @@ struct ColumnMapperSheet: View {
                                 if on { metaSet.insert(ref) } else { metaSet.remove(ref) }
                             }
                         )) {
-                            Text(cleanColumnTitle(col.name))
+                            Text(columnLabel(col, in: sheet))
                                 .font(AppPalette.microFont())
                                 .lineLimit(1)
                         }
@@ -374,22 +528,70 @@ struct ColumnMapperSheet: View {
         return raw
     }
 
-    private func seedFromDocument() {
-        guard let doc = appState.coding.document else { return }
-        let suggested = doc.suggestedColumns
-        var enabled = Set<String>()
-        for sheet in doc.focusGroup.coreSheets {
-            enabled.insert(sheet.name)
-            if let hit = suggested.first(where: { $0.sheetName == sheet.name }) {
-                primaryColumnBySheet[sheet.name] = hit.reference
-                domainBySheet[sheet.name] = hit.codingType
-            } else if let first = sheet.columns.first(where: { !$0.isSensitive }) {
-                primaryColumnBySheet[sheet.name] = ColumnReference(sheetName: sheet.name, columnIndex: first.index)
-                domainBySheet[sheet.name] = .other
+    private func columnLabel(_ col: ListingColumn, in sheet: SheetSummary) -> String {
+        let base = cleanColumnTitle(col.name)
+        let dupCount = sheet.columns.filter { !$0.isSensitive && cleanColumnTitle($0.name) == base }.count
+        if dupCount > 1, let oid = col.oid, !oid.isEmpty, oid != base {
+            return "\(base) (\(oid))"
+        }
+        return base
+    }
+
+    private func activeOverrides(in doc: ListingDocument) -> [ColumnOverride] {
+        var result: [ColumnOverride] = []
+        for sheet in doc.summaries where enabledSheets.contains(sheet.name) {
+            for col in sheet.columns where !col.isSensitive {
+                let ref = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
+                if let domain = selectedColumns[ref] {
+                    result.append(ColumnOverride(sheetName: sheet.name, columnIndex: col.index, codingType: domain))
+                }
             }
         }
-        enabledSheets = enabled
-        metaSet = Set(doc.suggestedMetaColumns.filter { enabled.contains($0.sheetName) })
+        return result
+    }
+
+    private func seedFromDocument() {
+        guard let doc = appState.coding.document else { return }
+        if isAuditMode {
+            enabledSheets = doc.defaultAuditSelection()
+            selectedColumns = [:]
+            metaSet = []
+            manuallyAddedSheets = []
+            showCollapsedSheets = doc.focusGroup.auditCoreSheets.isEmpty
+            return
+        }
+
+        let codingCoreNames = Set(doc.focusGroup.codingCoreSheets.map(\.name))
+        if appState.coding.mapperMode == .reconfigureCurrentFile, !appState.coding.columnOverrides.isEmpty {
+            let validNonSensitive = Set(doc.summaries.flatMap { sheet in
+                sheet.columns.filter { !$0.isSensitive }.map { ColumnReference(sheetName: sheet.name, columnIndex: $0.index) }
+            })
+            var restoredCols: [ColumnReference: CodingType] = [:]
+            var restoredSheets = Set<String>()
+            var restoredManual = Set<String>()
+            for ov in appState.coding.columnOverrides where validNonSensitive.contains(ov.reference) {
+                restoredCols[ov.reference] = ov.codingType
+                restoredSheets.insert(ov.sheetName)
+                if !codingCoreNames.contains(ov.sheetName) {
+                    restoredManual.insert(ov.sheetName)
+                }
+            }
+            if !restoredCols.isEmpty {
+                selectedColumns = restoredCols
+                enabledSheets = restoredSheets
+                manuallyAddedSheets = restoredManual
+                metaSet = Set(appState.coding.selectedMetaColumns.filter { validNonSensitive.contains($0) })
+                showCollapsedSheets = false
+                return
+            }
+        }
+
+        let defaults = doc.defaultCodingSelection()
+        selectedColumns = Dictionary(uniqueKeysWithValues: defaults.map { ($0.reference, $0.codingType) })
+        enabledSheets = codingCoreNames
+        manuallyAddedSheets = []
+        metaSet = Set(doc.suggestedMetaColumns)
+        showCollapsedSheets = doc.focusGroup.codingCoreSheets.isEmpty
     }
 
     private func submitMapping() {
@@ -411,6 +613,7 @@ struct ColumnMapperSheet: View {
                     appState.coding.document = nil
                     appState.activeTab = .audit
                     appState.showToast("审核完成", severity: .ok)
+                    dismiss()
                 } catch {
                     appState.auditError = error.localizedDescription
                     appState.showToast(error.localizedDescription, severity: .p0)
@@ -420,11 +623,9 @@ struct ColumnMapperSheet: View {
             return
         }
 
-        let overrides = enabledSheets.sorted().compactMap { name -> ColumnOverride? in
-            guard let ref = primaryColumnBySheet[name], let domain = domainBySheet[name] else { return nil }
-            return ColumnOverride(sheetName: name, columnIndex: ref.columnIndex, codingType: domain)
-        }
-        let metas = metaSet.filter { enabledSheets.contains($0.sheetName) }.sorted {
+        let overrides = activeOverrides(in: doc)
+        let activeSheetNames = Set(overrides.map(\.sheetName))
+        let metas = metaSet.filter { activeSheetNames.contains($0.sheetName) }.sorted {
             ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex)
         }
         Task {

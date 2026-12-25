@@ -7,6 +7,7 @@ struct CodingWorkspaceView: View {
     @State private var inspectorDragStart: Double?
     @State private var batchNoteText: String = ""
     @State private var batchNoteState: ReviewState = .querySplit
+    @State private var exportRange: CodingState.ResultRange = .filtered
 
     private var isLocked: Bool { appState.isCodingLocked }
 
@@ -147,6 +148,7 @@ struct CodingWorkspaceView: View {
                         title: "导出编码结果",
                         icon: "square.and.arrow.up"
                     ) {
+                        exportRange = .filtered
                         appState.coding.showExportSummarySheet = true
                     }
                     .disabled(isLocked)
@@ -309,7 +311,6 @@ struct CodingWorkspaceView: View {
                         } else {
                             appState.coding.statusGroupFilter = group
                         }
-                        appState.coding.tableStructureToken &+= 1
                     } label: {
                         HStack(spacing: 4) {
                             Text(group.labelZh)
@@ -344,13 +345,9 @@ struct CodingWorkspaceView: View {
                     TextField("搜索原话 / 代码 / 术语…", text: $appState.coding.tableSearch)
                         .textFieldStyle(.plain)
                         .font(AppPalette.compactFont())
-                        .onChange(of: appState.coding.tableSearch) { _, _ in
-                            appState.coding.tableStructureToken &+= 1
-                        }
                     if !appState.coding.tableSearch.isEmpty {
                         Button {
                             appState.coding.tableSearch = ""
-                            appState.coding.tableStructureToken &+= 1
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 11))
@@ -429,9 +426,11 @@ struct CodingWorkspaceView: View {
                                 appState.coding.selectedTermID = rowID
                                 if appState.coding.showEmbeddedInspector {
                                     appState.coding.inspectorOwnerTermID = rowID
-                                    let row = appState.coding.rowSummaries.first(where: { $0.id == rowID })
+                                    let row = filteredRows.first(where: { $0.id == rowID }) ?? appState.coding.rowSummaries.first(where: { $0.id == rowID })
                                     if let code = row?.llt?.code, let term = appState.activeReader?.term(code: code, level: .llt) {
                                         appState.inspect(term: term, recordHistoryEntry: false)
+                                    } else {
+                                        appState.inspectorSelection = nil
                                     }
                                     Task { await appState.loadCodingRowDetail(id: rowID, lltCode: row?.llt?.code) }
                                 }
@@ -443,7 +442,8 @@ struct CodingWorkspaceView: View {
                                 appState.toggleCodingLLTInspector(rowID: rowID)
                             },
                             onDoubleClickLLT: { rowID in
-                                guard let row = appState.coding.rowSummaries.first(where: { $0.id == rowID }),
+                                guard !isLocked, appState.coding.isVisible(rowID),
+                                      let row = appState.coding.rowSummaries.first(where: { $0.id == rowID }),
                                       let code = row.llt?.code,
                                       let term = appState.activeReader?.term(code: code, level: .llt) else { return }
                                 appState.coding.selectedTermID = rowID
@@ -461,7 +461,8 @@ struct CodingWorkspaceView: View {
                             onClearDecision: { rowID in clearDecision(rowID: rowID) },
                             onSaveDecision: { rowID in saveDecisionToStore(rowID: rowID) },
                             onLocateInTree: { rowID in
-                                guard let row = appState.coding.rowSummaries.first(where: { $0.id == rowID }),
+                                guard !isLocked, appState.coding.isVisible(rowID),
+                                      let row = appState.coding.rowSummaries.first(where: { $0.id == rowID }),
                                       let code = row.llt?.code,
                                       let term = appState.activeReader?.term(code: code, level: .llt) else { return }
                                 appState.coding.selectedTermID = rowID
@@ -477,7 +478,7 @@ struct CodingWorkspaceView: View {
                         )
                     }
 
-                    if appState.coding.selectedRowIDs.count >= 2 {
+                    if appState.coding.snapshotIDs(.selected).count >= 2 {
                         Divider().overlay(palette.borderSubtle)
                         inlineBatchBar
                     }
@@ -569,7 +570,7 @@ struct CodingWorkspaceView: View {
     }
 
     private var inlineBatchBar: some View {
-        let count = appState.coding.selectedRowIDs.count
+        let count = appState.coding.snapshotIDs(.selected).count
         return HStack(spacing: 8) {
             Text("已选 \(count) 条")
                 .font(AppPalette.compactFont(weight: .semibold))
@@ -586,7 +587,7 @@ struct CodingWorkspaceView: View {
             }
             .disabled(isLocked)
             SecondaryActionButton(title: "导出选中 (\(count))", icon: "square.and.arrow.up") {
-                exportSelectedRowsBundle()
+                appState.exportBundle(range: .selected)
             }
             .disabled(isLocked)
             GhostActionButton("取消") {
@@ -612,7 +613,7 @@ struct CodingWorkspaceView: View {
                         appState.coding.showEmbeddedInspector = false
                     }
                     appState.coding.inspectorOwnerTermID = nil
-                    appState.coding.activeRowDetail = nil
+                    appState.coding.cancelDetail()
                 }
             )
             .frame(maxHeight: .infinity)
@@ -647,6 +648,10 @@ struct CodingWorkspaceView: View {
                         .font(AppPalette.microFont())
                         .foregroundStyle(palette.inkMuted)
                         .lineLimit(2)
+                }
+
+                if row.samePTDuplicateCount > 1 {
+                    samePTDuplicateInfoStrip(detail: detail)
                 }
 
                 if let alert = item.suggestion?.compoundAlert {
@@ -713,9 +718,93 @@ struct CodingWorkspaceView: View {
         }
     }
 
+    private func samePTDuplicateInfoStrip(detail: CodingRowDetail) -> some View {
+        let row = detail.summary
+        let reader = appState.activeReader
+        let filteredCodes: [UInt32] = {
+            guard let reader, let ptCode = row.pt?.code, let socCode = row.soc?.code else { return [] }
+            return row.sameNameCodes.filter { code in
+                guard let term = reader.term(code: code, level: .llt) else { return false }
+                return term.parentPT == ptCode && term.primarySOC == socCode
+            }
+        }()
+        let samePTCodes = filteredCodes.count == row.samePTDuplicateCount ? filteredCodes : row.sameNameCodes
+        let hasChineseName: Bool = {
+            if let code = row.llt?.code, let term = reader?.term(code: code, level: .llt) {
+                return !term.zh.isEmpty
+            }
+            return !(row.llt?.secondary.isEmpty ?? true)
+        }()
+        let codesText = samePTCodes.map(String.init).joined(separator: "、")
+        let selectionReason = detail.item.suggestion?.hits.first?.literalSelection?.rawValue
+        let shape = RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(palette.inkMuted)
+                    .padding(.top, 1)
+                Text("同父 PT 下共 \(row.samePTDuplicateCount) 个\(hasChineseName ? "中文" : "")同名 LLT：\(codesText)")
+                    .font(AppPalette.microFont(weight: .medium))
+                    .foregroundStyle(palette.inkBody)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button("改选") {
+                    openRecode(rowID: row.id)
+                }
+                .buttonStyle(.plain)
+                .font(AppPalette.microFont(weight: .medium))
+                .foregroundStyle(palette.textAccent)
+                .disabled(isLocked)
+            }
+
+            if let selectionReason, !selectionReason.isEmpty {
+                Text("选码规则：\(selectionReason)")
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(palette.inkMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(samePTCodes, id: \.self) { code in
+                        let isCurrent = row.llt?.code == code
+                        let chipShape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        Button {
+                            guard let term = reader?.term(code: code, level: .llt) else { return }
+                            appState.inspect(term: term, recordHistoryEntry: false)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(String(code))
+                                    .font(AppPalette.codeFont(size: 10.5, weight: isCurrent ? .semibold : .medium))
+                                if isCurrent {
+                                    Text("当前")
+                                        .font(.system(size: 9.5, weight: .medium))
+                                }
+                            }
+                            .foregroundStyle(isCurrent ? palette.textAccent : palette.inkBody)
+                            .padding(.horizontal, 6)
+                            .frame(height: 20)
+                            .background(isCurrent ? palette.primaryTint.opacity(0.65) : palette.dataSubtle, in: chipShape)
+                            .overlay(chipShape.strokeBorder(isCurrent ? palette.primary.opacity(0.35) : palette.borderSubtle, lineWidth: 0.75))
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击查看 LLT \(String(code)) 英文名与层级路径")
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.dataSurface, in: shape)
+        .overlay(shape.strokeBorder(palette.borderSubtle, lineWidth: 0.75))
+    }
+
     // MARK: - Actions
     private func openRecode(rowID: String) {
-        guard !isLocked else { return }
+        guard !isLocked, appState.coding.isVisible(rowID) else { return }
         if let model = appState.coding.displayModel(for: rowID) {
             appState.coding.recodeTarget = RecodeTarget(
                 termID: model.id,
@@ -730,6 +819,7 @@ struct CodingWorkspaceView: View {
         Task {
             if let detail = try? await session.detail(id: rowID) {
                 await MainActor.run {
+                    guard appState.coding.session === session, !isLocked, appState.coding.isVisible(rowID) else { return }
                     appState.coding.recodeTarget = RecodeTarget(
                         termID: detail.summary.id,
                         rawTerm: detail.summary.rawTerm,
@@ -773,41 +863,19 @@ struct CodingWorkspaceView: View {
     }
 
     private func saveDecisionToStore(rowID: String) {
-        guard let session = appState.coding.session else { return }
+        guard !isLocked, appState.coding.isVisible(rowID), let session = appState.coding.session else { return }
         Task {
             do {
                 try await session.saveDecision(id: rowID, to: appState.decisionStore)
                 await MainActor.run {
+                    guard appState.coding.session === session else { return }
                     appState.notifyDecisionStoreChanged()
                     appState.showToast("已存入决策库", severity: .ok)
                 }
             } catch {
                 await MainActor.run {
+                    guard appState.coding.session === session else { return }
                     appState.showToast(error.localizedDescription, severity: .p0)
-                }
-            }
-        }
-    }
-
-    private func exportSelectedRowsBundle() {
-        guard let session = appState.coding.session, !isLocked else { return }
-        let ids = appState.coding.selectedRowIDs
-        let panel = NSSavePanel()
-        let baseName = (appState.coding.sourceFilename as NSString).deletingPathExtension
-        let ver = appState.coding.boundDictionary?.version ?? ""
-        panel.nameFieldStringValue = "\(baseName)-选中项-MedDRA-\(ver)"
-        panel.title = "导出选中记录"
-        if panel.runModal() == .OK, let url = panel.url {
-            Task {
-                do {
-                    let bundle = try await session.exportBundle(to: url, scope: .ids(ids))
-                    await MainActor.run {
-                        appState.showToast("已导出选中项：\(bundle.directory.lastPathComponent)", severity: .ok)
-                    }
-                } catch {
-                    await MainActor.run {
-                        appState.showToast(error.localizedDescription, severity: .p0)
-                    }
                 }
             }
         }
@@ -816,7 +884,7 @@ struct CodingWorkspaceView: View {
     // MARK: - Sheets
     private var batchNoteSheet: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("批量标记（已选 \(appState.coding.selectedRowIDs.count) 条）")
+            Text("批量标记（已选 \(appState.coding.snapshotIDs(.selected).count) 条）")
                 .font(AppPalette.titleFont(weight: .semibold))
                 .foregroundStyle(palette.inkPrimary)
             RefinedSegmentedControl(
@@ -854,11 +922,37 @@ struct CodingWorkspaceView: View {
     }
 
     private var exportSummarySheet: some View {
-        let stats = appState.coding.domainStats
-        let exportable = stats[.matched, default: 0] + stats[.adjusted, default: 0]
-        let exceptions = stats[.attention, default: 0] + stats[.query, default: 0]
-        let ignored = stats[.ignored, default: 0]
-        let scopeText = appState.coding.codingTypeFilter.map { "\($0.shortBadge) 域" } ?? "全部域"
+        let filteredCount = appState.coding.snapshotIDs(.filtered).count
+        let selectedCount = appState.coding.snapshotIDs(.selected).count
+        let domainCount = appState.coding.snapshotIDs(.domain).count
+        let allCount = appState.coding.snapshotIDs(.all).count
+
+        var rangeItems: [SegmentedItem<CodingState.ResultRange>] = [
+            SegmentedItem(value: .filtered, title: "当前筛选", count: filteredCount),
+            SegmentedItem(value: .selected, title: "选中项", count: selectedCount)
+        ]
+        if let activeDomain = appState.coding.codingTypeFilter {
+            rangeItems.append(SegmentedItem(value: .domain, title: "\(activeDomain.shortBadge) 域全部", count: domainCount))
+        }
+        rangeItems.append(SegmentedItem(value: .all, title: "全部域", count: allCount))
+
+        let effectiveRange: CodingState.ResultRange = (exportRange == .domain && appState.coding.codingTypeFilter == nil) ? .filtered : exportRange
+        let targetIDs = Set(appState.coding.snapshotIDs(effectiveRange))
+        let targetRows = appState.coding.rowSummaries.filter { targetIDs.contains($0.id) }
+        let exportable = targetRows.filter { $0.status.exportable }.count
+        let exceptions = targetRows.filter { $0.status == .attention || $0.status == .query }.count
+        let ignored = targetRows.filter { $0.status == .ignored }.count
+
+        let scopeText: String = {
+            switch effectiveRange {
+            case .filtered: return "当前筛选 \(targetIDs.count) 条"
+            case .selected: return "选中项 \(targetIDs.count) 条"
+            case .domain:
+                let d = appState.coding.codingTypeFilter.map { "\($0.shortBadge) 域" } ?? "全部域"
+                return "\(d)全部 \(targetIDs.count) 条"
+            case .all: return "全部域 \(targetIDs.count) 条"
+            }
+        }()
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -871,6 +965,12 @@ struct CodingWorkspaceView: View {
                     appState.coding.showExportSummarySheet = false
                 }
             }
+
+            RefinedSegmentedControl(
+                items: rangeItems,
+                selection: $exportRange
+            )
+            .accessibilityIdentifier("coding.export.rangePicker")
 
             DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
                 VStack(alignment: .leading, spacing: 8) {
@@ -904,30 +1004,32 @@ struct CodingWorkspaceView: View {
                 .padding(14)
             }
 
-            Text(exceptions > 0
-                 ? "尚有 \(exceptions) 条需关注或待质疑将归入异常清单，其余 \(exportable) 条直接导出；已对齐 WHODrug 互通标准列。"
-                 : "全部 \(exportable) 条均可直接导出，已对齐 WHODrug 互通标准列。")
+            Text(targetIDs.isEmpty
+                 ? "当前所选范围暂无可导出记录，请切换范围或调整筛选条件。"
+                 : (exceptions > 0
+                    ? "尚有 \(exceptions) 条需关注或待质疑将归入异常清单，其余 \(exportable) 条直接导出；已对齐 WHODrug 互通标准列。"
+                    : "所选 \(exportable) 条均可直接导出，已对齐 WHODrug 互通标准列。"))
                 .font(AppPalette.compactFont())
                 .foregroundStyle(palette.inkMuted)
 
             HStack(spacing: 8) {
                 SecondaryActionButton(title: "仅导出正式 CSV", form: true) {
-                    appState.exportCodedCSV()
+                    appState.exportCodedCSV(range: effectiveRange)
                 }
-                .disabled(exportable == 0 || isLocked)
+                .disabled(targetIDs.isEmpty || exportable == 0 || isLocked)
                 SecondaryActionButton(title: "仅导出异常 CSV", form: true) {
-                    appState.exportExceptionsCSV()
+                    appState.exportExceptionsCSV(range: effectiveRange)
                 }
-                .disabled(isLocked)
+                .disabled(targetIDs.isEmpty || isLocked)
                 Spacer()
                 PrimaryActionButton(title: "导出清单包", icon: "folder.badge.plus", form: true) {
-                    appState.exportBundle()
+                    appState.exportBundle(range: effectiveRange)
                 }
-                .disabled(isLocked)
+                .disabled(targetIDs.isEmpty || isLocked)
             }
         }
         .padding(20)
-        .frame(width: 560)
+        .frame(width: 600)
         .background(palette.canvas)
     }
 }

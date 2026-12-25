@@ -10,6 +10,8 @@ struct AuditWorkbenchView: View {
     @State private var consistencySelectionKey: String? = nil
     @State private var consistencyTargetCodeText = ""
     @State private var inspectorDragStart: Double?
+    @State private var showAuditExportSheet = false
+    @State private var auditExportRange: CodingState.ResultRange = .filtered
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,6 +31,18 @@ struct AuditWorkbenchView: View {
         }
         .sheet(item: $appState.auditRecodeTarget) { target in
             RecodeSheet(appState: appState, target: target)
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
+        }
+        .sheet(isPresented: $appState.coding.showColumnMapper) {
+            ColumnMapperSheet(appState: appState)
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
+        }
+        .sheet(isPresented: $showAuditExportSheet) {
+            auditExportSheet
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
                 .sheetToastOverlay(appState: appState)
@@ -69,7 +83,8 @@ struct AuditWorkbenchView: View {
                         undoLastAuditAction()
                     }
                     PrimaryActionButton(title: "导出审核报告", icon: "square.and.arrow.up") {
-                        exportAuditBundle()
+                        auditExportRange = .filtered
+                        showAuditExportSheet = true
                     }
                     .accessibilityIdentifier("audit.exportButton")
                 }
@@ -130,8 +145,9 @@ struct AuditWorkbenchView: View {
 
     // MARK: - Row Check Pane
     private func rowCheckPane(audit: AuditEngine) -> some View {
-        let filtered = filteredAuditRows(audit)
-        let selectedRow = appState.auditSelectedRowID.flatMap { id in audit.rows.first(where: { $0.id == id }) }
+        let filtered = appState.auditRows(in: .filtered)
+        let domainRows = appState.auditRows(in: .domain)
+        let selectedRow = appState.auditSelectedRowID.flatMap { id in filtered.first(where: { $0.id == id }) }
         let domains = Array(Set(audit.rows.map(\.domain))).sorted { $0.rawValue < $1.rawValue }
 
         return GeometryReader { outerGeo in
@@ -144,7 +160,7 @@ struct AuditWorkbenchView: View {
                     HStack(spacing: 6) {
                         ForEach(AuditRiskFilter.allCases) { f in
                             let active = appState.auditRiskFilter == f
-                            let count = countForRiskFilter(f, rows: audit.rows)
+                            let count = countForRiskFilter(f, rows: domainRows)
                             Button {
                                 appState.auditRiskFilter = (f != .all && active) ? .all : f
                                 appState.auditRevision &+= 1
@@ -557,28 +573,6 @@ struct AuditWorkbenchView: View {
     }
 
     // MARK: - Helpers & Actions
-    private func filteredAuditRows(_ audit: AuditEngine) -> [AuditRow] {
-        let q = appState.auditSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        return audit.rows.filter { row in
-            if let d = appState.auditDomainFilter, row.domain != d { return false }
-            switch appState.auditRiskFilter {
-            case .all: break
-            case .actionable: if row.risk == .ok { return false }
-            case .p0: if row.risk != .p0 { return false }
-            case .p1: if row.risk != .p1 { return false }
-            case .p2: if row.risk != .p2 { return false }
-            case .ok: if row.risk != .ok { return false }
-            }
-            if !q.isEmpty {
-                let hitRaw = row.rawTerm.localizedCaseInsensitiveContains(q)
-                let hitCode = row.submittedLLT.map(String.init)?.contains(q) == true
-                let hitReason = row.findings.contains { $0.reason.localizedCaseInsensitiveContains(q) }
-                if !(hitRaw || hitCode || hitReason) { return false }
-            }
-            return true
-        }
-    }
-
     private func countForRiskFilter(_ f: AuditRiskFilter, rows: [AuditRow]) -> Int {
         switch f {
         case .all: return rows.count
@@ -610,16 +604,16 @@ struct AuditWorkbenchView: View {
                 let doc = try await Task.detached(priority: .userInitiated) {
                     try ListingParser.parse(url: url)
                 }.value
-                if doc.focusGroup.coreSheets.count > 1 && doc.summaries.count > 1 {
+                let defaultSheets = doc.defaultAuditSelection()
+                if defaultSheets.isEmpty || (doc.focusGroup.auditCoreSheets.count > 1 && doc.summaries.count > 1) {
                     appState.coding.document = doc
                     appState.coding.mapperMode = .auditImport
                     appState.coding.showColumnMapper = true
                     appState.isStartingAudit = false
-                    appState.activeTab = .coding
                     return
                 }
                 appState.auditSourceFilename = doc.sourceFilename
-                try await appState.startAudit(document: doc)
+                try await appState.startAudit(document: doc, sheets: defaultSheets)
                 if let audit = appState.audit {
                     appState.auditResolutions = await audit.resolutions
                     appState.auditConsistencyGroups = await audit.consistency()
@@ -697,19 +691,115 @@ struct AuditWorkbenchView: View {
         )
     }
 
-    private func exportAuditBundle() {
-        guard let audit = appState.audit else { return }
+    private var auditExportSheet: some View {
+        let filteredRows = appState.auditRows(in: .filtered)
+        let domainRows = appState.auditRows(in: .domain)
+        let allRows = appState.auditRows(in: .all)
+
+        var rangeItems: [SegmentedItem<CodingState.ResultRange>] = [
+            SegmentedItem(value: .filtered, title: "当前筛选", count: filteredRows.count)
+        ]
+        if let d = appState.auditDomainFilter {
+            rangeItems.append(SegmentedItem(value: .domain, title: "\(d.shortBadge) 域全部", count: domainRows.count))
+        }
+        rangeItems.append(SegmentedItem(value: .all, title: "全部审核结果", count: allRows.count))
+
+        let effectiveRange: CodingState.ResultRange = (auditExportRange == .domain && appState.auditDomainFilter == nil) ? .filtered : auditExportRange
+        let targetRows = appState.auditRows(in: effectiveRange)
+        let p0 = targetRows.filter { $0.risk == .p0 }.count
+        let p1 = targetRows.filter { $0.risk == .p1 }.count
+        let p2 = targetRows.filter { $0.risk == .p2 }.count
+        let ok = targetRows.filter { $0.risk == .ok }.count
+        let queryCount = targetRows.filter { appState.auditResolutions[$0.id]?.query == true }.count
+        let scopeText: String = {
+            switch effectiveRange {
+            case .filtered: return "当前筛选 \(targetRows.count) 行"
+            case .domain:
+                let d = appState.auditDomainFilter.map { "\($0.shortBadge) 域" } ?? "全部域"
+                return "\(d)全部 \(targetRows.count) 行"
+            default: return "全部审核结果 \(targetRows.count) 行"
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("导出审核报告")
+                    .font(AppPalette.titleFont(weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                SeverityBadge(severity: .p3, text: scopeText)
+                Spacer()
+                GhostActionButton(icon: "xmark", help: "关闭") {
+                    showAuditExportSheet = false
+                }
+            }
+
+            RefinedSegmentedControl(
+                items: rangeItems,
+                selection: $auditExportRange
+            )
+            .accessibilityIdentifier("audit.export.rangePicker")
+
+            DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("审核明细 (audit_report.csv)")
+                            .font(AppPalette.bodyFont(weight: .medium))
+                        Spacer()
+                        Text("\(targetRows.count) 行")
+                            .font(AppPalette.codeFont(size: 12, weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                    }
+                    Text("含 P0 \(p0) · P1 \(p1) · P2 \(p2) · 通过 \(ok)")
+                        .font(AppPalette.microFont())
+                        .foregroundStyle(palette.inkMuted)
+                    HStack {
+                        Text("质疑清单 (queries.csv)")
+                            .font(AppPalette.bodyFont(weight: .medium))
+                        Spacer()
+                        Text("\(queryCount) 行")
+                            .font(AppPalette.codeFont(size: 12, weight: .semibold))
+                            .foregroundStyle(queryCount > 0 ? palette.semantic(.p1).fg : palette.inkMuted)
+                    }
+                }
+                .padding(14)
+            }
+
+            Text(targetRows.isEmpty
+                 ? "当前所选范围暂无可导出的审核记录，请切换范围或调整筛选条件。"
+                 : "将导出本次范围快照（\(targetRows.count) 行）至新建报告目录，不会覆盖已有文件。")
+                .font(AppPalette.compactFont())
+                .foregroundStyle(palette.inkMuted)
+
+            HStack {
+                Spacer()
+                SecondaryActionButton(title: "取消", form: true) {
+                    showAuditExportSheet = false
+                }
+                PrimaryActionButton(title: "导出报告目录", icon: "folder.badge.plus", form: true) {
+                    let exportIDs = Set(targetRows.map(\.id))
+                    exportAuditBundle(ids: exportIDs)
+                }
+                .disabled(targetRows.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(width: 540)
+        .background(palette.canvas)
+    }
+
+    private func exportAuditBundle(ids: Set<ReviewRowID>) {
+        guard let audit = appState.audit, !ids.isEmpty else { return }
         let panel = NSSavePanel()
         let baseName = (appState.auditSourceFilename as NSString).deletingPathExtension
         panel.nameFieldStringValue = "\(baseName)-审核报告"
         panel.title = "导出审核报告目录"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let ids = Set(audit.rows.map(\.id))
         Task {
             do {
                 try await audit.export(to: url, ids: ids)
                 await MainActor.run {
-                    appState.showToast("已导出 audit_report.csv 与 queries.csv", severity: .ok)
+                    showAuditExportSheet = false
+                    appState.showToast("已导出 audit_report.csv（\(ids.count) 行）与 queries.csv", severity: .ok)
                 }
             } catch {
                 await MainActor.run { appState.showToast(error.localizedDescription, severity: .p0) }

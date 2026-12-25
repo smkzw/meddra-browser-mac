@@ -81,6 +81,8 @@ struct CodingTableRepresentable: NSViewRepresentable {
 
         table.delegate = context.coordinator
         table.dataSource = context.coordinator
+        table.target = context.coordinator
+        table.doubleAction = #selector(Coordinator.handleTableDoubleClick(_:))
         table.coordinator = context.coordinator
 
         scroll.documentView = table
@@ -102,19 +104,29 @@ struct CodingTableRepresentable: NSViewRepresentable {
             coord.applyAppearance(palette: palette)
         }
 
-        // O(1) single-row delta update path when structure/filter/sort haven't changed
+        // O(1) single-row delta update path when structure/filter/sort order haven't changed
         let sameStructure = coord.lastStructureToken == structureToken
-            && coord.rows.count == rows.count
             && !paletteChanged && !langChanged && !lockChanged
+            && coord.hasSameRowOrder(as: rows)
 
-        if sameStructure, let delta, delta.revision != coord.lastDeltaRevision {
-            coord.lastDeltaRevision = delta.revision
-            if let visibleIdx = coord.idToIndex[delta.row.id] {
-                coord.rows[visibleIdx] = delta.row
-                let allCols = IndexSet(integersIn: 0..<table.numberOfColumns)
-                table.reloadData(forRowIndexes: IndexSet(integer: visibleIdx), columnIndexes: allCols)
+        if sameStructure {
+            if let delta, delta.revision != coord.lastDeltaRevision {
+                coord.lastDeltaRevision = delta.revision
+                if let visibleIdx = coord.idToIndex[delta.row.id],
+                   visibleIdx < rows.count,
+                   rows[visibleIdx].id == delta.row.id {
+                    coord.rows[visibleIdx] = rows[visibleIdx]
+                    let allCols = IndexSet(integersIn: 0..<table.numberOfColumns)
+                    table.reloadData(forRowIndexes: IndexSet(integer: visibleIdx), columnIndexes: allCols)
+                } else {
+                    coord.cancelPendingLLTClick()
+                    coord.rows = rows
+                    coord.rebuildIndex()
+                    table.reloadData()
+                }
             }
-        } else if !sameStructure || coord.lastRowsCount != rows.count || coord.needsFullReload(rows) {
+        } else {
+            coord.cancelPendingLLTClick()
             coord.lastStructureToken = structureToken
             coord.lastDeltaRevision = delta?.revision ?? 0
             coord.lastLanguage = language
@@ -230,18 +242,17 @@ struct CodingTableRepresentable: NSViewRepresentable {
         }
     }
 
-    // MARK: - Clickable LLT Link Button (hover turns textAccent + underline; single/double click)
+    // MARK: - Clickable LLT Link Button (hover turns textAccent + underline; Coordinator handles click/double-click window)
     final class ClickableLLTButton: NSView {
+        var rowID: String = ""
         var text: String = "" { didSet { needsDisplay = true } }
         var baseColor: NSColor = .labelColor { didSet { needsDisplay = true } }
         var hoverColor: NSColor = .linkColor { didSet { needsDisplay = true } }
         var isInteractive: Bool = true
-        var onSingleClick: (() -> Void)?
-        var onDoubleClick: (() -> Void)?
+        var onMouseDown: ((String, NSEvent) -> Void)?
 
         private var hovering = false { didSet { if oldValue != hovering { needsDisplay = true } } }
         private var trackingRef: NSTrackingArea?
-        private var pendingSingleWork: DispatchWorkItem?
 
         override var intrinsicContentSize: NSSize {
             let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
@@ -279,19 +290,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 super.mouseDown(with: event)
                 return
             }
-            if event.clickCount == 2 {
-                pendingSingleWork?.cancel()
-                pendingSingleWork = nil
-                onDoubleClick?()
-            } else if event.clickCount == 1 {
-                pendingSingleWork?.cancel()
-                // Fire single click immediately on nil doubleClick or with brief window for double-click
-                let work = DispatchWorkItem { [weak self] in
-                    self?.onSingleClick?()
-                }
-                pendingSingleWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
-            }
+            onMouseDown?(rowID, event)
         }
 
         override func draw(_ dirtyRect: NSRect) {
@@ -498,6 +497,8 @@ struct CodingTableRepresentable: NSViewRepresentable {
         var lastIsLocked: Bool = false
         var lastScrollNonce: UUID?
         private var isSyncingSelection = false
+        private var pendingLLTSingleClick: (rowID: String, work: DispatchWorkItem)?
+        private var lastLLTClick: (rowID: String, timestamp: TimeInterval)?
 
         init(parent: CodingTableRepresentable) {
             self.parent = parent
@@ -506,16 +507,76 @@ struct CodingTableRepresentable: NSViewRepresentable {
             self.lastIsLocked = parent.isLocked
         }
 
+        deinit {
+            cancelPendingLLTClick()
+        }
+
+        func cancelPendingLLTClick() {
+            pendingLLTSingleClick?.work.cancel()
+            pendingLLTSingleClick = nil
+        }
+
+        func handleLLTMouseDown(rowID: String, event: NSEvent) {
+            let doubleClickWindow = min(max(NSEvent.doubleClickInterval, 0.22), 0.50)
+            let isDoubleClick = event.clickCount >= 2 || (
+                lastLLTClick?.rowID == rowID &&
+                (event.timestamp - lastLLTClick!.timestamp) <= doubleClickWindow
+            )
+            if isDoubleClick {
+                cancelPendingLLTClick()
+                lastLLTClick = nil
+                if let table = tableView, let idx = idToIndex[rowID], idx < rows.count {
+                    isSyncingSelection = true
+                    table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+                    isSyncingSelection = false
+                }
+                parent.onDoubleClickLLT(rowID)
+                return
+            }
+
+            guard event.clickCount == 1 else { return }
+            if let table = tableView, let idx = idToIndex[rowID], idx < rows.count {
+                isSyncingSelection = true
+                table.selectRowIndexes(IndexSet(integer: idx), byExtendingSelection: false)
+                isSyncingSelection = false
+            }
+            lastLLTClick = (rowID: rowID, timestamp: event.timestamp)
+            cancelPendingLLTClick()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self,
+                      self.pendingLLTSingleClick?.rowID == rowID,
+                      self.idToIndex[rowID] != nil else { return }
+                self.pendingLLTSingleClick = nil
+                self.parent.onClickLLT(rowID)
+            }
+            pendingLLTSingleClick = (rowID: rowID, work: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + doubleClickWindow, execute: work)
+        }
+
+        @objc func handleTableDoubleClick(_ sender: NSTableView) {
+            let lltCol = sender.column(withIdentifier: .init("llt"))
+            let clickedRow = sender.clickedRow
+            let clickedCol = sender.clickedColumn
+            guard clickedCol == lltCol,
+                  clickedRow >= 0, clickedRow < rows.count,
+                  rows[clickedRow].llt != nil else { return }
+            cancelPendingLLTClick()
+            lastLLTClick = nil
+            parent.onDoubleClickLLT(rows[clickedRow].id)
+        }
+
         func rebuildIndex() {
             var map = [String: Int](minimumCapacity: rows.count)
             for (i, r) in rows.enumerated() { map[r.id] = i }
             idToIndex = map
         }
 
-        func needsFullReload(_ incoming: [CodingRowSummary]) -> Bool {
-            guard incoming.count == rows.count else { return true }
-            if incoming.first?.id != rows.first?.id || incoming.last?.id != rows.last?.id { return true }
-            return false
+        func hasSameRowOrder(as incoming: [CodingRowSummary]) -> Bool {
+            guard incoming.count == rows.count else { return false }
+            for idx in rows.indices where rows[idx].id != incoming[idx].id {
+                return false
+            }
+            return true
         }
 
         func applyAppearance(palette: AppPalette) {
@@ -564,15 +625,20 @@ struct CodingTableRepresentable: NSViewRepresentable {
             guard !isSyncingSelection, let table = tableView else { return }
             let idxs = table.selectedRowIndexes
             if idxs.count == 1, let r = idxs.first, r < rows.count {
+                if let pending = pendingLLTSingleClick, pending.rowID != rows[r].id {
+                    cancelPendingLLTClick()
+                }
                 parent.onMultiSelectChange([])
                 parent.onSelectRow(rows[r].id)
             } else if idxs.count >= 2 {
+                cancelPendingLLTClick()
                 let ids = Set(idxs.compactMap { $0 < rows.count ? rows[$0].id : nil })
                 parent.onMultiSelectChange(ids)
                 if let r = table.selectedRow >= 0 ? table.selectedRow : idxs.first, r < rows.count {
                     parent.onSelectRow(rows[r].id)
                 }
             } else {
+                cancelPendingLLTClick()
                 parent.onMultiSelectChange([])
             }
             let actionCol = table.column(withIdentifier: .init("actions"))
@@ -625,13 +691,14 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 v.identifier = id
                 if let llt = item.llt {
                     let display = (parent.language == .en && !llt.secondary.isEmpty) ? llt.secondary : llt.primary
+                    v.lltButton.rowID = item.id
                     v.lltButton.text = display
                     v.lltButton.baseColor = pal.nsInkPrimary
                     v.lltButton.hoverColor = pal.nsTextAccent
                     v.lltButton.isInteractive = true
-                    let rowID = item.id
-                    v.lltButton.onSingleClick = { [weak self] in self?.parent.onClickLLT(rowID) }
-                    v.lltButton.onDoubleClick = { [weak self] in self?.parent.onDoubleClickLLT(rowID) }
+                    v.lltButton.onMouseDown = { [weak self] id, event in
+                        self?.handleLLTMouseDown(rowID: id, event: event)
+                    }
                     v.lltButton.invalidateIntrinsicContentSize()
 
                     v.codeButton.isHidden = false
@@ -642,6 +709,8 @@ struct CodingTableRepresentable: NSViewRepresentable {
                     let codeVal = llt.code
                     v.onCopyCode = { [weak self] in self?.parent.onCopyCode(codeVal) }
                 } else {
+                    v.lltButton.rowID = ""
+                    v.lltButton.onMouseDown = nil
                     v.lltButton.isInteractive = false
                     v.lltButton.text = item.source == "复合原话" ? "复合事件 · 请拆分或选定主编码" : (item.source.isEmpty ? "未命中" : item.source)
                     v.lltButton.baseColor = item.risk == .p0 ? pal.nsSemantic(.p0).fg : pal.nsSemantic(.p1).fg
@@ -761,7 +830,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
             menu.addItem(.separator())
             add("存入决策库", enabled: !locked && item.llt != nil) { [weak self] in self?.parent.onSaveDecision(item.id) }
             add("查看详情   D", enabled: true) { [weak self] in self?.parent.onClickLLT(item.id) }
-            add("在 5 级树中定位", enabled: item.llt != nil) { [weak self] in self?.parent.onLocateInTree(item.id) }
+            add("在 5 级树中定位", enabled: !locked && item.llt != nil) { [weak self] in self?.parent.onLocateInTree(item.id) }
             menu.addItem(.separator())
             add("复制原话") { [weak self] in self?.parent.onCopyRaw(item.rawTerm) }
             if let code = item.llt?.code {

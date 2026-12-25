@@ -439,11 +439,11 @@ struct WindowConfigurator: NSViewRepresentable {
                 }
 
                 @MainActor
-                func sendSyntheticClick(x: Double, y: Double, targetWin: NSWindow) {
+                func sendSyntheticClick(x: Double, y: Double, targetWin: NSWindow, clickCount: Int = 1) {
                     let appKitY = targetWin.frame.height - y
                     let pt = NSPoint(x: x, y: appKitY)
-                    if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: pt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: targetWin.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1),
-                       let up = NSEvent.mouseEvent(with: .leftMouseUp, location: pt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime + 0.03, windowNumber: targetWin.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0) {
+                    if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: pt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: targetWin.windowNumber, context: nil, eventNumber: clickCount * 2 - 1, clickCount: clickCount, pressure: 1),
+                       let up = NSEvent.mouseEvent(with: .leftMouseUp, location: pt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: targetWin.windowNumber, context: nil, eventNumber: clickCount * 2, clickCount: clickCount, pressure: 0) {
                         targetWin.sendEvent(down)
                         targetWin.sendEvent(up)
                     }
@@ -466,7 +466,11 @@ struct WindowConfigurator: NSViewRepresentable {
                     let topHitCode = state.search.response?.hits.first?.term.codeText ?? "nil"
                     let topHitName = state.search.response?.hits.first?.term.zh ?? "nil"
                     let ds: String = state.coding.diffSummary.map { "\($0.eligible):\($0.inherited):\($0.added):\($0.modifiedVerbatim):\($0.dictionaryConflict)" } ?? "nil"
-                    print("VERIFY_STATE [\(label)] appearance=\(state.appearance.rawValue) tab=\(state.activeTab.rawValue) subMode=\(state.browse.subMode.rawValue) pathKey=\(pathKey) crumb=\(crumb) sibParent=\(sibParent) gridTotal=\(state.browse.gridPage?.total ?? 0) gridOffset=\(state.browse.gridOffset) smq=\(selSMQ) smqQuery='\(state.browse.smqQuery)' insp=\(inspDesc) topHit=\(topHitCode):\(topHitName) backStack=\(state.navigationBackStack.count) embeddedInsp=\(state.coding.showEmbeddedInspector) selRowLLT=\(selRowLLT) checked=\(state.coding.selectedRowIDs.count) hasSheet=\(window.attachedSheet != nil) rows=\(state.coding.pagedRows.count) totalRows=\(state.coding.totalFilteredRows) allFiltered=\(state.coding.allFilteredRowIDs().count) mapper=\(state.coding.showColumnMapper) pendingDoc='\(state.coding.document?.sourceFilename ?? "nil")' diffFilter=\(state.coding.diffFilter.rawValue) diffSummary=\(ds) toast='\(state.toast?.message ?? "")' winW=\(Int(window.frame.width)) winH=\(Int(window.frame.height))")
+                    let domains = state.coding.presentDomains.map(\.rawValue).joined(separator: ",")
+                    let matched = state.coding.domainStats[.matched, default: 0]
+                    let attention = state.coding.domainStats[.attention, default: 0]
+                    let ignored = state.coding.domainStats[.ignored, default: 0]
+                    print("VERIFY_STATE [\(label)] appearance=\(state.appearance.rawValue) tab=\(state.activeTab.rawValue) subMode=\(state.browse.subMode.rawValue) pathKey=\(pathKey) crumb=\(crumb) sibParent=\(sibParent) gridTotal=\(state.browse.gridPage?.total ?? 0) gridOffset=\(state.browse.gridOffset) smq=\(selSMQ) smqQuery='\(state.browse.smqQuery)' insp=\(inspDesc) topHit=\(topHitCode):\(topHitName) backStack=\(state.navigationBackStack.count) embeddedInsp=\(state.coding.showEmbeddedInspector) selRowLLT=\(selRowLLT) checked=\(state.coding.selectedRowIDs.count) hasSheet=\(window.attachedSheet != nil) rows=\(state.coding.pagedRows.count) totalRows=\(state.coding.totalFilteredRows) allFiltered=\(state.coding.allFilteredRowIDs().count) domains=\(domains) matched=\(matched) attention=\(attention) ignored=\(ignored) mapper=\(state.coding.showColumnMapper) pendingDoc='\(state.coding.document?.sourceFilename ?? "nil")' diffFilter=\(state.coding.diffFilter.rawValue) diffSummary=\(ds) toast='\(state.toast?.message ?? "")' winW=\(Int(window.frame.width)) winH=\(Int(window.frame.height))")
                     fflush(stdout)
                 }
 
@@ -496,8 +500,15 @@ struct WindowConfigurator: NSViewRepresentable {
                     case "click_xy":
                         let x = step["x"] as? Double ?? 0
                         let y = step["y"] as? Double ?? 0
-                        sendSyntheticClick(x: x, y: y, targetWin: window.attachedSheet ?? window)
-                        print("VERIFY_CLICK_XY [\(label)] x=\(x) y=\(y)")
+                        let clicks = max(1, step["clicks"] as? Int ?? 1)
+                        let targetWin = window.attachedSheet ?? window
+                        for clickIndex in 1...clicks {
+                            sendSyntheticClick(x: x, y: y, targetWin: targetWin, clickCount: clickIndex)
+                            if clickIndex < clicks {
+                                try? await Task.sleep(for: .milliseconds(80))
+                            }
+                        }
+                        print("VERIFY_CLICK_XY [\(label)] x=\(x) y=\(y) clicks=\(clicks)")
                         fflush(stdout)
                         try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
                         logState(label)
@@ -924,7 +935,7 @@ struct WindowConfigurator: NSViewRepresentable {
                     if appState.activeTab == .coding, appState.coding.showEmbeddedInspector {
                         withAnimation(.easeOut(duration: 0.14)) { appState.coding.showEmbeddedInspector = false }
                         appState.coding.inspectorOwnerTermID = nil
-                        appState.coding.activeRowDetail = nil
+                        appState.coding.cancelDetail()
                         return true
                     }
                     if appState.activeTab == .audit, appState.auditSelectedRowID != nil {
