@@ -30,6 +30,27 @@ struct DraftMismatchSheet: View {
             Divider().overlay(palette.borderSubtle)
 
             VStack(alignment: .leading, spacing: 12) {
+                if !isVersionMismatch {
+                    let p1 = palette.semantic(.p1)
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(p1.fg)
+                            .padding(.top, 1)
+                        Text("草稿与当前工作站均为 MedDRA \(mismatch.currentVersion)，但源词典文件签名已更新，无法自动沿用旧审阅决定。请保留原话重新审阅，或切回原词典文件后再载入。")
+                            .font(AppPalette.compactFont())
+                            .foregroundStyle(palette.inkPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p1.bg, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                            .strokeBorder(p1.border, lineWidth: 0.85)
+                    )
+                }
+
                 DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
                     VStack(alignment: .leading, spacing: 8) {
                         compareRow(label: "草稿源文件", value: mismatch.pack.sourceFilename)
@@ -58,7 +79,7 @@ struct DraftMismatchSheet: View {
                                         .lineLimit(1)
                                     Spacer()
                                     if let code = decision.lltCode {
-                                        Text("LLT \(code)")
+                                        Text("LLT \(String(code))")
                                             .font(AppPalette.codeFont(size: 11))
                                             .foregroundStyle(palette.inkMuted)
                                     }
@@ -72,7 +93,7 @@ struct DraftMismatchSheet: View {
                         }
                     }
                 }
-                .frame(height: 200)
+                .frame(height: 186)
             }
             .padding(16)
 
@@ -84,31 +105,43 @@ struct DraftMismatchSheet: View {
                     dismiss()
                 }
                 Spacer()
-                SecondaryActionButton(title: "保留原话重新审阅（重置待审）", tint: palette.semantic(.p1).fg) {
-                    Task {
-                        await appState.restartFromMismatchDraft(mismatch.pack)
-                        dismiss()
+                if isVersionMismatch {
+                    SecondaryActionButton(title: "保留原话重新审阅（重置待审）", tint: palette.semantic(.p1).fg) {
+                        Task {
+                            await appState.restartFromMismatchDraft(mismatch.pack)
+                            dismiss()
+                        }
                     }
-                }
-                PrimaryActionButton(
-                    title: isSwitching ? "切换并重载中…" : "切回 MedDRA \(mismatch.pack.dictionaryVersion)",
-                    icon: "arrow.uturn.backward"
-                ) {
-                    isSwitching = true
-                    Task {
-                        let reloaded = await appState.switchBackAndReloadDraft(context)
-                        isSwitching = false
-                        if reloaded {
+                    PrimaryActionButton(
+                        title: isSwitching ? "切换并重载中…" : "切回 MedDRA \(mismatch.pack.dictionaryVersion)",
+                        icon: "arrow.uturn.backward"
+                    ) {
+                        isSwitching = true
+                        Task {
+                            let reloaded = await appState.switchBackAndReloadDraft(context)
+                            isSwitching = false
+                            if reloaded {
+                                dismiss()
+                            }
+                        }
+                    }
+                    .disabled(isSwitching)
+                } else {
+                    PrimaryActionButton(
+                        title: "保留原话重新审阅（重置待审）",
+                        icon: "arrow.clockwise"
+                    ) {
+                        Task {
+                            await appState.restartFromMismatchDraft(mismatch.pack)
                             dismiss()
                         }
                     }
                 }
-                .disabled(isSwitching)
             }
             .padding(14)
             .background(palette.dataSubtle)
         }
-        .frame(width: 660, height: 480)
+        .frame(width: 660, height: isVersionMismatch ? 500 : 540)
         .background(palette.canvas)
     }
 

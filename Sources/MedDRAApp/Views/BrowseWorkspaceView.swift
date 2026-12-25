@@ -15,62 +15,80 @@ struct BrowseWorkspaceView: View {
                     .padding(.top, 8)
             }
 
-            HStack(spacing: 0) {
-                if appState.showBrowseSidebar {
-                    sidebarView
-                        .frame(width: appState.browseSidebarWidth)
-                        .padding(.leading, AppPalette.outerPadding)
+            GeometryReader { outerGeo in
+                let isNarrowLayout = outerGeo.size.width < 1180
+                let effectiveSidebarWidth = appState.showBrowseSidebar
+                    ? min(appState.browseSidebarWidth, isNarrowLayout ? 248.0 : 460.0)
+                    : 0.0
+                let maxInspectorW: Double = {
+                    if !appState.showInspector { return 0 }
+                    let reserve = effectiveSidebarWidth + (isNarrowLayout ? 450.0 : 400.0)
+                    return min(620.0, max(300.0, Double(outerGeo.size.width) - reserve))
+                }()
+                let effectiveInspectorWidth = appState.showInspector
+                    ? min(max(300.0, appState.inspectorWidth), maxInspectorW)
+                    : 0.0
+
+                HStack(spacing: 0) {
+                    if appState.showBrowseSidebar {
+                        sidebarView
+                            .frame(width: effectiveSidebarWidth)
+                            .padding(.leading, AppPalette.outerPadding)
+                            .padding(.vertical, AppPalette.outerPadding)
+
+                        SplitResizeHandle(
+                            onDrag: { delta in
+                                if sidebarDragStart == nil { sidebarDragStart = effectiveSidebarWidth }
+                                if let start = sidebarDragStart {
+                                    appState.browseSidebarWidth = min(max(220, start + Double(delta)), 460)
+                                }
+                            },
+                            onEnd: {
+                                sidebarDragStart = nil
+                                appState.savePreferences()
+                            },
+                            onDoubleClick: {
+                                withAnimation(.easeOut(duration: 0.16)) { appState.browseSidebarWidth = 276 }
+                                appState.savePreferences()
+                            }
+                        )
+                        .padding(.vertical, AppPalette.outerPadding)
+                    }
+
+                    centerPane
+                        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                        .padding(.leading, appState.showBrowseSidebar ? 0 : AppPalette.outerPadding)
+                        .padding(.trailing, appState.showInspector ? 0 : AppPalette.outerPadding)
                         .padding(.vertical, AppPalette.outerPadding)
 
-                    SplitResizeHandle(
-                        onDrag: { delta in
-                            if sidebarDragStart == nil { sidebarDragStart = appState.browseSidebarWidth }
-                            if let start = sidebarDragStart {
-                                appState.browseSidebarWidth = min(max(220, start + Double(delta)), 460)
+                    if appState.showInspector {
+                        SplitResizeHandle(
+                            onDrag: { delta in
+                                if inspectorDragStart == nil { inspectorDragStart = effectiveInspectorWidth }
+                                if let start = inspectorDragStart {
+                                    appState.inspectorWidth = min(max(300, start - Double(delta)), maxInspectorW)
+                                }
+                            },
+                            onEnd: {
+                                inspectorDragStart = nil
+                                appState.savePreferences()
+                            },
+                            onDoubleClick: {
+                                withAnimation(.easeOut(duration: 0.16)) { appState.inspectorWidth = 380 }
+                                appState.savePreferences()
                             }
-                        },
-                        onEnd: {
-                            sidebarDragStart = nil
-                            appState.savePreferences()
-                        },
-                        onDoubleClick: {
-                            withAnimation(.easeOut(duration: 0.16)) { appState.browseSidebarWidth = 276 }
-                            appState.savePreferences()
-                        }
-                    )
-                    .padding(.vertical, AppPalette.outerPadding)
-                }
-
-                centerPane
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.leading, appState.showBrowseSidebar ? 0 : AppPalette.outerPadding)
-                    .padding(.trailing, appState.showInspector ? 0 : AppPalette.outerPadding)
-                    .padding(.vertical, AppPalette.outerPadding)
-
-                if appState.showInspector {
-                    SplitResizeHandle(
-                        onDrag: { delta in
-                            if inspectorDragStart == nil { inspectorDragStart = appState.inspectorWidth }
-                            if let start = inspectorDragStart {
-                                appState.inspectorWidth = min(max(300, start - Double(delta)), 620)
-                            }
-                        },
-                        onEnd: {
-                            inspectorDragStart = nil
-                            appState.savePreferences()
-                        },
-                        onDoubleClick: {
-                            withAnimation(.easeOut(duration: 0.16)) { appState.inspectorWidth = 380 }
-                            appState.savePreferences()
-                        }
-                    )
-                    .padding(.vertical, AppPalette.outerPadding)
-
-                    TermInspectorView(appState: appState)
-                        .frame(width: appState.inspectorWidth)
-                        .padding(.trailing, AppPalette.outerPadding)
+                        )
                         .padding(.vertical, AppPalette.outerPadding)
+
+                        TermInspectorView(appState: appState)
+                            .frame(width: effectiveInspectorWidth)
+                            .padding(.trailing, AppPalette.outerPadding)
+                            .padding(.vertical, AppPalette.outerPadding)
+                    }
                 }
+                .frame(width: outerGeo.size.width, height: outerGeo.size.height)
+                .clipped()
             }
         }
     }
@@ -114,35 +132,55 @@ struct BrowseWorkspaceView: View {
         GlassSurface(.thin, cornerRadius: AppPalette.radiusLG, shadowEnabled: false) {
             VStack(spacing: 0) {
                 VStack(spacing: 8) {
-                    HStack(spacing: 2) {
-                        ForEach(BrowseSubMode.allCases) { mode in
-                            let selected = appState.browse.subMode == mode
-                            Button {
-                                appState.browse.subMode = mode
-                                if mode == .smq, let reader = appState.activeReader, appState.browse.smqHits.isEmpty {
-                                    appState.browse.reloadSMQList(reader: reader)
+                    HStack(spacing: 6) {
+                        HStack(spacing: 2) {
+                            ForEach(BrowseSubMode.allCases) { mode in
+                                let selected = appState.browse.subMode == mode
+                                Button {
+                                    appState.browse.subMode = mode
+                                    if mode == .smq, let reader = appState.activeReader, appState.browse.smqHits.isEmpty {
+                                        appState.browse.reloadSMQList(reader: reader) { _ in
+                                            if appState.activeTab == .browse && appState.browse.subMode == .smq {
+                                                appState.syncInspectorForActiveWorkspace()
+                                            }
+                                        }
+                                    }
+                                    appState.syncInspectorForActiveWorkspace()
+                                } label: {
+                                    Text(mode.labelZh)
+                                        .font(AppPalette.compactFont(weight: selected ? .semibold : .medium))
+                                        .foregroundStyle(selected ? palette.primary : palette.inkBody)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(height: 26)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                                                .fill(selected ? palette.rowSelected : Color.clear)
+                                        )
                                 }
-                            } label: {
-                                Text(mode.labelZh)
-                                    .font(AppPalette.compactFont(weight: selected ? .semibold : .medium))
-                                    .foregroundStyle(selected ? palette.primary : palette.inkBody)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 26)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                                            .fill(selected ? palette.rowSelected : Color.clear)
-                                    )
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("browse.submode.\(mode.rawValue)")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("browse.submode.\(mode.rawValue)")
                         }
+                        .padding(2)
+                        .background(palette.dataSubtle.opacity(0.85), in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+                                .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
+                        )
+
+                        GhostActionButton(
+                            icon: "sidebar.left",
+                            tint: palette.primary,
+                            compact: true,
+                            help: "折叠左侧边栏 (⌥⌘S)"
+                        ) {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                appState.showBrowseSidebar.toggle()
+                                appState.savePreferences()
+                            }
+                        }
+                        .accessibilityIdentifier("toolbar.sidebarToggle")
                     }
-                    .padding(2)
-                    .background(palette.dataSubtle.opacity(0.85), in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
-                    )
 
                     if appState.browse.subMode == .smq {
                         HStack(spacing: 6) {
@@ -156,7 +194,11 @@ struct BrowseWorkspaceView: View {
                                 .accessibilityIdentifier("browse.smq.search")
                                 .onChange(of: appState.browse.smqQuery) { _, _ in
                                     if let reader = appState.activeReader {
-                                        appState.browse.reloadSMQList(reader: reader)
+                                        appState.browse.reloadSMQList(reader: reader) { _ in
+                                            if appState.activeTab == .browse && appState.browse.subMode == .smq {
+                                                appState.syncInspectorForActiveWorkspace()
+                                            }
+                                        }
                                     }
                                 }
                             if !appState.browse.smqQuery.isEmpty {
@@ -233,10 +275,19 @@ struct BrowseWorkspaceView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 16)
             }
+            .onAppear {
+                if let req = appState.browse.treeScrollRequest {
+                    DispatchQueue.main.async {
+                        proxy.scrollTo(req.targetID, anchor: .center)
+                    }
+                }
+            }
             .onChange(of: appState.browse.treeScrollRequest) { _, req in
                 guard let req else { return }
-                withAnimation(.easeOut(duration: 0.22)) {
-                    proxy.scrollTo(req.targetID, anchor: .center)
+                DispatchQueue.main.async {
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        proxy.scrollTo(req.targetID, anchor: .center)
+                    }
                 }
             }
         }
@@ -446,10 +497,19 @@ struct BrowseWorkspaceView: View {
                         .padding(.top, 6)
                         .padding(.bottom, 16)
                     }
+                    .onAppear {
+                        if let req = appState.browse.smqScrollRequest {
+                            DispatchQueue.main.async {
+                                proxy.scrollTo(req.targetID, anchor: .center)
+                            }
+                        }
+                    }
                     .onChange(of: appState.browse.smqScrollRequest) { _, req in
                         guard let req else { return }
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            proxy.scrollTo(req.targetID, anchor: .center)
+                        DispatchQueue.main.async {
+                            withAnimation(.easeOut(duration: 0.22)) {
+                                proxy.scrollTo(req.targetID, anchor: .center)
+                            }
                         }
                     }
                 }
@@ -463,26 +523,70 @@ struct BrowseWorkspaceView: View {
             if appState.browse.subMode == .tree {
                 drillDownPane
             } else if let smq = appState.browse.selectedSMQ {
-                SMQDetailView(appState: appState, smq: smq, compact: false)
+                SMQDetailView(
+                    appState: appState,
+                    smq: smq,
+                    compact: false,
+                    showSidebarExpand: !appState.showBrowseSidebar,
+                    onExpandSidebar: {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            appState.showBrowseSidebar = true
+                            appState.savePreferences()
+                        }
+                    }
+                )
             } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "square.stack.3d.up")
-                        .font(.system(size: 30))
-                        .foregroundStyle(palette.inkTertiary)
-                    Text("从左侧选择一个 SMQ 查看元数据与成员表")
-                        .font(AppPalette.bodyFont())
-                        .foregroundStyle(palette.inkMuted)
+                let hasSMQQuery = !appState.browse.smqQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                VStack(spacing: 0) {
+                    if !appState.showBrowseSidebar {
+                        HStack {
+                            GhostActionButton(icon: "sidebar.left", tint: palette.inkMuted, help: "展开左侧边栏 (⌥⌘S)") {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    appState.showBrowseSidebar = true
+                                    appState.savePreferences()
+                                }
+                            }
+                            .accessibilityIdentifier("toolbar.sidebarToggle")
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 10)
+                    }
+                    VStack(spacing: 10) {
+                        Image(systemName: hasSMQQuery ? "magnifyingglass" : "square.stack.3d.up")
+                            .font(.system(size: 30))
+                            .foregroundStyle(palette.inkTertiary)
+                        Text(hasSMQQuery ? "当前筛选无匹配 SMQ" : "从左侧选择一个 SMQ 查看元数据与成员表")
+                            .font(AppPalette.bodyFont())
+                            .foregroundStyle(palette.inkMuted)
+                        if hasSMQQuery {
+                            SecondaryActionButton(title: "清空筛选", compact: true) {
+                                appState.browse.smqQuery = ""
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
 
     private var drillDownPane: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Breadcrumb + [Grid | List] switcher + Pagination (auto-scrolls trailing + soft fade mask)
-            HStack(spacing: 12) {
+            // Breadcrumb + [Grid | List] switcher + Pagination (left-edge fade only, sharp active leaf)
+            HStack(spacing: 10) {
+                if !appState.showBrowseSidebar {
+                    GhostActionButton(icon: "sidebar.left", tint: palette.inkMuted, help: "展开左侧边栏 (⌥⌘S)") {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            appState.showBrowseSidebar = true
+                            appState.savePreferences()
+                        }
+                    }
+                    .accessibilityIdentifier("toolbar.sidebarToggle")
+                }
+
                 ScrollViewReader { crumbProxy in
+                    let hasDeepCrumb = appState.browse.breadcrumb.count >= 2
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             Button {
@@ -537,22 +641,31 @@ struct BrowseWorkspaceView: View {
                                 .id(isLast ? "lastCrumb" : "crumb-\(idx)")
                             }
                         }
-                        .padding(.trailing, 26)
+                        .padding(.leading, hasDeepCrumb ? 12 : 0)
+                        .padding(.trailing, 4)
                     }
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    .mask(
-                        HStack(spacing: 0) {
+                    .mask {
+                        if hasDeepCrumb {
+                            HStack(spacing: 0) {
+                                LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: 14)
+                                Color.black
+                            }
+                        } else {
                             Color.black
-                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: 20)
                         }
-                    )
+                    }
                     .onAppear {
-                        crumbProxy.scrollTo("lastCrumb", anchor: .trailing)
+                        DispatchQueue.main.async {
+                            crumbProxy.scrollTo("lastCrumb", anchor: .trailing)
+                        }
                     }
                     .onChange(of: appState.browse.breadcrumbPathKeys.last) { _, _ in
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            crumbProxy.scrollTo("lastCrumb", anchor: .trailing)
+                        DispatchQueue.main.async {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                crumbProxy.scrollTo("lastCrumb", anchor: .trailing)
+                            }
                         }
                     }
                 }
@@ -605,19 +718,25 @@ struct BrowseWorkspaceView: View {
                                 .fixedSize(horizontal: true, vertical: false)
                             GhostActionButton(icon: "chevron.left", help: "上一页") {
                                 if let reader = appState.activeReader {
-                                    if appState.browse.showingLLTSiblingsParentPT != nil, let llt = appState.browse.selectedTreeTerm {
-                                        appState.browse.loadGridPage(parent: parent, offset: max(0, offset - size), reader: reader)
-                                        appState.browse.showingLLTSiblingsParentPT = parent
-                                        appState.browse.highlightedSiblingLLTID = llt.id
-                                    } else {
-                                        appState.browse.loadGridPage(parent: parent, offset: max(0, offset - size), reader: reader)
-                                    }
+                                    let preserve = appState.browse.showingLLTSiblingsParentPT != nil
+                                    appState.browse.loadGridPage(
+                                        parent: parent,
+                                        offset: max(0, offset - size),
+                                        reader: reader,
+                                        preservingSiblingContext: preserve
+                                    )
                                 }
                             }
                             .disabled(offset <= 0)
                             GhostActionButton(icon: "chevron.right", help: "下一页") {
                                 if let reader = appState.activeReader {
-                                    appState.browse.loadGridPage(parent: parent, offset: offset + size, reader: reader)
+                                    let preserve = appState.browse.showingLLTSiblingsParentPT != nil
+                                    appState.browse.loadGridPage(
+                                        parent: parent,
+                                        offset: offset + size,
+                                        reader: reader,
+                                        preservingSiblingContext: preserve
+                                    )
                                 }
                             }
                             .disabled(offset + size >= page.total)
@@ -685,10 +804,19 @@ struct BrowseWorkspaceView: View {
                             .padding(.bottom, 12)
                         }
                     }
+                    .onAppear {
+                        if let req = appState.browse.centerScrollRequest {
+                            DispatchQueue.main.async {
+                                proxy.scrollTo(req.targetID, anchor: .center)
+                            }
+                        }
+                    }
                     .onChange(of: appState.browse.centerScrollRequest) { _, req in
                         guard let req else { return }
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            proxy.scrollTo(req.targetID, anchor: .center)
+                        DispatchQueue.main.async {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo(req.targetID, anchor: .center)
+                            }
                         }
                     }
                 }

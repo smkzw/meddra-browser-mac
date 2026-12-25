@@ -285,8 +285,11 @@ struct SettingsSheet: View {
                         ("⌘K", "打开快捷跳转面板（↵ 查看 · ⌘↵ 树中定位）"),
                         ("⌘C", "复制选中文本；无文本选区时复制 8 位 MedDRA 代码"),
                         ("⌘1 / ⌘2 / ⌘3", "切换临床检索 / 层级与 SMQ / 批量编码"),
+                        ("⌘⇧O", "选择或添加本地 MedDRA 词典文件夹（只读）"),
+                        ("⌘I", "导入 Data Listing 表格进入批量编码"),
                         ("⌘4 / ⌘5 / ⌘,", "打开收藏夹 / 当前会话历史 / 设置"),
-                        ("↑ / ↓ / ← / →", "检索、树（展开/折叠）、SMQ 与编码表键盘浏览"),
+                        ("↑ / ↓ / J / K", "在临床检索、层级树、SMQ 列表与批量编码表中上下移动"),
+                        ("← / →", "在层级树中折叠或展开节点"),
                         ("A / E / R / U", "批量编码非输入态：接受 / 改码 / 拒绝 / 重置"),
                         ("O / D", "批量编码非输入态：展开出现位置 / 展开内嵌右栏详情")
                     ]
@@ -344,7 +347,7 @@ struct SettingsSheet: View {
                 Text("内置临床口语与缩写规则检视器（只读）")
                     .font(AppPalette.sectionFont(weight: .semibold))
                     .foregroundStyle(palette.inkPrimary)
-                Text("实时读取 MedDRACore.ClinicalLinguistics.rules 单一真源，零副本漂移；所有规则映射仅作辅助召回，不替代人工医学确认。")
+                Text("实时展示内置临床口语、检验缩写与核对警示规则；所有规则仅用于辅助检索召回，不替代医学人员人工审阅确认。")
                     .font(AppPalette.compactFont())
                     .foregroundStyle(palette.inkMuted)
             }
@@ -448,7 +451,7 @@ struct SettingsSheet: View {
                         Text("MedDRA 智能编码工作站")
                             .font(AppPalette.titleFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
-                        Text("纯原生 SwiftUI + AppKit · macOS 14+ · Liquid Glass v2.0")
+                        Text("macOS 原生医学编码桌面工作站 · 支持 macOS 14 及以上版本 · 2.0")
                             .font(AppPalette.compactFont())
                             .foregroundStyle(palette.inkMuted)
                     }
@@ -461,7 +464,7 @@ struct SettingsSheet: View {
                             .foregroundStyle(palette.inkPrimary)
                         Text("· 零网络请求、零遥测上报、无需账号登录。")
                         Text("· 对已授权的本地 MedDRA 词典目录严格只读；索引缓存独立保存在系统缓存目录。")
-                        Text("· 自由检索词历史仅保存在当前内存会话中，绝不写入 UserDefaults；收藏夹仅存词典术语/SMQ 代码。")
+                        Text("· 自由检索词历史仅保存在当前内存会话中，关闭应用即清空，绝不写入本地配置；收藏夹仅存词典术语与 SMQ 代码。")
                         Text("· 导入的 Data Listing 在内存解析并自动丢弃已识别的姓名、出生日期、证件、电话、邮箱、地址等隐私列，不自动落盘。")
                         Text("· 所有搜索推荐、临床同义规则与批量建议仅供辅助核查，不能替代医学专家人工审阅确认。")
                         Text("· Windows 便携用户可继续沿用 v0.3.3 Release。")

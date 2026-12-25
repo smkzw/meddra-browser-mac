@@ -11,6 +11,9 @@ struct MedDRAAppMain: App {
                 .onAppear {
                     appDelegate.appState = appState
                 }
+                .onOpenURL { url in
+                    appState.enqueueOrOpenExternalURLs([url])
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1380, height: 860)
@@ -31,8 +34,10 @@ struct MedDRAAppMain: App {
                     appState.importListingFile()
                 }
                 .keyboardShortcut("i", modifiers: .command)
+                .disabled(appState.activeReader == nil)
             }
-            CommandMenu("显示") {
+            CommandGroup(after: .sidebar) {
+                let isInspectorShown = appState.activeTab == .coding ? appState.coding.showEmbeddedInspector : appState.showInspector
                 Button("切换浅色 / 深色外观") {
                     let effective = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? ColorScheme.dark : .light
                     appState.toggleLightDarkAppearance(currentResolvedScheme: effective)
@@ -48,8 +53,9 @@ struct MedDRAAppMain: App {
                     }
                 }
                 .keyboardShortcut("s", modifiers: [.option, .command])
+                .disabled(appState.activeReader == nil || appState.activeTab != .browse)
 
-                Button(appState.showInspector ? "折叠右侧检查器" : "展开右侧检查器") {
+                Button(isInspectorShown ? "折叠右侧检查器" : "展开右侧检查器") {
                     withAnimation(.easeOut(duration: 0.16)) {
                         if appState.activeTab == .coding {
                             appState.coding.showEmbeddedInspector.toggle()
@@ -60,6 +66,7 @@ struct MedDRAAppMain: App {
                     }
                 }
                 .keyboardShortcut("i", modifiers: [.option, .command])
+                .disabled(appState.activeReader == nil)
             }
             CommandMenu("导航") {
                 Button("后退") {
@@ -81,20 +88,25 @@ struct MedDRAAppMain: App {
                     appState.focusSearchToken += 1
                 }
                 .keyboardShortcut("f", modifiers: .command)
+                .disabled(appState.activeReader == nil)
 
                 Button("快捷跳转面板") {
                     appState.openRootSheet(.commandPalette)
                 }
                 .keyboardShortcut("k", modifiers: .command)
+                .disabled(appState.activeReader == nil)
 
                 Divider()
 
                 Button("临床检索") { appState.switchWorkspace(to: .search) }
                     .keyboardShortcut("1", modifiers: .command)
+                    .disabled(appState.activeReader == nil)
                 Button("层级与 SMQ") { appState.switchWorkspace(to: .browse) }
                     .keyboardShortcut("2", modifiers: .command)
+                    .disabled(appState.activeReader == nil)
                 Button("批量编码") { appState.switchWorkspace(to: .coding) }
                     .keyboardShortcut("3", modifiers: .command)
+                    .disabled(appState.activeReader == nil)
 
                 Divider()
 

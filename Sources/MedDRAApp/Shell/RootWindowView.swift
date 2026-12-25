@@ -63,6 +63,7 @@ struct RootWindowView: View {
                 }
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
             }
 
             if isDropTargeted {
@@ -89,7 +90,7 @@ struct RootWindowView: View {
                     .allowsHitTesting(false)
             }
 
-            if let toast = appState.toast {
+            if let toast = appState.toast, !appState.hasAnyOverlayOpen {
                 VStack {
                     Spacer()
                     ToastOverlay(toast: toast)

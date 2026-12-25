@@ -519,7 +519,7 @@ struct CodeChip: View {
         if let onCopy {
             Button(action: onCopy) { label }
                 .buttonStyle(.plain)
-                .help("复制 8 位代码 \(code)")
+                .help("复制 8 位代码 \(String(code))")
         } else {
             label
         }
@@ -777,5 +777,25 @@ struct ToastOverlay: View {
         }
         .transition(.move(edge: .bottom).combined(with: .opacity))
         .allowsHitTesting(false)
+    }
+}
+
+struct SheetToastModifier: ViewModifier {
+    @Bindable var appState: AppState
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .bottom) {
+            if let toast = appState.toast {
+                ToastOverlay(toast: toast)
+                    .padding(.bottom, 16)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+extension View {
+    func sheetToastOverlay(appState: AppState) -> some View {
+        modifier(SheetToastModifier(appState: appState))
     }
 }

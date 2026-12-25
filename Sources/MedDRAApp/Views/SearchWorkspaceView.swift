@@ -68,8 +68,7 @@ struct SearchWorkspaceView: View {
                         ForEach(SearchMode.allCases) { mode in
                             let selected = appState.search.mode == mode
                             Button {
-                                appState.search.mode = mode
-                                appState.rerunActiveSearch()
+                                appState.switchSearchMode(to: mode)
                             } label: {
                                 Text(mode.labelZh)
                                     .font(AppPalette.compactFont(weight: selected ? .semibold : .medium))
@@ -590,10 +589,19 @@ struct SearchWorkspaceView: View {
             SkeletonRowsPlaceholder(rowCount: 8, compact: false)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         } else if appState.search.advancedHits.isEmpty {
-            emptyResultsView(
-                title: "布尔高级搜索",
-                subtitle: "支持 AND / OR / NOT 组合查询，层级多选、SOC 下拉、忽略变音符与非当前术语选项均实时生效。"
-            )
+            if appState.search.hasExecutedAdvancedSearch {
+                emptyResultsView(
+                    title: "当前条件无匹配术语",
+                    subtitle: "请调整关键词、布尔关系、层级或 SOC 筛选条件后重试。",
+                    showClinicalSamples: false
+                )
+            } else {
+                emptyResultsView(
+                    title: "布尔高级搜索",
+                    subtitle: "支持 AND / OR / NOT 组合查询，层级多选、SOC 下拉、忽略变音符与非当前术语选项均实时生效。",
+                    showClinicalSamples: false
+                )
+            }
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -617,7 +625,7 @@ struct SearchWorkspaceView: View {
         }
     }
 
-    private func emptyResultsView(title: String, subtitle: String) -> some View {
+    private func emptyResultsView(title: String, subtitle: String, showClinicalSamples: Bool = true) -> some View {
         VStack(spacing: 12) {
             Spacer()
             Image(systemName: "text.magnifyingglass")
@@ -632,24 +640,26 @@ struct SearchWorkspaceView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 480)
 
-            HStack(spacing: 8) {
-                ForEach(["恶心呕吐", "右侧轻度膝关节疼痛", "ALT升高", "headache"], id: \.self) { sample in
-                    Button {
-                        appState.search.mode = .clinical
-                        appState.search.query = sample
-                        Task { await appState.performSearchImmediate(query: sample) }
-                    } label: {
-                        Text(sample)
-                            .font(AppPalette.microFont(weight: .medium))
-                            .foregroundStyle(palette.primary)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(palette.primaryTint, in: Capsule())
+            if showClinicalSamples {
+                HStack(spacing: 8) {
+                    ForEach(["恶心呕吐", "右侧轻度膝关节疼痛", "ALT升高", "headache"], id: \.self) { sample in
+                        Button {
+                            appState.search.mode = .clinical
+                            appState.search.query = sample
+                            Task { await appState.performSearchImmediate(query: sample) }
+                        } label: {
+                            Text(sample)
+                                .font(AppPalette.microFont(weight: .medium))
+                                .foregroundStyle(palette.primary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(palette.primaryTint, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.top, 4)
             }
-            .padding(.top, 4)
             Spacer()
         }
         .frame(maxWidth: .infinity)
@@ -744,24 +754,31 @@ private struct SearchHitRowView: View {
                 }
             }
 
-            HStack(spacing: 2) {
-                GhostActionButton(icon: "arrow.up.right.square", help: "在层级树中定位") {
-                    appState.navigate(to: .term(hit.term), from: .locateInTree)
+            if hovering || isSelected {
+                HStack(spacing: 2) {
+                    GhostActionButton(icon: "arrow.up.right.square", help: "在层级树中定位") {
+                        appState.navigate(to: .term(hit.term), from: .locateInTree)
+                    }
+                    GhostActionButton(icon: "doc.on.doc", help: "复制 8 位代码") {
+                        appState.copyToPasteboard(hit.term.codeText, toastMessage: "已复制代码 \(hit.term.codeText)")
+                    }
+                    GhostActionButton(
+                        icon: appState.isPinned(hit.term) ? "bookmark.fill" : "bookmark",
+                        tint: appState.isPinned(hit.term) ? palette.primary : palette.inkMuted,
+                        help: "收藏术语"
+                    ) {
+                        appState.togglePin(hit.term)
+                    }
                 }
-                GhostActionButton(icon: "doc.on.doc", help: "复制 8 位代码") {
-                    appState.copyToPasteboard(hit.term.codeText, toastMessage: "已复制代码 \(hit.term.codeText)")
-                }
-                GhostActionButton(
-                    icon: appState.isPinned(hit.term) ? "bookmark.fill" : "bookmark",
-                    tint: appState.isPinned(hit.term) ? palette.primary : palette.inkMuted,
-                    help: "收藏术语"
-                ) {
-                    appState.togglePin(hit.term)
-                }
+                .transition(.opacity)
+            } else if appState.isPinned(hit.term) {
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.primary)
+                    .padding(.trailing, 4)
             }
-            .opacity(hovering || isSelected || appState.isPinned(hit.term) ? 1.0 : 0.0)
-            .animation(.easeOut(duration: 0.12), value: hovering)
         }
+        .animation(.easeOut(duration: 0.12), value: hovering)
         .padding(.horizontal, 14)
         .padding(.vertical, 8.5)
         .contentShape(Rectangle())
@@ -860,19 +877,27 @@ private struct AdvancedHitRowView: View {
             if let soc = appState.activeReader?.primarySOC(for: term) {
                 PrimarySOCChip(soc: soc, language: appState.language)
             }
-            HStack(spacing: 2) {
-                GhostActionButton(icon: "arrow.up.right.square", help: "在层级树中定位") {
-                    appState.navigate(to: .term(term), from: .locateInTree)
+            if hovering || isSelected {
+                HStack(spacing: 2) {
+                    GhostActionButton(icon: "arrow.up.right.square", help: "在层级树中定位") {
+                        appState.navigate(to: .term(term), from: .locateInTree)
+                    }
+                    GhostActionButton(
+                        icon: appState.isPinned(term) ? "bookmark.fill" : "bookmark",
+                        tint: appState.isPinned(term) ? palette.primary : palette.inkMuted
+                    ) {
+                        appState.togglePin(term)
+                    }
                 }
-                GhostActionButton(
-                    icon: appState.isPinned(term) ? "bookmark.fill" : "bookmark",
-                    tint: appState.isPinned(term) ? palette.primary : palette.inkMuted
-                ) {
-                    appState.togglePin(term)
-                }
+                .transition(.opacity)
+            } else if appState.isPinned(term) {
+                Image(systemName: "bookmark.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.primary)
+                    .padding(.trailing, 4)
             }
-            .opacity(hovering || isSelected || appState.isPinned(term) ? 1.0 : 0.0)
         }
+        .animation(.easeOut(duration: 0.12), value: hovering)
         .padding(.horizontal, 14)
         .padding(.vertical, 8.5)
         .contentShape(Rectangle())

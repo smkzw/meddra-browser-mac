@@ -4,19 +4,32 @@ import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private var pendingFiles = [String]()
+    private var pendingURLs = [URL]()
     weak var appState: AppState? {
         didSet {
-            guard let appState else { return }
-            for file in pendingFiles { appState.handleDroppedFile(url: URL(fileURLWithPath: file)) }
-            pendingFiles.removeAll()
+            guard let appState, !pendingURLs.isEmpty else { return }
+            let queued = pendingURLs
+            pendingURLs.removeAll()
+            appState.enqueueOrOpenExternalURLs(queued)
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if let appState {
+            appState.enqueueOrOpenExternalURLs(urls)
+        } else {
+            pendingURLs += urls
         }
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        let urls = filenames.map { URL(fileURLWithPath: $0) }
         if let appState {
-            for file in filenames { appState.handleDroppedFile(url: URL(fileURLWithPath: file)) }
-        } else { pendingFiles += filenames }
+            appState.enqueueOrOpenExternalURLs(urls)
+        } else {
+            pendingURLs += urls
+        }
         sender.reply(toOpenOrPrint: .success)
     }
 
@@ -350,7 +363,18 @@ struct WindowConfigurator: NSViewRepresentable {
                     let crumb = state.browse.breadcrumb.map { "\($0.level.shortCode):\($0.codeText)" }.joined(separator: ">")
                     let selSMQ = state.browse.selectedSMQ.map { "\($0.codeText)" } ?? "nil"
                     let pathKey = state.browse.selectedTreePathKey ?? "nil"
-                    print("VERIFY_STATE [\(label)] appearance=\(state.appearance.rawValue) tab=\(state.activeTab.rawValue) subMode=\(state.browse.subMode.rawValue) pathKey=\(pathKey) crumb=\(crumb) smq=\(selSMQ) smqQuery='\(state.browse.smqQuery)' backStack=\(state.navigationBackStack.count) embeddedInsp=\(state.coding.showEmbeddedInspector) checked=\(state.coding.selectedRowIDs.count) hasSheet=\(window.attachedSheet != nil) rows=\(state.coding.pagedRows.count)")
+                    let inspDesc: String = {
+                        switch state.inspectorSelection {
+                        case .term(let t): return "term:\(t.codeText)"
+                        case .smq(let c): return "smq:\(c)"
+                        case nil: return "nil"
+                        }
+                    }()
+                    let selRowLLT = state.coding.selectedModel?.displayLLT?.codeText ?? "nil"
+                    let sibParent = state.browse.showingLLTSiblingsParentPT?.codeText ?? "nil"
+                    let topHitCode = state.search.response?.hits.first?.term.codeText ?? "nil"
+                    let topHitName = state.search.response?.hits.first?.term.zh ?? "nil"
+                    print("VERIFY_STATE [\(label)] appearance=\(state.appearance.rawValue) tab=\(state.activeTab.rawValue) subMode=\(state.browse.subMode.rawValue) pathKey=\(pathKey) crumb=\(crumb) sibParent=\(sibParent) gridTotal=\(state.browse.gridPage?.total ?? 0) gridOffset=\(state.browse.gridOffset) smq=\(selSMQ) smqQuery='\(state.browse.smqQuery)' insp=\(inspDesc) topHit=\(topHitCode):\(topHitName) backStack=\(state.navigationBackStack.count) embeddedInsp=\(state.coding.showEmbeddedInspector) selRowLLT=\(selRowLLT) checked=\(state.coding.selectedRowIDs.count) hasSheet=\(window.attachedSheet != nil) rows=\(state.coding.pagedRows.count) winW=\(Int(window.frame.width)) winH=\(Int(window.frame.height))")
                     fflush(stdout)
                 }
 
@@ -459,6 +483,58 @@ struct WindowConfigurator: NSViewRepresentable {
                         }
                         try? await Task.sleep(for: .milliseconds(250))
                         logState(label)
+                    case "open_recode":
+                        if let m = state.coding.selectedModel {
+                            state.coding.recodeTarget = RecodeTarget(
+                                termID: m.id,
+                                rawTerm: m.rawTerm,
+                                codingType: m.codingType,
+                                decision: m.decision,
+                                suggestion: m.suggestion
+                            )
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
+                        logState(label)
+                    case "open_batch_note":
+                        state.coding.showBatchNoteSheet = true
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
+                        logState(label)
+                    case "set_coding_filter":
+                        if let rawStatus = step["status"] as? String,
+                           let status = CodingStatusFilter(rawValue: rawStatus) {
+                            state.coding.statusFilter = status
+                        }
+                        if let rawRisk = step["risk"] as? String,
+                           let risk = CodingRiskFilter(rawValue: rawRisk) {
+                            state.coding.riskFilter = risk
+                        }
+                        if let q = step["search"] as? String {
+                            state.coding.tableSearch = q
+                        }
+                        state.coding.currentPage = 0
+                        await state.coding.loadCurrentPage(language: state.language)
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 400))
+                        logState(label)
+                    case "open_external_url":
+                        if let path = step["path"] as? String {
+                            state.enqueueOrOpenExternalURLs([URL(fileURLWithPath: path)])
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
+                        logState(label)
+                    case "check_window_size":
+                        print("VERIFY_WINDOW_SIZE width=\(Int(window.frame.width)) height=\(Int(window.frame.height))")
+                        fflush(stdout)
+                    case "paginate_browse":
+                        if let reader = state.activeReader,
+                           let parent = state.browse.showingLLTSiblingsParentPT ?? state.browse.breadcrumb.last {
+                            let dir = step["dir"] as? String ?? "next"
+                            let size = state.browse.pageSize
+                            let nextOffset = dir == "prev" ? max(0, state.browse.gridOffset - size) : (state.browse.gridOffset + size)
+                            let preserve = state.browse.showingLLTSiblingsParentPT != nil
+                            state.browse.loadGridPage(parent: parent, offset: nextOffset, reader: reader, preservingSiblingContext: preserve)
+                            try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
+                        }
+                        logState(label)
                     case "set_sheet":
                         let name = step["sheet"] as? String ?? ""
                         if name == "settings" {
@@ -493,9 +569,13 @@ struct WindowConfigurator: NSViewRepresentable {
                     case "set_smq_query":
                         state.browse.smqQuery = step["query"] as? String ?? ""
                         if let reader = state.activeReader {
-                            state.browse.reloadSMQList(reader: reader)
+                            state.browse.reloadSMQList(reader: reader) { _ in
+                                if state.activeTab == .browse && state.browse.subMode == .smq {
+                                    state.syncInspectorForActiveWorkspace()
+                                }
+                            }
                         }
-                        try? await Task.sleep(for: .milliseconds(400))
+                        try? await Task.sleep(for: .milliseconds(450))
                         logState(label)
                     case "inspect_smq_from_current":
                         if case .term(let t)? = state.inspectorSelection, let reader = state.activeReader {

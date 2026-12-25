@@ -56,7 +56,10 @@ struct TermInspectorView: View {
                         smq: smq,
                         compact: true,
                         onBack: { compactSMQStack.removeLast() },
-                        onOpenChildSMQ: { childCode in compactSMQStack.append(childCode) }
+                        onOpenChildSMQ: { childCode in
+                            guard compactSMQStack.last != childCode else { return }
+                            compactSMQStack.append(childCode)
+                        }
                     )
                 } else {
                     switch appState.inspectorSelection {
@@ -77,13 +80,23 @@ struct TermInspectorView: View {
                                 smq: smq,
                                 compact: true,
                                 onBack: nil,
-                                onOpenChildSMQ: { childCode in compactSMQStack.append(childCode) }
+                                onOpenChildSMQ: { childCode in
+                                    guard childCode != code, compactSMQStack.last != childCode else { return }
+                                    compactSMQStack.append(childCode)
+                                }
                             )
                         } else {
                             emptyPlaceholder("未找到该 SMQ 元数据")
                         }
                     case nil:
-                        emptyPlaceholder("选择任意术语或 SMQ\n查看层级路径、直接子级与所属 SMQ")
+                        if appState.activeTab == .browse &&
+                            appState.browse.subMode == .smq &&
+                            appState.browse.smqHits.isEmpty &&
+                            !appState.browse.smqQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            emptyPlaceholder("当前筛选无匹配 SMQ\n请调整检索词或清空筛选条件")
+                        } else {
+                            emptyPlaceholder("选择任意术语或 SMQ\n查看层级路径、直接子级与所属 SMQ")
+                        }
                     }
                 }
             }
@@ -216,7 +229,7 @@ struct TermInspectorView: View {
                     if let soc = primarySOC {
                         HStack(spacing: 6) {
                             PrimarySOCChip(soc: soc, language: appState.language)
-                            Text(soc.zh.isEmpty ? soc.en : soc.zh)
+                            Text(appState.language == .en ? (soc.en.isEmpty ? soc.zh : soc.en) : (soc.zh.isEmpty ? soc.en : soc.zh))
                                 .font(AppPalette.microFont())
                                 .foregroundStyle(palette.inkMuted)
                                 .lineLimit(1)
@@ -913,7 +926,7 @@ struct SMQOverviewInspectorCard: View {
                         .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
                 )
 
-                Text("单击 PT/LLT 成员在右栏查看路径与反查，双击在层级树中精准定位；单击或双击子 SMQ 会下钻至该子级。")
+                Text("单击 PT/LLT 成员在右栏查看路径与反查，双击在层级树中精准定位；单击子 SMQ 会下钻至该子级。")
                     .font(AppPalette.microFont())
                     .foregroundStyle(palette.inkMuted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -941,6 +954,8 @@ struct SMQDetailView: View {
     @Bindable var appState: AppState
     let smq: SMQ
     var compact: Bool = false
+    var showSidebarExpand: Bool = false
+    var onExpandSidebar: (() -> Void)? = nil
     var onBack: (() -> Void)? = nil
     var onOpenChildSMQ: ((UInt32) -> Void)? = nil
 
@@ -966,212 +981,219 @@ struct SMQDetailView: View {
     private var activeSelectedKey: String? { compact ? localSelectedMemberKey : appState.browse.selectedSMQMemberKey }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Metadata Header
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 6) {
-                    if let onBack {
-                        GhostActionButton("返回", icon: "chevron.left", tint: palette.primary, action: onBack)
-                    }
-                    SMQBadge(text: "SMQ · L\(smq.level)")
-                    CodeChip(code: smq.code) {
-                        appState.copyToPasteboard(smq.codeText, toastMessage: "已复制 SMQ 代码 \(smq.codeText)")
-                    }
-                    SeverityBadge(severity: smq.isActive ? .ok : .p1, text: smq.statusLabelZh)
-                    if smq.algorithm.uppercased() == "Y" {
-                        SeverityBadge(severity: .p2, text: smq.algorithmLabelZh, icon: "function")
-                    }
-                    Spacer()
-                    GhostActionButton(
-                        icon: appState.isPinned(smqCode: smq.code) ? "bookmark.fill" : "bookmark",
-                        tint: appState.isPinned(smqCode: smq.code) ? palette.primary : palette.inkMuted,
-                        help: "收藏此 SMQ"
-                    ) {
-                        appState.togglePin(smq)
-                    }
-                    if compact {
-                        GhostActionButton("在 SMQ 视图打开", icon: "arrow.up.right.square") {
-                            appState.navigate(to: .smq(smq.code), from: .inspectorSMQ)
-                        }
-                    } else {
-                        PrimaryActionButton(title: "导出成员 CSV", icon: "square.and.arrow.up", compact: true) {
-                            appState.exportSMQCSV(smq: smq)
-                        }
-                    }
-                }
+        GeometryReader { geo in
+            let availW = geo.size.width
+            let showFullCols = !compact && availW >= 560
 
-                Text(smq.displayPrimary(language: appState.language))
-                    .font(compact ? AppPalette.sectionFont(weight: .semibold) : AppPalette.titleFont(weight: .semibold))
-                    .foregroundStyle(palette.inkPrimary)
-                    .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 0) {
+                // Metadata Header
+                VStack(alignment: .leading, spacing: 10) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: 6) {
+                            if showSidebarExpand, let onExpandSidebar {
+                                GhostActionButton(icon: "sidebar.left", tint: palette.inkMuted, help: "展开左侧边栏 (⌥⌘S)", action: onExpandSidebar)
+                                    .accessibilityIdentifier("toolbar.sidebarToggle")
+                            }
+                            if let onBack {
+                                GhostActionButton("返回", icon: "chevron.left", tint: palette.primary, action: onBack)
+                            }
+                            SMQBadge(text: "SMQ · L\(smq.level)")
+                            CodeChip(code: smq.code) {
+                                appState.copyToPasteboard(smq.codeText, toastMessage: "已复制 SMQ 代码 \(smq.codeText)")
+                            }
+                            SeverityBadge(severity: smq.isActive ? .ok : .p1, text: smq.statusLabelZh)
+                            if smq.algorithm.uppercased() == "Y" {
+                                SeverityBadge(severity: .p2, text: smq.algorithmLabelZh, icon: "function")
+                            }
+                            Spacer(minLength: 4)
+                            smqHeaderActions
+                        }
 
-                if let sec = smq.displaySecondary(language: appState.language) {
-                    Text(sec)
-                        .font(AppPalette.bodyFont())
-                        .foregroundStyle(palette.inkMuted)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                if showSidebarExpand, let onExpandSidebar {
+                                    GhostActionButton(icon: "sidebar.left", tint: palette.inkMuted, help: "展开左侧边栏 (⌥⌘S)", action: onExpandSidebar)
+                                        .accessibilityIdentifier("toolbar.sidebarToggle")
+                                }
+                                if let onBack {
+                                    GhostActionButton("返回", icon: "chevron.left", tint: palette.primary, action: onBack)
+                                }
+                                SMQBadge(text: "SMQ · L\(smq.level)")
+                                CodeChip(code: smq.code) {
+                                    appState.copyToPasteboard(smq.codeText, toastMessage: "已复制 SMQ 代码 \(smq.codeText)")
+                                }
+                                SeverityBadge(severity: smq.isActive ? .ok : .p1, text: smq.statusLabelZh)
+                                if smq.algorithm.uppercased() == "Y" {
+                                    SeverityBadge(severity: .p2, text: smq.algorithmLabelZh, icon: "function")
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            HStack(spacing: 6) {
+                                Spacer(minLength: 0)
+                                smqHeaderActions
+                            }
+                        }
+                    }
+
+                    Text(smq.displayPrimary(language: appState.language))
+                        .font(compact ? AppPalette.sectionFont(weight: .semibold) : AppPalette.titleFont(weight: .semibold))
+                        .foregroundStyle(palette.inkPrimary)
                         .textSelection(.enabled)
-                }
 
-                let desc = appState.language == .en
-                    ? (smq.descriptionEn.isEmpty ? smq.descriptionZh : smq.descriptionEn)
-                    : (smq.descriptionZh.isEmpty ? smq.descriptionEn : smq.descriptionZh)
-                if !desc.isEmpty {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(desc)
-                            .font(AppPalette.compactFont())
-                            .foregroundStyle(palette.inkBody)
-                            .lineLimit(expandDescription ? nil : (compact ? 3 : 4))
+                    if let sec = smq.displaySecondary(language: appState.language) {
+                        Text(sec)
+                            .font(AppPalette.bodyFont())
+                            .foregroundStyle(palette.inkMuted)
                             .textSelection(.enabled)
-                        if desc.count > 120 {
-                            GhostActionButton(expandDescription ? "收起描述" : "展开全文", tint: palette.primary) {
-                                withAnimation(.easeOut(duration: 0.14)) { expandDescription.toggle() }
-                            }
-                        }
                     }
-                }
 
-                let note = appState.language == .en
-                    ? (smq.noteEn.isEmpty ? smq.noteZh : smq.noteEn)
-                    : (smq.noteZh.isEmpty ? smq.noteEn : smq.noteZh)
-                if !note.isEmpty && !compact {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(alignment: .top, spacing: 6) {
-                            Image(systemName: "info.circle")
-                                .font(.system(size: 11))
-                                .foregroundStyle(palette.primary)
-                                .padding(.top, 2)
-                            Text(note)
-                                .font(AppPalette.microFont())
-                                .foregroundStyle(palette.inkMuted)
-                                .lineLimit(expandNote ? nil : 2)
+                    let desc = appState.language == .en
+                        ? (smq.descriptionEn.isEmpty ? smq.descriptionZh : smq.descriptionEn)
+                        : (smq.descriptionZh.isEmpty ? smq.descriptionEn : smq.descriptionZh)
+                    if !desc.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(desc)
+                                .font(AppPalette.compactFont())
+                                .foregroundStyle(palette.inkBody)
+                                .lineLimit(expandDescription ? nil : (compact ? 3 : 4))
                                 .textSelection(.enabled)
-                        }
-                        if note.count > 110 {
-                            GhostActionButton(expandNote ? "收起备注" : "展开备注", tint: palette.primary) {
-                                withAnimation(.easeOut(duration: 0.14)) { expandNote.toggle() }
+                            if desc.count > 120 {
+                                GhostActionButton(expandDescription ? "收起描述" : "展开全文", tint: palette.primary) {
+                                    withAnimation(.easeOut(duration: 0.14)) { expandDescription.toggle() }
+                                }
                             }
-                            .padding(.leading, 17)
+                        }
+                    }
+
+                    let note = appState.language == .en
+                        ? (smq.noteEn.isEmpty ? smq.noteZh : smq.noteEn)
+                        : (smq.noteZh.isEmpty ? smq.noteEn : smq.noteZh)
+                    if !note.isEmpty && !compact {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(alignment: .top, spacing: 6) {
+                                Image(systemName: "info.circle")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(palette.primary)
+                                    .padding(.top, 2)
+                                Text(note)
+                                    .font(AppPalette.microFont())
+                                    .foregroundStyle(palette.inkMuted)
+                                    .lineLimit(expandNote ? nil : 2)
+                                    .textSelection(.enabled)
+                            }
+                            if note.count > 110 {
+                                GhostActionButton(expandNote ? "收起备注" : "展开备注", tint: palette.primary) {
+                                    withAnimation(.easeOut(duration: 0.14)) { expandNote.toggle() }
+                                }
+                                .padding(.leading, 17)
+                            }
+                        }
+                    }
+
+                    let source = appState.language == .en
+                        ? (smq.sourceEn.isEmpty ? smq.sourceZh : smq.sourceEn)
+                        : (smq.sourceZh.isEmpty ? smq.sourceEn : smq.sourceZh)
+                    if !source.isEmpty && !compact {
+                        Text("来源：\(source) · SMQ 版本：\(smq.version)")
+                            .font(AppPalette.microFont())
+                            .foregroundStyle(palette.inkTertiary)
+                            .lineLimit(1)
+                    }
+
+                    // Responsive filter & pagination strip (never widens window past 1080pt!)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            smqFilterMenus
+                            Spacer(minLength: 6)
+                            smqPaginationStrip
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                smqFilterMenus
+                                Spacer(minLength: 0)
+                            }
+                            HStack(spacing: 6) {
+                                Spacer(minLength: 0)
+                                smqPaginationStrip
+                            }
                         }
                     }
                 }
+                .padding(14)
 
-                let source = appState.language == .en
-                    ? (smq.sourceEn.isEmpty ? smq.sourceZh : smq.sourceEn)
-                    : (smq.sourceZh.isEmpty ? smq.sourceEn : smq.sourceZh)
-                if !source.isEmpty && !compact {
-                    Text("来源：\(source) · SMQ 版本：\(smq.version)")
-                        .font(AppPalette.microFont())
-                        .foregroundStyle(palette.inkTertiary)
-                        .lineLimit(1)
-                }
+                Divider().overlay(palette.borderSubtle)
 
-                // Filter Strip (CleanDropdownButton, zero double arrows!)
+                // Member Table Header (responsive column policy: guarantees >=160pt term name)
                 HStack(spacing: 8) {
-                    CleanDropdownButton {
-                        Button("全部范围") { setScope(nil) }
-                        Button("狭义 (Narrow)") { setScope(2) }
-                        Button("广义 (Broad)") { setScope(1) }
-                        Button("子 SMQ") { setScope(0) }
-                    } label: {
-                        filterPill(label: activeScopeFilter == nil ? "范围：全部" : (activeScopeFilter == 2 ? "范围：狭义" : activeScopeFilter == 1 ? "范围：广义" : "范围：子 SMQ"))
+                    Text("层级")
+                        .lineLimit(1)
+                        .frame(width: showFullCols ? 54 : 50, alignment: .leading)
+                    Text("8 位代码")
+                        .lineLimit(1)
+                        .frame(width: showFullCols ? 74 : 72, alignment: .leading)
+                    Text("术语名称")
+                        .lineLimit(1)
+                        .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
+                    Text("范围")
+                        .lineLimit(1)
+                        .frame(width: showFullCols ? 50 : 48, alignment: .center)
+                    if showFullCols {
+                        Text("类别")
+                            .lineLimit(1)
+                            .frame(width: 42, alignment: .center)
+                        Text("权重")
+                            .lineLimit(1)
+                            .frame(width: 40, alignment: .trailing)
+                        Text("状态")
+                            .lineLimit(1)
+                            .frame(width: 44, alignment: .center)
                     }
-                    .accessibilityIdentifier(compact ? "inspector.smq.scopeMenu" : "browse.smq.scopeMenu")
+                }
+                .font(AppPalette.compactFont(weight: .semibold))
+                .foregroundStyle(palette.inkMuted)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(palette.dataSubtle)
 
-                    CleanDropdownButton {
-                        Button("全部类别") { setCategory(nil) }
-                        ForEach(categories, id: \.self) { cat in
-                            Button("类别 \(cat)") { setCategory(cat) }
-                        }
-                    } label: {
-                        filterPill(label: activeCategoryFilter.map { "类别：\($0)" } ?? "类别：全部")
-                    }
-                    .accessibilityIdentifier(compact ? "inspector.smq.categoryMenu" : "browse.smq.categoryMenu")
+                Divider().overlay(palette.borderSubtle)
 
-                    Spacer()
-
-                    if let page = activeMemberPage {
-                        HStack(spacing: 4) {
-                            Text("共 \(page.total) 项")
-                                .font(AppPalette.codeFont(size: 11))
-                                .foregroundStyle(palette.inkMuted)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            GhostActionButton(icon: "chevron.left", help: "上一页") {
-                                loadPage(offset: max(0, activeOffset - pageSize))
+                if activeIsLoading {
+                    SkeletonRowsPlaceholder(rowCount: compact ? 5 : 9, compact: compact)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                } else if let items = activeMemberPage?.items, !items.isEmpty {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(spacing: 0) {
+                                ForEach(Array(items.enumerated()), id: \.offset) { idx, member in
+                                    let key = "\(member.termLevel):\(member.termCode):\(member.scope):\(member.category)"
+                                    memberRow(member, key: key, zebra: idx % 2 == 1, showFullCols: showFullCols)
+                                        .id(key)
+                                    Divider().overlay(palette.borderSubtle)
+                                }
                             }
-                            .disabled(activeOffset <= 0)
-                            Text("\(page.total == 0 ? 0 : activeOffset + 1)–\(min(page.total, activeOffset + pageSize))")
-                                .font(AppPalette.codeFont(size: 10.5))
-                                .foregroundStyle(palette.inkMuted)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            GhostActionButton(icon: "chevron.right", help: "下一页") {
-                                loadPage(offset: activeOffset + pageSize)
-                            }
-                            .disabled(activeOffset + pageSize >= page.total)
+                            .padding(.bottom, 12)
                         }
-                        .fixedSize(horizontal: true, vertical: false)
+                        .onChange(of: activeSelectedKey) { _, newKey in
+                            if let newKey {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    proxy.scrollTo(newKey, anchor: .center)
+                                }
+                            }
+                        }
                     }
+                } else {
+                    VStack(spacing: 6) {
+                        Spacer()
+                        Text("当前筛选条件下无 SMQ 成员")
+                            .font(AppPalette.bodyFont())
+                            .foregroundStyle(palette.inkMuted)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
                 }
             }
-            .padding(14)
-
-            Divider().overlay(palette.borderSubtle)
-
-            // Member Table Header
-            HStack(spacing: 8) {
-                Text("层级").frame(width: 60, alignment: .leading)
-                Text("8 位代码").frame(width: 78, alignment: .leading)
-                Text("术语名称").frame(maxWidth: .infinity, alignment: .leading)
-                Text("范围").frame(width: 54, alignment: .center)
-                if !compact {
-                    Text("类别").frame(width: 48, alignment: .center)
-                    Text("权重").frame(width: 42, alignment: .trailing)
-                    Text("状态").frame(width: 48, alignment: .center)
-                }
-            }
-            .font(AppPalette.compactFont(weight: .semibold))
-            .foregroundStyle(palette.inkMuted)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(palette.dataSubtle)
-
-            Divider().overlay(palette.borderSubtle)
-
-            if activeIsLoading {
-                SkeletonRowsPlaceholder(rowCount: compact ? 5 : 9, compact: compact)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            } else if let items = activeMemberPage?.items, !items.isEmpty {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(items.enumerated()), id: \.offset) { idx, member in
-                                let key = "\(member.termLevel):\(member.termCode):\(member.scope):\(member.category)"
-                                memberRow(member, key: key, zebra: idx % 2 == 1)
-                                    .id(key)
-                                Divider().overlay(palette.borderSubtle)
-                            }
-                        }
-                        .padding(.bottom, 12)
-                    }
-                    .onChange(of: activeSelectedKey) { _, newKey in
-                        if let newKey {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                proxy.scrollTo(newKey, anchor: .center)
-                            }
-                        }
-                    }
-                }
-            } else {
-                VStack(spacing: 6) {
-                    Spacer()
-                    Text("当前筛选条件下无 SMQ 成员")
-                        .font(AppPalette.bodyFont())
-                        .foregroundStyle(palette.inkMuted)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity)
-            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
         }
         .task(id: "\(smq.code):\(compact):\(appState.browse.includeNonCurrent)") {
             expandDescription = false
@@ -1182,6 +1204,77 @@ struct SMQDetailView: View {
                 localSelectedMemberKey = nil
                 loadLocalPage(offset: 0)
             }
+        }
+    }
+
+    @ViewBuilder
+    private var smqHeaderActions: some View {
+        GhostActionButton(
+            icon: appState.isPinned(smqCode: smq.code) ? "bookmark.fill" : "bookmark",
+            tint: appState.isPinned(smqCode: smq.code) ? palette.primary : palette.inkMuted,
+            help: "收藏此 SMQ"
+        ) {
+            appState.togglePin(smq)
+        }
+        if compact {
+            GhostActionButton("在 SMQ 视图打开", icon: "arrow.up.right.square") {
+                appState.navigate(to: .smq(smq.code), from: .inspectorSMQ)
+            }
+        } else {
+            PrimaryActionButton(title: "导出全部成员 CSV", icon: "square.and.arrow.up", compact: true) {
+                appState.exportSMQCSV(smq: smq)
+            }
+            .help("导出当前 SMQ 全部成员 CSV（不受上方范围/类别筛选限制）")
+        }
+    }
+
+    @ViewBuilder
+    private var smqFilterMenus: some View {
+        CleanDropdownButton {
+            Button("全部范围") { setScope(nil) }
+            Button("狭义 (Narrow)") { setScope(2) }
+            Button("广义 (Broad)") { setScope(1) }
+            Button("子 SMQ") { setScope(0) }
+        } label: {
+            filterPill(label: activeScopeFilter == nil ? "范围：全部" : (activeScopeFilter == 2 ? "范围：狭义" : activeScopeFilter == 1 ? "范围：广义" : "范围：子 SMQ"))
+        }
+        .accessibilityIdentifier(compact ? "inspector.smq.scopeMenu" : "browse.smq.scopeMenu")
+
+        CleanDropdownButton {
+            Button("全部类别") { setCategory(nil) }
+            ForEach(categories, id: \.self) { cat in
+                Button("类别 \(cat)") { setCategory(cat) }
+            }
+        } label: {
+            filterPill(label: activeCategoryFilter.map { "类别：\($0)" } ?? "类别：全部")
+        }
+        .accessibilityIdentifier(compact ? "inspector.smq.categoryMenu" : "browse.smq.categoryMenu")
+    }
+
+    @ViewBuilder
+    private var smqPaginationStrip: some View {
+        if let page = activeMemberPage {
+            HStack(spacing: 4) {
+                Text("共 \(page.total) 项")
+                    .font(AppPalette.codeFont(size: 11))
+                    .foregroundStyle(palette.inkMuted)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                GhostActionButton(icon: "chevron.left", help: "上一页") {
+                    loadPage(offset: max(0, activeOffset - pageSize))
+                }
+                .disabled(activeOffset <= 0)
+                Text("\(page.total == 0 ? 0 : activeOffset + 1)–\(min(page.total, activeOffset + pageSize))")
+                    .font(AppPalette.codeFont(size: 10.5))
+                    .foregroundStyle(palette.inkMuted)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                GhostActionButton(icon: "chevron.right", help: "下一页") {
+                    loadPage(offset: activeOffset + pageSize)
+                }
+                .disabled(activeOffset + pageSize >= page.total)
+            }
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -1204,9 +1297,12 @@ struct SMQDetailView: View {
         )
     }
 
-    private func memberRow(_ member: SMQMember, key: String, zebra: Bool) -> some View {
+    private func memberRow(_ member: SMQMember, key: String, zebra: Bool, showFullCols: Bool) -> some View {
         let isSelected = activeSelectedKey == key
         let baseBg = zebra ? palette.dataSubtle.opacity(0.45) : palette.dataSurface
+        let isSubSMQ = member.term == nil && member.termLevel == 0
+        let catDisplay = isSubSMQ ? "—" : member.categoryLabelZh
+        let weightDisplay = isSubSMQ ? "—" : "\(member.weight)"
 
         return HStack(spacing: 8) {
             Group {
@@ -1216,13 +1312,13 @@ struct SMQDetailView: View {
                     SMQBadge(text: "子SMQ")
                 }
             }
-            .frame(width: 60, alignment: .leading)
+            .frame(width: showFullCols ? 54 : 50, alignment: .leading)
 
             Text(String(member.termCode))
                 .font(AppPalette.codeFont(size: 11.5))
                 .foregroundStyle(palette.inkBody)
                 .lineLimit(1)
-                .frame(width: 78, alignment: .leading)
+                .frame(width: showFullCols ? 74 : 72, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 1) {
                 if let term = member.term {
@@ -1237,50 +1333,44 @@ struct SMQDetailView: View {
                             .lineLimit(1)
                     }
                 } else {
-                    let subName = appState.activeReader?.smq(code: member.termCode, includeNonCurrent: true)?.displayPrimary(language: appState.language) ?? "子 SMQ \(member.termCode)"
+                    let subName = appState.activeReader?.smq(code: member.termCode, includeNonCurrent: true)?.displayPrimary(language: appState.language) ?? "子 SMQ \(String(member.termCode))"
                     Text(subName)
                         .font(AppPalette.compactFont(weight: isSelected ? .semibold : .medium))
                         .foregroundStyle(isSelected ? palette.primary : palette.inkPrimary)
                         .lineLimit(1)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(minWidth: 160, maxWidth: .infinity, alignment: .leading)
 
             SeverityBadge(
                 severity: member.scope == 2 ? .p3 : (member.scope == 1 ? .p2 : .ok),
                 text: member.scopeLabelZh
             )
-            .frame(width: 54, alignment: .center)
+            .frame(width: showFullCols ? 50 : 48, alignment: .center)
 
-            if !compact {
-                Text(member.categoryLabelZh)
+            if showFullCols {
+                Text(catDisplay)
                     .font(AppPalette.codeFont(size: 11.5, weight: .semibold))
-                    .foregroundStyle(member.categoryLabelZh == "A" ? palette.primary : palette.inkPrimary)
-                    .frame(width: 48, alignment: .center)
-                Text("\(member.weight)")
+                    .foregroundStyle(catDisplay == "A" ? palette.primary : (isSubSMQ ? palette.inkTertiary : palette.inkPrimary))
+                    .frame(width: 42, alignment: .center)
+                Text(weightDisplay)
                     .font(AppPalette.codeFont(size: 11))
-                    .foregroundStyle(palette.inkMuted)
-                    .frame(width: 42, alignment: .trailing)
+                    .foregroundStyle(isSubSMQ ? palette.inkTertiary : palette.inkMuted)
+                    .frame(width: 40, alignment: .trailing)
                 Text(member.statusLabelZh)
                     .font(AppPalette.microFont())
                     .foregroundStyle(member.status == "A" ? palette.semantic(.ok).fg : palette.semantic(.p1).fg)
-                    .frame(width: 48, alignment: .center)
+                    .frame(width: 44, alignment: .center)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .contentShape(Rectangle())
         .interactiveRowStyle(selected: isSelected, cornerRadius: 0, baseBackground: baseBg)
-        .help(compact ? "类别：\(member.categoryLabelZh) · 权重：\(member.weight) · 状态：\(member.statusLabelZh)" : "双击术语在层级树中精准定位")
+        .help(isSubSMQ ? "单击下钻至子 SMQ · 状态：\(member.statusLabelZh)" : (!showFullCols ? "类别：\(catDisplay) · 权重：\(weightDisplay) · 状态：\(member.statusLabelZh)" : "双击术语在层级树中精准定位"))
         .onTapGesture(count: 2) {
             if let term = member.term {
                 appState.navigate(to: .term(term), from: .smqMember)
-            } else if member.termLevel == 0 {
-                if compact, let onOpenChildSMQ {
-                    onOpenChildSMQ(member.termCode)
-                } else {
-                    appState.navigate(to: .smq(member.termCode), from: .smqMember)
-                }
             }
         }
         .onTapGesture(count: 1) {

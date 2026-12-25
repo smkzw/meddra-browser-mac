@@ -255,6 +255,63 @@ struct PinnedItem: Codable, Identifiable, Equatable {
     }
 }
 
+/// Serializable snapshot of a Boolean advanced search query for in-memory session history.
+struct AdvancedSearchPayload: Codable, Equatable {
+    let firstText: String
+    let firstOpKey: String
+    let boolOpKey: String
+    let secondText: String
+    let secondOpKey: String
+
+    init(firstText: String, firstOp: TextOperator, boolOp: BooleanOperator, secondText: String, secondOp: TextOperator) {
+        self.firstText = firstText
+        self.firstOpKey = Self.key(for: firstOp)
+        self.boolOpKey = Self.key(for: boolOp)
+        self.secondText = secondText
+        self.secondOpKey = Self.key(for: secondOp)
+    }
+
+    var firstOp: TextOperator { Self.textOperator(for: firstOpKey) }
+    var boolOp: BooleanOperator { Self.booleanOperator(for: boolOpKey) }
+    var secondOp: TextOperator { Self.textOperator(for: secondOpKey) }
+
+    private static func key(for op: TextOperator) -> String {
+        switch op {
+        case .contains: return "contains"
+        case .exact: return "exact"
+        case .begins: return "begins"
+        case .ends: return "ends"
+        @unknown default: return "contains"
+        }
+    }
+
+    private static func textOperator(for key: String) -> TextOperator {
+        switch key {
+        case "exact": return .exact
+        case "begins": return .begins
+        case "ends": return .ends
+        default: return .contains
+        }
+    }
+
+    private static func key(for op: BooleanOperator) -> String {
+        switch op {
+        case .and: return "and"
+        case .or: return "or"
+        case .not: return "not"
+        @unknown default: return "and"
+        }
+    }
+
+    private static func booleanOperator(for key: String) -> BooleanOperator {
+        switch key {
+        case "or": return .or
+        case "not": return .not
+        default: return .and
+        }
+    }
+}
+
 /// Non-sensitive dictionary navigation/search history only. Max 100 items.
 struct HistoryItem: Codable, Identifiable, Equatable {
     enum Kind: String, Codable {
@@ -274,15 +331,24 @@ struct HistoryItem: Codable, Identifiable, Equatable {
     let subtitle: String
     let code: UInt32?
     let levelRaw: UInt32?
+    let advancedPayload: AdvancedSearchPayload?
     let timestamp: Date
 
-    init(kind: Kind, title: String, subtitle: String, code: UInt32? = nil, levelRaw: UInt32? = nil) {
+    init(
+        kind: Kind,
+        title: String,
+        subtitle: String,
+        code: UInt32? = nil,
+        levelRaw: UInt32? = nil,
+        advancedPayload: AdvancedSearchPayload? = nil
+    ) {
         self.id = UUID()
         self.kind = kind
         self.title = title
         self.subtitle = subtitle
         self.code = code
         self.levelRaw = levelRaw
+        self.advancedPayload = advancedPayload
         self.timestamp = Date()
     }
 }

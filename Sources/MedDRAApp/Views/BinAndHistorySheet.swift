@@ -94,6 +94,13 @@ struct BinAndHistorySheet: View {
             Button("清空历史", role: .destructive) { appState.clearHistory() }
             Button("取消", role: .cancel) {}
         }
+        .onChange(of: availableGroups) { _, groups in
+            if groups.isEmpty {
+                selectedGroup = "ALL"
+            } else if selectedGroup != "ALL" && selectedGroup != "UNG" && !groups.contains(selectedGroup) {
+                selectedGroup = "ALL"
+            }
+        }
     }
 
     private var availableGroups: [String] {
@@ -101,10 +108,19 @@ struct BinAndHistorySheet: View {
         return tags
     }
 
+    private var effectiveSelectedGroup: String {
+        if availableGroups.isEmpty { return "ALL" }
+        if selectedGroup == "ALL" || selectedGroup == "UNG" || availableGroups.contains(selectedGroup) {
+            return selectedGroup
+        }
+        return "ALL"
+    }
+
     private var filteredPinned: [PinnedItem] {
-        if selectedGroup == "ALL" { return appState.pinnedItems }
-        if selectedGroup == "UNG" { return appState.pinnedItems.filter { $0.groupTag == nil } }
-        return appState.pinnedItems.filter { $0.groupTag == selectedGroup }
+        let active = effectiveSelectedGroup
+        if active == "ALL" { return appState.pinnedItems }
+        if active == "UNG" { return appState.pinnedItems.filter { $0.groupTag == nil } }
+        return appState.pinnedItems.filter { $0.groupTag == active }
     }
 
     private var binListView: some View {
@@ -152,7 +168,7 @@ struct BinAndHistorySheet: View {
                                         SMQBadge()
                                     }
                                     CodeChip(code: item.code) {
-                                        appState.copyToPasteboard(String(item.code), toastMessage: "已复制代码 \(item.code)")
+                                        appState.copyToPasteboard(String(item.code), toastMessage: "已复制代码 \(String(item.code))")
                                     }
                                     Text(item.displayName(language: appState.language))
                                         .font(AppPalette.bodyFont(weight: .medium))
@@ -176,12 +192,23 @@ struct BinAndHistorySheet: View {
                                     }
 
                                     GhostActionButton("定位", icon: "arrow.up.right.square", help: "在层级树或 SMQ 视图精准定位") {
-                                        if item.isSMQ {
-                                            appState.navigate(to: .smq(item.code), from: .bookmark)
-                                        } else if let lvl = item.level, let term = appState.activeReader?.term(code: item.code, level: lvl) {
-                                            appState.navigate(to: .term(term), from: .bookmark)
+                                        guard let reader = appState.activeReader else {
+                                            appState.showToast("请先载入 MedDRA 词典版本", severity: .p2)
+                                            return
                                         }
-                                        dismiss()
+                                        if item.isSMQ {
+                                            if reader.smq(code: item.code, includeNonCurrent: true) != nil {
+                                                appState.navigate(to: .smq(item.code), from: .bookmark)
+                                                dismiss()
+                                            } else {
+                                                appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到 SMQ \(String(item.code))", severity: .p1)
+                                            }
+                                        } else if let lvl = item.level, let term = reader.term(code: item.code, level: lvl) {
+                                            appState.navigate(to: .term(term), from: .bookmark)
+                                            dismiss()
+                                        } else {
+                                            appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到术语 \(String(item.code))", severity: .p1)
+                                        }
                                     }
                                     GhostActionButton(icon: "magnifyingglass", help: "在临床检索中打开") {
                                         appState.switchWorkspace(to: .search)
@@ -209,7 +236,7 @@ struct BinAndHistorySheet: View {
     }
 
     private func groupChip(id: String, label: String) -> some View {
-        let active = selectedGroup == id
+        let active = effectiveSelectedGroup == id
         return Button {
             selectedGroup = id
         } label: {
@@ -271,20 +298,46 @@ struct BinAndHistorySheet: View {
                                 switch entry.kind {
                                 case .search:
                                     appState.switchWorkspace(to: .search)
-                                    appState.search.mode = .clinical
-                                    appState.search.query = entry.title
-                                    Task { await appState.performSearchImmediate(query: entry.title, explicitSubmit: true) }
+                                    if let adv = entry.advancedPayload {
+                                        appState.search.mode = .advanced
+                                        appState.search.advFirstText = adv.firstText
+                                        appState.search.advFirstOp = adv.firstOp
+                                        appState.search.advBoolOp = adv.boolOp
+                                        appState.search.advSecondText = adv.secondText
+                                        appState.search.advSecondOp = adv.secondOp
+                                        appState.runAdvancedSearch()
+                                    } else {
+                                        appState.search.mode = .clinical
+                                        appState.search.query = entry.title
+                                        Task { await appState.performSearchImmediate(query: entry.title, explicitSubmit: true) }
+                                    }
+                                    dismiss()
                                 case .term:
+                                    guard let reader = appState.activeReader else {
+                                        appState.showToast("请先载入 MedDRA 词典版本", severity: .p2)
+                                        return
+                                    }
                                     if let code = entry.code, let raw = entry.levelRaw, let lvl = TermLevel(rawValue: raw),
-                                       let term = appState.activeReader?.term(code: code, level: lvl) {
+                                       let term = reader.term(code: code, level: lvl) {
                                         appState.navigate(to: .term(term), from: .history)
+                                        dismiss()
+                                    } else {
+                                        let codeText = entry.code.map(String.init) ?? entry.title
+                                        appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到术语 \(codeText)", severity: .p1)
                                     }
                                 case .smq:
-                                    if let code = entry.code {
+                                    guard let reader = appState.activeReader else {
+                                        appState.showToast("请先载入 MedDRA 词典版本", severity: .p2)
+                                        return
+                                    }
+                                    if let code = entry.code, reader.smq(code: code, includeNonCurrent: true) != nil {
                                         appState.navigate(to: .smq(code), from: .history)
+                                        dismiss()
+                                    } else {
+                                        let codeText = entry.code.map(String.init) ?? entry.title
+                                        appState.showToast("当前 MedDRA \(reader.dictionaryVersion) 中未找到 SMQ \(codeText)", severity: .p1)
                                     }
                                 }
-                                dismiss()
                             }
                             if idx < appState.historyItems.count - 1 {
                                 Divider().overlay(palette.borderSubtle)

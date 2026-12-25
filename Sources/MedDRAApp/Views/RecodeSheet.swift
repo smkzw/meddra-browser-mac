@@ -19,9 +19,19 @@ struct RecodeSheet: View {
     @State private var highlightedIndex: Int = 0
     @State private var note: String = ""
     @State private var searchTask: Task<Void, Never>?
+    @State private var searchGeneration: UInt64 = 0
+    @State private var suppressNextQueryChange: Bool = false
     @State private var isCompound: Bool = false
     @State private var isSaving: Bool = false
     @FocusState private var queryFocused: Bool
+
+    private var blocksAutoSelect: Bool {
+        isCompound && target.preselectedLLT == nil && target.decision.lltCode == nil
+    }
+
+    private var hasNonCurrentSourceWarning: Bool {
+        target.suggestion?.hits.first?.clinicalWarning?.type == .nonCurrentLLT
+    }
 
     var body: some View {
         let canSave = selectedCandidate != nil && (!isCompound || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -50,6 +60,44 @@ struct RecodeSheet: View {
             Divider().overlay(palette.borderSubtle)
 
             VStack(spacing: 12) {
+                if blocksAutoSelect {
+                    let p2 = palette.semantic(.p2)
+                    HStack(spacing: 7) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(p2.fg)
+                        Text("该原话为复合事件，请人工核选拆分子项或检索目标低位语")
+                            .font(AppPalette.compactFont(weight: .medium))
+                            .foregroundStyle(palette.inkPrimary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(p2.bg, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                            .strokeBorder(p2.border, lineWidth: 0.85)
+                    )
+                } else if hasNonCurrentSourceWarning {
+                    let p1 = palette.semantic(.p1)
+                    HStack(spacing: 7) {
+                        Image(systemName: "nosign")
+                            .font(.system(size: 12))
+                            .foregroundStyle(p1.fg)
+                        Text("原词对应非当前低位语，请检索并人工选定当前有效 LLT")
+                            .font(AppPalette.compactFont(weight: .medium))
+                            .foregroundStyle(palette.inkPrimary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .background(p1.bg, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                            .strokeBorder(p1.border, lineWidth: 0.85)
+                    )
+                }
+
                 // Live LLT-only search field with soft focusRing and keyboard traversal
                 let fieldShape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
                 HStack(spacing: 8) {
@@ -59,32 +107,45 @@ struct RecodeSheet: View {
                         .textFieldStyle(.plain)
                         .font(AppPalette.bodyFont())
                         .focused($queryFocused)
-                        .onChange(of: query) { _, _ in scheduleSearch() }
-                        .onKeyPress(.downArrow) {
-                            if !candidates.isEmpty {
-                                highlightedIndex = min(candidates.count - 1, highlightedIndex + 1)
-                                selectedCandidate = candidates[highlightedIndex]
-                                return .handled
+                        .onChange(of: query) { _, _ in
+                            if suppressNextQueryChange {
+                                suppressNextQueryChange = false
+                                return
                             }
-                            return .ignored
+                            scheduleSearch()
+                        }
+                        .onKeyPress(.downArrow) {
+                            guard !candidates.isEmpty else { return .handled }
+                            let maxIdx = candidates.count - 1
+                            let clamped = min(max(0, highlightedIndex), maxIdx)
+                            highlightedIndex = min(maxIdx, clamped + 1)
+                            selectedCandidate = candidates[highlightedIndex]
+                            return .handled
                         }
                         .onKeyPress(.upArrow) {
-                            if !candidates.isEmpty {
-                                highlightedIndex = max(0, highlightedIndex - 1)
-                                selectedCandidate = candidates[highlightedIndex]
-                                return .handled
-                            }
-                            return .ignored
+                            guard !candidates.isEmpty else { return .handled }
+                            let maxIdx = candidates.count - 1
+                            let clamped = min(max(0, highlightedIndex), maxIdx)
+                            highlightedIndex = max(0, clamped - 1)
+                            selectedCandidate = candidates[highlightedIndex]
+                            return .handled
                         }
                         .onSubmit {
-                            if candidates.indices.contains(highlightedIndex) {
-                                selectedCandidate = candidates[highlightedIndex]
-                            }
+                            guard !candidates.isEmpty else { return }
+                            let clamped = min(max(0, highlightedIndex), candidates.count - 1)
+                            highlightedIndex = clamped
+                            selectedCandidate = candidates[clamped]
                         }
                     if !query.isEmpty {
                         GhostActionButton(icon: "xmark.circle.fill", tint: palette.inkMuted) {
+                            searchTask?.cancel()
+                            searchTask = nil
+                            searchGeneration &+= 1
+                            suppressNextQueryChange = true
                             query = ""
                             candidates = []
+                            selectedCandidate = nil
+                            highlightedIndex = 0
                         }
                     }
                 }
@@ -199,6 +260,10 @@ struct RecodeSheet: View {
                             }
                             Spacer()
                         }
+                    } else {
+                        Text("尚未选择目标 LLT：请点选上方候选或输入关键词检索")
+                            .font(AppPalette.compactFont())
+                            .foregroundStyle(palette.inkMuted)
                     }
 
                     Text(isCompound ? "审阅依据（复合事件改码为单一 LLT 时必填，避免混入受试者隐私信息）：" : "审阅备注（选填，请避免输入受试者姓名/证件等个人信息）：")
@@ -248,6 +313,7 @@ struct RecodeSheet: View {
                 note = target.decision.note
             }
             if let pre = target.preselectedLLT, let reader = appState.activeReader {
+                suppressNextQueryChange = true
                 query = pre.codeText
                 let synthetic = RecodeCandidate(term: pre, primarySOC: reader.primarySOC(for: pre))
                 candidates = [synthetic]
@@ -255,6 +321,7 @@ struct RecodeSheet: View {
                 highlightedIndex = 0
                 scheduleSearch(keepPreselected: true)
             } else {
+                suppressNextQueryChange = true
                 query = target.rawTerm
                 if let existing = target.suggestion?.hits.filter({ $0.term.level == .llt && $0.term.current }), !existing.isEmpty {
                     let mapped = existing.map { RecodeCandidate(term: $0.term, primarySOC: $0.primarySOC) }
@@ -262,11 +329,16 @@ struct RecodeSheet: View {
                     if let idx = mapped.firstIndex(where: { $0.term.code == target.decision.lltCode }) {
                         selectedCandidate = mapped[idx]
                         highlightedIndex = idx
+                    } else if isCompound && target.preselectedLLT == nil && target.decision.lltCode == nil {
+                        selectedCandidate = nil
+                        highlightedIndex = 0
                     } else {
                         selectedCandidate = mapped.first
                         highlightedIndex = 0
                     }
                 } else {
+                    selectedCandidate = nil
+                    highlightedIndex = 0
                     scheduleSearch(keepPreselected: false)
                 }
             }
@@ -290,9 +362,16 @@ struct RecodeSheet: View {
 
     private func scheduleSearch(keepPreselected: Bool = false) {
         searchTask?.cancel()
+        searchGeneration &+= 1
+        let gen = searchGeneration
         guard let engine = appState.searchEngine else { return }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { candidates = []; return }
+        guard !q.isEmpty else {
+            candidates = []
+            selectedCandidate = nil
+            highlightedIndex = 0
+            return
+        }
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
@@ -305,16 +384,29 @@ struct RecodeSheet: View {
             }.value
             guard !Task.isCancelled else { return }
             await MainActor.run {
+                guard self.searchGeneration == gen else { return }
                 let list = resp.hits.filter { $0.term.level == .llt && $0.term.current }.map {
                     RecodeCandidate(term: $0.term, primarySOC: $0.primarySOC)
                 }
                 self.candidates = list
+                guard !list.isEmpty else {
+                    self.selectedCandidate = nil
+                    self.highlightedIndex = 0
+                    return
+                }
                 if keepPreselected, let pre = self.target.preselectedLLT,
                    let idx = list.firstIndex(where: { $0.term.code == pre.code }) {
                     self.selectedCandidate = list[idx]
                     self.highlightedIndex = idx
-                } else if !keepPreselected, let first = list.first, self.selectedCandidate == nil {
-                    self.selectedCandidate = first
+                } else if let current = self.selectedCandidate,
+                          let keptIdx = list.firstIndex(where: { $0.term.code == current.term.code }) {
+                    self.selectedCandidate = list[keptIdx]
+                    self.highlightedIndex = keptIdx
+                } else if self.blocksAutoSelect {
+                    self.selectedCandidate = nil
+                    self.highlightedIndex = 0
+                } else {
+                    self.selectedCandidate = nil
                     self.highlightedIndex = 0
                 }
             }

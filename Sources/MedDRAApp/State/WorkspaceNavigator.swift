@@ -100,6 +100,8 @@ struct NavigationContext: Equatable, Identifiable {
     let codingTermID: String?
     let browseSubMode: BrowseSubMode
     let treePathKey: String?
+    let selectedTreeTerm: MedDRATerm?
+    let activePathContext: HierarchyPath?
     let smqCode: UInt32?
     let inspectorSelection: InspectorSelection?
 

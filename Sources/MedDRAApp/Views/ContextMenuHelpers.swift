@@ -123,7 +123,12 @@ struct CodingRowContextMenu: View {
     let isLocked: Bool
 
     var body: some View {
-        if !model.isCompound, let top = model.topHit, top.term.level == .llt && top.term.current {
+        if !model.isCompound,
+           !model.isNonCurrent,
+           let top = model.topHit,
+           top.term.level == .llt,
+           top.term.current,
+           top.clinicalWarning?.type != .nonCurrentLLT {
             Button("接受首选建议 (\(top.term.codeText))   A") {
                 Task {
                     await appState.applyCodingDecision(
@@ -201,9 +206,10 @@ struct CodingRowContextMenu: View {
         Button("复制原始表述") {
             appState.copyToPasteboard(model.rawTerm, toastMessage: "已复制原始表述")
         }
-        if let code = model.decision.lltCode ?? model.displayLLT?.code {
-            Button("复制 LLT 代码 (\(code))") {
-                appState.copyToPasteboard(String(code), toastMessage: "已复制 LLT 代码 \(code)")
+        if !(model.isCompound && model.decision.state != .modified),
+           let code = model.decision.lltCode ?? model.displayLLT?.code {
+            Button("复制 LLT 代码 (\(String(code)))") {
+                appState.copyToPasteboard(String(code), toastMessage: "已复制 LLT 代码 \(String(code))")
             }
         }
         Button("复制首条溯源位置") {

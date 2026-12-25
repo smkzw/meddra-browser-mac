@@ -82,31 +82,37 @@ struct CodingWorkspaceView: View {
             ColumnMapperSheet(appState: appState)
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
         }
         .sheet(item: $appState.coding.recodeTarget) { target in
             RecodeSheet(appState: appState, target: target)
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
         }
         .sheet(isPresented: $appState.coding.showBatchAcceptSheet) {
             batchAcceptConfirmSheet
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
         }
         .sheet(isPresented: $appState.coding.showBatchNoteSheet) {
             batchNoteSheet
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
         }
         .sheet(isPresented: $appState.coding.showExportSummarySheet) {
             exportSummarySheet
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
         }
         .sheet(item: $appState.coding.draftMismatch) { ctx in
             DraftMismatchSheet(appState: appState, context: ctx)
                 .environment(\.palette, palette)
                 .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
         }
     }
 
@@ -522,7 +528,7 @@ struct CodingWorkspaceView: View {
                     Divider()
                     ForEach(appState.coding.availableSOCCodes, id: \.self) { code in
                         if let soc = appState.activeReader?.term(code: code, level: .soc) {
-                            Button("\(soc.displayPrimary(language: appState.language)) (\(code))") {
+                            Button("\(soc.displayPrimary(language: appState.language)) (\(String(code)))") {
                                 appState.coding.socFilter = code
                                 appState.coding.currentPage = 0
                                 Task { await appState.coding.loadCurrentPage(language: appState.language) }
@@ -620,7 +626,7 @@ struct CodingWorkspaceView: View {
     private func tableHeaderRow(compact: Bool) -> some View {
         let w = appState.coding.columnWidths
         let allOnPage = !appState.coding.pagedRows.isEmpty && appState.coding.pagedRows.allSatisfy { appState.coding.selectedRowIDs.contains($0.id) }
-        return HStack(spacing: compact ? 6 : 4) {
+        return HStack(spacing: compact ? 6 : 8) {
             Button {
                 appState.coding.toggleSelectAllOnPage()
             } label: {
@@ -633,14 +639,30 @@ struct CodingWorkspaceView: View {
             .help("全选 / 取消全选当前页")
 
             sortableHeader("状态", column: .state, width: compact ? 70 : w.status)
-            if !compact { columnResizeDivider(\.status, min: 80, max: 150) }
+                .overlay(alignment: .trailing) {
+                    if !compact {
+                        columnResizeDivider(\.status, min: 80, max: 150)
+                            .offset(x: 4)
+                    }
+                }
             sortableHeader("原始表述 / 位置", column: .rawTerm, width: nil, minWidth: compact ? 110 : w.verbatim)
+                .overlay(alignment: .trailing) {
+                    if !compact {
+                        columnResizeDivider(\.verbatim, min: 150, max: 420)
+                            .offset(x: 4)
+                    }
+                }
             if !compact {
-                columnResizeDivider(\.verbatim, min: 150, max: 420)
                 sortableHeader("类型", column: .codingType, width: w.type, alignment: .center)
-                columnResizeDivider(\.type, min: 44, max: 90)
+                    .overlay(alignment: .trailing) {
+                        columnResizeDivider(\.type, min: 44, max: 90)
+                            .offset(x: 4)
+                    }
                 sortableHeader("选定 / 建议 LLT · 父 PT · 主 SOC", column: .primarySOC, width: nil, minWidth: w.llt)
-                columnResizeDivider(\.llt, min: 220, max: 520)
+                    .overlay(alignment: .trailing) {
+                        columnResizeDivider(\.llt, min: 220, max: 520)
+                            .offset(x: 4)
+                    }
                 sortableHeader("匹配依据 / 分值", column: .score, width: nil, minWidth: w.reason)
                 Text("操作").frame(width: w.actions, alignment: .trailing)
             } else {
@@ -658,27 +680,20 @@ struct CodingWorkspaceView: View {
     @State private var columnDragStart: Double?
 
     private func columnResizeDivider(_ keyPath: WritableKeyPath<CodingColumnWidths, Double>, min minW: Double, max maxW: Double) -> some View {
-        Rectangle()
-            .fill(palette.borderSubtle.opacity(0.75))
-            .frame(width: 1, height: 14)
-            .padding(.horizontal, 2)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 1)
-                    .onChanged { value in
-                        if columnDragStart == nil {
-                            columnDragStart = appState.coding.columnWidths[keyPath: keyPath]
-                        }
-                        if let start = columnDragStart {
-                            appState.coding.columnWidths[keyPath: keyPath] = Swift.min(Swift.max(minW, start + Double(value.translation.width)), maxW)
-                        }
-                    }
-                    .onEnded { _ in
-                        columnDragStart = nil
-                        appState.savePreferences()
-                    }
-            )
-            .help("拖拽调整列宽")
+        ColumnResizeDividerView(
+            onDrag: { translation in
+                if columnDragStart == nil {
+                    columnDragStart = appState.coding.columnWidths[keyPath: keyPath]
+                }
+                if let start = columnDragStart {
+                    appState.coding.columnWidths[keyPath: keyPath] = Swift.min(Swift.max(minW, start + Double(translation)), maxW)
+                }
+            },
+            onEnd: {
+                columnDragStart = nil
+                appState.savePreferences()
+            }
+        )
     }
 
     private func sortableHeader(_ title: String, column: CodingSortColumn, width: CGFloat?, minWidth: CGFloat? = nil, alignment: Alignment = .leading) -> some View {
@@ -730,6 +745,14 @@ struct CodingWorkspaceView: View {
                 Text("复选框或 ⌘/⇧ 点行可多选批量处理")
                     .font(AppPalette.microFont())
                     .foregroundStyle(palette.inkTertiary)
+                if total > 0 {
+                    Button("全选当前筛选(\(total))") {
+                        appState.coding.selectedRowIDs = Set(appState.coding.allFilteredRowIDs())
+                    }
+                    .buttonStyle(.plain)
+                    .font(AppPalette.microFont(weight: .medium))
+                    .foregroundStyle(palette.primary)
+                }
             }
             Spacer()
             Text("\(start)–\(end) / \(total) 条（第 \(appState.coding.currentPage + 1) / \(pageCount) 页）")
@@ -836,6 +859,7 @@ struct CodingWorkspaceView: View {
                     .font(AppPalette.titleFont(weight: .semibold))
                     .foregroundStyle(palette.inkPrimary)
                 Spacer()
+                GhostActionButton(icon: "xmark", help: "关闭") { appState.coding.showBatchAcceptSheet = false }
             }
 
             Text("本次将仅对同时满足以下四重安全条件、且当前仍为「待人工确认」的记录执行接受（共 \(count) 条）：")
@@ -878,9 +902,13 @@ struct CodingWorkspaceView: View {
     private var batchNoteSheet: some View {
         let count = appState.coding.selectedRowIDs.count
         return VStack(alignment: .leading, spacing: 12) {
-            Text("批量更新状态与备注（\(count) 项）")
-                .font(AppPalette.titleFont(weight: .semibold))
-                .foregroundStyle(palette.inkPrimary)
+            HStack {
+                Text("批量更新状态与备注（\(count) 项）")
+                    .font(AppPalette.titleFont(weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                Spacer()
+                GhostActionButton(icon: "xmark", help: "关闭") { appState.coding.showBatchNoteSheet = false }
+            }
             Picker("目标状态", selection: $batchNoteState) {
                 Text("待质疑/复合拆分").tag(ReviewState.querySplit)
                 Text("人工拒绝").tag(ReviewState.rejected)
@@ -892,8 +920,9 @@ struct CodingWorkspaceView: View {
                 .foregroundStyle(palette.inkMuted)
             TextEditor(text: $batchNoteText)
                 .font(AppPalette.compactFont())
-                .frame(height: 90)
-                .padding(4)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .frame(height: 92)
                 .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
             HStack {
@@ -1019,6 +1048,18 @@ private struct CodingRowView: View {
     let isLocked: Bool
     var compact: Bool = false
 
+    private var isDuplicateCurrentLLT: Bool {
+        guard let top = model.topHit,
+              top.matchChannel == .c0,
+              !top.isEligibleForExactBatchAccept,
+              top.clinicalWarning == nil,
+              top.term.current,
+              let hits = model.suggestion?.hits else { return false }
+        let raw = model.rawTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        let exactMatches = hits.filter { $0.term.level == .llt && $0.term.current && ($0.term.zh == raw || $0.term.en.caseInsensitiveCompare(raw) == .orderedSame) }
+        return exactMatches.count > 1
+    }
+
     var body: some View {
         let w = appState.coding.columnWidths
         let isSelected = appState.coding.selectedTermID == model.id
@@ -1032,8 +1073,12 @@ private struct CodingRowView: View {
             HStack(alignment: .top, spacing: compact ? 6 : 8) {
                 Button {
                     appState.coding.toggleCheckbox(rowID: model.id)
-                    if appState.coding.showEmbeddedInspector, let llt = model.displayLLT {
-                        appState.inspect(term: llt, recordHistoryEntry: false)
+                    if appState.coding.showEmbeddedInspector {
+                        if let llt = model.displayLLT {
+                            appState.inspect(term: llt, recordHistoryEntry: false)
+                        } else {
+                            appState.inspectorSelection = nil
+                        }
                     }
                 } label: {
                     Image(systemName: isChecked ? "checkmark.square.fill" : "square")
@@ -1163,9 +1208,12 @@ private struct CodingRowView: View {
                                 .foregroundStyle(palette.inkMuted)
                                 .lineLimit(1)
                         }
+                        if !llt.current {
+                            SeverityBadge(severity: .p1, text: "非当前 LLT", icon: "nosign")
+                        }
                         HStack(spacing: 6) {
-                            if let pt = model.displayPT, !compact {
-                                Text("PT \(pt.codeText) · \(pt.displayPrimary(language: appState.language))")
+                            if let pt = model.displayPT {
+                                Text(compact ? "PT \(pt.codeText)" : "PT \(pt.codeText) · \(pt.displayPrimary(language: appState.language))")
                                     .font(AppPalette.microFont())
                                     .foregroundStyle(palette.inkMuted)
                                     .lineLimit(1)
@@ -1179,6 +1227,9 @@ private struct CodingRowView: View {
                                     text: "\(topHit.matchLabelZh)·\(topHit.score)"
                                 )
                             }
+                        }
+                        if compact && isDuplicateCurrentLLT {
+                            SeverityBadge(severity: .p2, text: "同名多 LLT，需人工核对英文")
                         }
                     } else if model.suggestion == nil {
                         Text("尚未生成建议")
@@ -1208,7 +1259,9 @@ private struct CodingRowView: View {
                                 .font(AppPalette.microFont())
                                 .foregroundStyle(palette.inkMuted)
                                 .lineLimit(2)
-                            if let warn = topHit.clinicalWarning {
+                            if isDuplicateCurrentLLT {
+                                SeverityBadge(severity: .p2, text: "同名多 LLT，需人工核对英文")
+                            } else if let warn = topHit.clinicalWarning {
                                 SeverityBadge(severity: warn.type.severity, text: warn.type.labelZh, icon: warn.type.iconName)
                             }
                         } else {
@@ -1245,7 +1298,7 @@ private struct CodingRowView: View {
                                 )
                             }
                         }
-                        .disabled(isLocked || model.topHit == nil || model.topHit?.term.current != true)
+                        .disabled(isLocked || model.isNonCurrent || model.topHit == nil || model.topHit?.term.level != .llt || model.topHit?.term.current != true || model.topHit?.clinicalWarning?.type == .nonCurrentLLT)
                     }
 
                     GhostActionButton(icon: "pencil", tint: palette.primary, help: "人工改码 (E)") {
@@ -1302,8 +1355,12 @@ private struct CodingRowView: View {
             .onTapGesture {
                 let mods = NSApp.currentEvent?.modifierFlags ?? []
                 appState.coding.handleRowMultiSelect(rowID: model.id, modifiers: mods)
-                if appState.coding.showEmbeddedInspector, let llt = model.displayLLT {
-                    appState.inspect(term: llt, recordHistoryEntry: false)
+                if appState.coding.showEmbeddedInspector {
+                    if let llt = model.displayLLT {
+                        appState.inspect(term: llt, recordHistoryEntry: false)
+                    } else {
+                        appState.inspectorSelection = nil
+                    }
                 }
             }
             .accessibilityIdentifier("coding.row.\(model.rawTerm)")
@@ -1441,5 +1498,45 @@ private struct CodingRowView: View {
                 .background(palette.dataSubtle.opacity(palette.isDark ? 0.85 : 0.75))
             }
         }
+    }
+}
+
+private struct ColumnResizeDividerView: View {
+    @Environment(\.palette) private var palette
+    @State private var hovering = false
+    @State private var pushedCursor = false
+    let onDrag: (CGFloat) -> Void
+    let onEnd: () -> Void
+
+    var body: some View {
+        ZStack {
+            Rectangle()
+                .fill(hovering ? palette.primary.opacity(0.75) : palette.borderSubtle.opacity(0.75))
+                .frame(width: hovering ? 2 : 1, height: 14)
+        }
+        .frame(width: 8, height: 22)
+        .contentShape(Rectangle())
+        .onHover { isOver in
+            hovering = isOver
+            if isOver && !pushedCursor {
+                NSCursor.resizeLeftRight.push()
+                pushedCursor = true
+            } else if !isOver && pushedCursor {
+                NSCursor.pop()
+                pushedCursor = false
+            }
+        }
+        .onDisappear {
+            if pushedCursor {
+                NSCursor.pop()
+                pushedCursor = false
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1)
+                .onChanged { value in onDrag(value.translation.width) }
+                .onEnded { _ in onEnd() }
+        )
+        .help("拖拽调整列宽")
     }
 }

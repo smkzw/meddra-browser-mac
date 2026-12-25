@@ -43,8 +43,14 @@ final class SearchState {
     var scrollRequest: ScrollRequest?
     var isSearching: Bool = false
     var isClinicalSearchFocused: Bool = false
-    var elapsedMs: Double = 0
+    var hasExecutedAdvancedSearch: Bool = false
+    var clinicalElapsedMs: Double = 0
+    var advancedElapsedMs: Double = 0
     var socChoices: [MedDRATerm] = []
+
+    var elapsedMs: Double {
+        mode == .clinical ? clinicalElapsedMs : advancedElapsedMs
+    }
 
     @ObservationIgnored var searchTask: Task<Void, Never>?
     @ObservationIgnored var searchGeneration: UInt64 = 0
@@ -88,7 +94,9 @@ final class SearchState {
         activeSelection = nil
         selectedTermID = nil
         isSearching = false
-        elapsedMs = 0
+        hasExecutedAdvancedSearch = false
+        clinicalElapsedMs = 0
+        advancedElapsedMs = 0
     }
 }
 
@@ -357,10 +365,12 @@ final class BrowseState {
         }
         // Keep activePathContext aligned with selected branch when possible
         let expectedSOC = chain.first?.code
-        if let existing = activePathContext, existing.soc.code != expectedSOC {
+        if activePathContext?.soc.code != expectedSOC || activePathContext?.chain(upTo: term.level).last?.id != term.id {
             Task {
                 let firstMatching = await Task.detached(priority: .userInitiated) {
-                    reader.pathsPage(for: term, offset: 0, limit: 20).items.first { $0.soc.code == expectedSOC }
+                    let page = reader.pathsPage(for: term, offset: 0, limit: 200)
+                    return page.items.first { $0.chain(upTo: term.level).map(\.id) == chain.map(\.id) }
+                        ?? page.items.first { $0.soc.code == expectedSOC }
                 }.value
                 await MainActor.run {
                     if self.selectedTreePathKey == key {
@@ -530,7 +540,7 @@ final class BrowseState {
         }
     }
 
-    func loadGridPage(parent: MedDRATerm, offset: Int, reader: Mdx2Reader) {
+    func loadGridPage(parent: MedDRATerm, offset: Int, reader: Mdx2Reader, preservingSiblingContext: Bool = false) {
         gridTask?.cancel()
         gridGeneration &+= 1
         let gen = gridGeneration
@@ -547,11 +557,20 @@ final class BrowseState {
                 guard self.gridGeneration == gen,
                       DictionaryIdentity(reader: reader) == expectedIdentity else { return }
                 self.isLoadingGrid = false
-                self.showingLLTSiblingsParentPT = nil
-                self.highlightedSiblingLLTID = nil
+                if !preservingSiblingContext {
+                    self.showingLLTSiblingsParentPT = nil
+                    self.highlightedSiblingLLTID = nil
+                }
                 self.gridOffset = offset
                 self.gridPage = UITermPage(page)
                 self.childCountCache[parent.id] = page.total
+                if preservingSiblingContext,
+                   let hlID = self.highlightedSiblingLLTID,
+                   page.items.contains(where: { $0.id == hlID }) {
+                    self.centerScrollRequest = ScrollRequest(targetID: "center:\(hlID)", flash: false)
+                } else if let first = page.items.first {
+                    self.centerScrollRequest = ScrollRequest(targetID: "center:\(first.id)", flash: false)
+                }
                 self.prefetchChildCounts(for: page.items, reader: reader)
             }
         }
@@ -637,7 +656,11 @@ final class BrowseState {
         }
     }
 
-    func reloadSMQList(reader: Mdx2Reader, preserveSelection: Bool = true) {
+    func reloadSMQList(
+        reader: Mdx2Reader,
+        preserveSelection: Bool = true,
+        onSelectionChanged: ((SMQ?) -> Void)? = nil
+    ) {
         smqTask?.cancel()
         smqListGeneration &+= 1
         let gen = smqListGeneration
@@ -655,12 +678,23 @@ final class BrowseState {
                       DictionaryIdentity(reader: reader) == expectedIdentity else { return }
                 self.isLoadingSMQ = false
                 self.smqHits = hits
-                if preserveSelection, let current = self.selectedSMQ,
-                   let updated = hits.first(where: { $0.smq.code == current.code })?.smq {
+                if hits.isEmpty {
+                    self.selectedSMQ = nil
+                    self.selectedSMQMemberKey = nil
+                    self.smqMembersPage = nil
+                    self.smqMembersOffset = 0
+                    self.isLoadingSMQMembers = false
+                    onSelectionChanged?(nil)
+                } else if preserveSelection, let current = self.selectedSMQ,
+                          let updated = hits.first(where: { $0.smq.code == current.code })?.smq {
                     self.selectedSMQ = updated
-                } else if self.selectedSMQ == nil, let first = hits.first?.smq {
+                    onSelectionChanged?(updated)
+                } else if let first = hits.first?.smq {
                     self.selectedSMQ = first
+                    self.selectedSMQMemberKey = nil
+                    self.smqMembersOffset = 0
                     self.loadSMQMembers(code: first.code, offset: 0, reader: reader)
+                    onSelectionChanged?(first)
                 }
             }
         }
@@ -991,10 +1025,11 @@ final class CodingState {
             for (idx, item) in snap.items.enumerated() {
                 let sug = currentSuggestions[item.term.id] ?? item.suggestion
                 let isCompound = sug?.compoundAlert != nil
+                let suppressDefaultCode = isCompound && item.decision.state != .modified
                 let topHit = sug?.hits.first
-                let llt = item.decision.lltCode.flatMap { reader.term(code: $0, level: .llt) } ?? topHit?.term
-                let pt = llt.flatMap { reader.term(code: $0.parentPT, level: .pt) }
-                let soc = llt.flatMap { reader.primarySOC(for: $0) } ?? topHit?.primarySOC
+                let llt: MedDRATerm? = suppressDefaultCode ? nil : (item.decision.lltCode.flatMap { reader.term(code: $0, level: .llt) } ?? topHit?.term)
+                let pt: MedDRATerm? = suppressDefaultCode ? nil : llt.flatMap { reader.term(code: $0.parentPT, level: .pt) }
+                let soc: PrimarySOC? = suppressDefaultCode ? nil : (llt.flatMap { reader.primarySOC(for: $0) } ?? topHit?.primarySOC)
                 if let soc { socSet.insert(soc.code) }
                 let warnings = sug?.hits.compactMap { $0.clinicalWarning?.type } ?? []
                 let uniqueWarnings = warnings.reduce(into: [ClinicalWarningType]()) { acc, w in
@@ -1064,13 +1099,14 @@ final class CodingState {
         }
         let q = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         if !q.isEmpty {
+            let suppressDefaultCode = m.isCompound && m.decision.state != .modified
             let hitRaw = m.rawTerm.localizedCaseInsensitiveContains(q)
             let hitType = m.codingType.rawValue.localizedCaseInsensitiveContains(q)
-            let codes: [UInt32] = [m.decision.lltCode, m.decision.ptCode, m.topHit?.term.code].compactMap { $0 }
+            let codes: [UInt32] = [m.decision.lltCode, m.decision.ptCode, suppressDefaultCode ? nil : m.topHit?.term.code].compactMap { $0 }
             let hitCode = codes.contains { String($0).contains(q) }
             let selectedLLT: MedDRATerm? = m.decision.lltCode != nil ? m.displayLLT : nil
             let selectedPT: MedDRATerm? = m.decision.ptCode != nil ? m.displayPT : nil
-            let suggestedLLT: MedDRATerm? = m.topHit?.term
+            let suggestedLLT: MedDRATerm? = suppressDefaultCode ? nil : m.topHit?.term
             let hitName = [selectedLLT, selectedPT, suggestedLLT].compactMap { $0 }.contains { term in
                 term.zh.localizedCaseInsensitiveContains(q) || term.en.localizedCaseInsensitiveContains(q)
             }
@@ -1125,8 +1161,10 @@ final class CodingState {
             pagedRows = []
             totalFilteredRows = 0
             selectedTermID = nil
+            selectedRowIDs.removeAll()
             return
         }
+        pruneSelectionToFilteredRows()
         pageTask?.cancel()
         pageGeneration &+= 1
         let gen = pageGeneration
@@ -1159,15 +1197,16 @@ final class CodingState {
             let lookup = Dictionary(uniqueKeysWithValues: allRowModels.map { ($0.id, $0) })
             pagedRows = page.items.map { row in
                 if let cached = lookup[row.id] {
+                    let suppressDefaultCode = cached.isCompound && row.decision.state != .modified
                     return CodingRowDisplayModel(
                         id: row.id,
                         rawTerm: row.rawTerm,
                         codingType: row.codingType,
                         occurrenceCount: row.occurrenceCount,
                         decision: row.decision,
-                        displayLLT: row.llt,
-                        displayPT: row.pt,
-                        displaySOC: row.primarySOC,
+                        displayLLT: suppressDefaultCode ? nil : row.llt,
+                        displayPT: suppressDefaultCode ? nil : row.pt,
+                        displaySOC: suppressDefaultCode ? nil : row.primarySOC,
                         suggestion: cached.suggestion,
                         isCompound: cached.isCompound,
                         topHit: cached.topHit,
@@ -1179,23 +1218,30 @@ final class CodingState {
                         sourceOrder: cached.sourceOrder
                     )
                 }
+                let sug = suggestionMap[row.id]
+                let isCompound = sug?.compoundAlert != nil
+                let suppressDefaultCode = isCompound && row.decision.state != .modified
+                let warnings = sug?.hits.compactMap { $0.clinicalWarning?.type } ?? []
+                let uniqueWarnings = warnings.reduce(into: [ClinicalWarningType]()) { acc, w in
+                    if !acc.contains(w) { acc.append(w) }
+                }
                 return CodingRowDisplayModel(
                     id: row.id,
                     rawTerm: row.rawTerm,
                     codingType: row.codingType,
                     occurrenceCount: row.occurrenceCount,
                     decision: row.decision,
-                    displayLLT: row.llt,
-                    displayPT: row.pt,
-                    displaySOC: row.primarySOC,
-                    suggestion: suggestionMap[row.id],
-                    isCompound: suggestionMap[row.id]?.compoundAlert != nil,
-                    topHit: suggestionMap[row.id]?.hits.first,
-                    warningTypes: [],
-                    score: suggestionMap[row.id]?.hits.first?.score ?? -1,
+                    displayLLT: suppressDefaultCode ? nil : row.llt,
+                    displayPT: suppressDefaultCode ? nil : row.pt,
+                    displaySOC: suppressDefaultCode ? nil : row.primarySOC,
+                    suggestion: sug,
+                    isCompound: isCompound,
+                    topHit: sug?.hits.first,
+                    warningTypes: uniqueWarnings,
+                    score: sug?.hits.first?.score ?? -1,
                     isEligibleForExact: false,
-                    removedModifiers: [],
-                    coreQuery: "",
+                    removedModifiers: sug?.plan.removedModifiers ?? [],
+                    coreQuery: sug?.plan.core ?? "",
                     sourceOrder: 0
                 )
             }
@@ -1219,6 +1265,7 @@ final class CodingState {
             pagedRows = Array(sorted.dropFirst(clampedOffset).prefix(size))
         }
 
+        pruneSelectionToFilteredRows()
         if selectedTermID == nil || !pagedRows.contains(where: { $0.id == selectedTermID }) {
             selectedTermID = pagedRows.first?.id
         }
@@ -1261,11 +1308,15 @@ final class CodingState {
             } else {
                 selectedRowIDs.insert(rowID)
             }
-        } else {
-            selectedRowIDs = [rowID]
         }
         lastClickedRowID = rowID
         selectedTermID = rowID
+    }
+
+    func pruneSelectionToFilteredRows() {
+        guard !selectedRowIDs.isEmpty else { return }
+        let allowed = Set(allFilteredRowIDs())
+        selectedRowIDs.formIntersection(allowed)
     }
 
     func toggleCheckbox(rowID: String) {
@@ -1348,15 +1399,21 @@ final class AppState {
     var search = SearchState()
     var browse = BrowseState()
     var coding = CodingState()
+    var pendingOpenURLs: [URL] = []
 
     @ObservationIgnored private var buildTask: Task<Void, Never>?
     @ObservationIgnored private var buildGeneration: UInt64 = 0
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     @ObservationIgnored private var rootSheetTransitionTask: Task<Void, Never>?
+    @ObservationIgnored private var recentExternalOpen: (url: URL, at: Date)?
     @ObservationIgnored private var didBootstrap = false
 
     var activeIdentity: DictionaryIdentity? { activeReader.map(DictionaryIdentity.init(reader:)) }
     var preferredColorScheme: ColorScheme? { appearance.colorScheme }
+    var isCodingLocked: Bool {
+        if case .versionLocked = coding.sessionStatus { return true }
+        return false
+    }
 
     var hasAnyOverlayOpen: Bool {
         activeRootSheet != nil || coding.showColumnMapper ||
@@ -1409,6 +1466,7 @@ final class AppState {
 
     // MARK: Root Sheet & Workspace Switching (single-entry .sheet(item:) + inspector sync)
     func openRootSheet(_ sheet: ActiveRootSheet, binTab: BinHistoryTab? = nil, settingsSection: SettingsSectionTab? = nil) {
+        if sheet == .commandPalette && activeReader == nil { return }
         rootSheetTransitionTask?.cancel()
         if let binTab { binHistoryTab = binTab }
         if let settingsSection { self.settingsSection = settingsSection }
@@ -1497,6 +1555,29 @@ final class AppState {
         }
     }
 
+    func switchSearchMode(to mode: SearchMode) {
+        search.mode = mode
+        switch mode {
+        case .clinical:
+            if let hit = search.response?.hits.first(where: { $0.term.id == search.selectedTermID }) ?? search.response?.hits.first {
+                search.selectHit(termID: hit.term.id)
+            } else if let smq = search.response?.smqs.first {
+                search.selectSMQ(code: smq.code)
+            } else {
+                search.activeSelection = nil
+                search.selectedTermID = nil
+            }
+        case .advanced:
+            if let hit = search.advancedHits.first(where: { $0.id == search.selectedTermID }) ?? search.advancedHits.first {
+                search.selectHit(termID: hit.id)
+            } else {
+                search.activeSelection = nil
+                search.selectedTermID = nil
+            }
+        }
+        syncInspectorForActiveWorkspace()
+    }
+
     func clearClinicalSearch() {
         search.cancel()
         search.searchGeneration &+= 1
@@ -1505,7 +1586,7 @@ final class AppState {
         search.activeSelection = nil
         search.selectedTermID = nil
         search.isSearching = false
-        search.elapsedMs = 0
+        search.clinicalElapsedMs = 0
         if activeTab == .search {
             inspectorSelection = nil
         }
@@ -1598,15 +1679,20 @@ final class AppState {
     }
 
     func copyActiveCode() {
-        if activeTab == .coding, let model = coding.selectedModel,
-           let code = model.decision.lltCode ?? model.displayLLT?.code {
-            copyToPasteboard(String(code), toastMessage: "已复制 LLT 代码 \(code)")
-        } else if let selection = inspectorSelection {
+        if activeTab == .coding, let model = coding.selectedModel {
+            let suppressDefaultCode = model.isCompound && model.decision.state != .modified
+            if !suppressDefaultCode, let code = model.decision.lltCode ?? model.displayLLT?.code {
+                copyToPasteboard(String(code), toastMessage: "已复制 LLT 代码 \(String(code))")
+                return
+            }
+            guard coding.showEmbeddedInspector else { return }
+        }
+        if let selection = inspectorSelection {
             switch selection {
             case .term(let term):
                 copyToPasteboard(term.codeText, toastMessage: "已复制代码 \(term.codeText)")
             case .smq(let code):
-                copyToPasteboard(String(code), toastMessage: "已复制 SMQ 代码 \(code)")
+                copyToPasteboard(String(code), toastMessage: "已复制 SMQ 代码 \(String(code))")
             }
         }
     }
@@ -1661,13 +1747,26 @@ final class AppState {
         savePreferences()
     }
 
-    func recordHistory(kind: HistoryItem.Kind, title: String, subtitle: String, code: UInt32? = nil, levelRaw: UInt32? = nil) {
+    func recordHistory(
+        kind: HistoryItem.Kind,
+        title: String,
+        subtitle: String,
+        code: UInt32? = nil,
+        levelRaw: UInt32? = nil,
+        advancedPayload: AdvancedSearchPayload? = nil
+    ) {
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanTitle.isEmpty else { return }
-        if historyItems.first?.kind == kind && historyItems.first?.title == cleanTitle && historyItems.first?.code == code {
+        if historyItems.first?.kind == kind &&
+            historyItems.first?.title == cleanTitle &&
+            historyItems.first?.code == code &&
+            historyItems.first?.advancedPayload == advancedPayload {
             return
         }
-        historyItems.insert(HistoryItem(kind: kind, title: cleanTitle, subtitle: subtitle, code: code, levelRaw: levelRaw), at: 0)
+        historyItems.insert(
+            HistoryItem(kind: kind, title: cleanTitle, subtitle: subtitle, code: code, levelRaw: levelRaw, advancedPayload: advancedPayload),
+            at: 0
+        )
         if historyItems.count > 100 {
             historyItems = Array(historyItems.prefix(100))
         }
@@ -1719,6 +1818,8 @@ final class AppState {
             codingTermID: coding.selectedTermID,
             browseSubMode: browse.subMode,
             treePathKey: browse.selectedTreePathKey,
+            selectedTreeTerm: browse.selectedTreeTerm,
+            activePathContext: browse.activePathContext,
             smqCode: browse.selectedSMQ?.code,
             inspectorSelection: inspectorSelection
         )
@@ -1726,6 +1827,14 @@ final class AppState {
 
     private func pushBackContext() {
         let ctx = captureCurrentContext()
+        if let last = navigationBackStack.last,
+           last.tab == ctx.tab,
+           last.browseSubMode == ctx.browseSubMode,
+           last.treePathKey == ctx.treePathKey,
+           last.smqCode == ctx.smqCode,
+           last.inspectorSelection == ctx.inspectorSelection {
+            return
+        }
         navigationBackStack.append(ctx)
         if navigationBackStack.count > 30 {
             navigationBackStack.removeFirst(navigationBackStack.count - 30)
@@ -1735,6 +1844,10 @@ final class AppState {
 
     func navigate(to target: NavigationTarget, from source: NavigationSource) {
         guard let reader = activeReader else { return }
+        if case .smq(let code) = target,
+           activeTab == .browse && browse.subMode == .smq && browse.selectedSMQ?.code == code {
+            return
+        }
         if source != .browseTree {
             pushBackContext()
         }
@@ -1807,14 +1920,51 @@ final class AppState {
             browse.subMode = ctx.browseSubMode
             if ctx.browseSubMode == .smq, let code = ctx.smqCode {
                 browse.revealSMQ(code: code, reader: reader)
-            } else if case .term(let term)? = ctx.inspectorSelection {
-                browse.revealInTree(term: term, reader: reader)
+            } else {
+                let parsedChain = Self.resolveTreeChain(from: ctx.treePathKey, reader: reader)
+                if let targetTerm = parsedChain.last ?? ctx.selectedTreeTerm {
+                    let matchingPath: HierarchyPath? = {
+                        if let saved = ctx.activePathContext,
+                           saved.chain(upTo: targetTerm.level).map(\.id) == parsedChain.map(\.id) {
+                            return saved
+                        }
+                        guard !parsedChain.isEmpty else { return ctx.activePathContext }
+                        return reader.pathsPage(for: targetTerm, offset: 0, limit: 200).items.first {
+                            $0.chain(upTo: targetTerm.level).map(\.id) == parsedChain.map(\.id)
+                        }
+                    }()
+                    browse.revealInTree(term: targetTerm, preferredPath: matchingPath, reader: reader)
+                } else if case .term(let term)? = ctx.inspectorSelection {
+                    browse.revealInTree(term: term, reader: reader)
+                }
             }
             if let sel = ctx.inspectorSelection {
                 inspectorSelection = sel
                 inspectorReloadToken += 1
             }
         }
+    }
+
+    private static func resolveTreeChain(from pathKey: String?, reader: Mdx2Reader) -> [MedDRATerm] {
+        guard let pathKey, !pathKey.isEmpty else { return [] }
+        var chain: [MedDRATerm] = []
+        for part in pathKey.split(separator: "/") {
+            let comps = part.split(separator: ":", maxSplits: 1)
+            guard comps.count == 2, let code = UInt32(comps[1]) else { continue }
+            let level: TermLevel?
+            switch comps[0].lowercased() {
+            case "soc": level = .soc
+            case "hlgt": level = .hlgt
+            case "hlt": level = .hlt
+            case "pt": level = .pt
+            case "llt": level = .llt
+            default: level = nil
+            }
+            if let level, let term = reader.term(code: code, level: level) {
+                chain.append(term)
+            }
+        }
+        return chain
     }
 
     func openTermInBrowse(_ term: MedDRATerm, preferredPath: HierarchyPath? = nil) {
@@ -1826,6 +1976,10 @@ final class AppState {
     }
 
     func bringTermIntoRecode(_ term: MedDRATerm) {
+        guard !isCodingLocked else {
+            showToast("当前会话已锁版，请先切回绑定词典版本", severity: .p0)
+            return
+        }
         guard coding.hasActiveSession, let model = coding.selectedModel, term.level == .llt, term.current else {
             showToast("请先在批量编码中选中一条待处理记录，且仅可带入当前有效 LLT", severity: .p2)
             return
@@ -2057,9 +2211,10 @@ final class AppState {
             guard let self else { return }
             do {
                 let reader = try await self.library.release(release) { [weak self] progress in
+                    let friendlyStage = Self.humanizeBuildStage(progress.stage)
                     Task { @MainActor in
                         guard self?.buildGeneration == gen else { return }
-                        self?.buildProgress = UIBuildProgress(stage: progress.stage, fraction: progress.fraction)
+                        self?.buildProgress = UIBuildProgress(stage: friendlyStage, fraction: progress.fraction)
                     }
                 }
                 guard !Task.isCancelled, self.buildGeneration == gen else { return }
@@ -2124,6 +2279,27 @@ final class AppState {
             await performSearchImmediate(query: search.query)
         }
         showToast("已载入 MedDRA \(release.version)\(release.isBilingual ? "（双语）" : "")", severity: .ok)
+
+        if !pendingOpenURLs.isEmpty {
+            let queued = pendingOpenURLs
+            pendingOpenURLs.removeAll()
+            for url in queued {
+                handleDroppedFile(url: url)
+            }
+        }
+    }
+
+    private nonisolated static func humanizeBuildStage(_ raw: String) -> String {
+        var text = raw
+        if text.hasPrefix("读取 zh ") {
+            text = "正在读取中文 " + text.dropFirst("读取 zh ".count) + " 术语表"
+        } else if text.hasPrefix("读取 en ") {
+            text = "正在读取英文 " + text.dropFirst("读取 en ".count) + " 术语表"
+        } else {
+            text = text.replacingOccurrences(of: " zh ", with: " 中文 ")
+                .replacingOccurrences(of: " en ", with: " 英文 ")
+        }
+        return text
     }
 
     func clearMemoryCache() {
@@ -2189,7 +2365,7 @@ final class AppState {
             search.activeSelection = nil
             search.selectedTermID = nil
             search.isSearching = false
-            search.elapsedMs = 0
+            search.clinicalElapsedMs = 0
             if activeTab == .search {
                 inspectorSelection = nil
             }
@@ -2223,29 +2399,39 @@ final class AppState {
         let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
         guard !Task.isCancelled, search.searchGeneration == gen, activeIdentity == expectedIdentity else { return }
         search.response = resp
-        search.elapsedMs = ms
+        search.clinicalElapsedMs = ms
         search.isSearching = false
+        let isClinicalSearchVisible = (activeTab == .search && search.mode == .clinical)
 
         if trimmed.count == 8, trimmed.allSatisfy(\.isNumber),
            let exact = resp.hits.first(where: { $0.term.codeText == trimmed }) {
             search.selectHit(termID: exact.term.id)
-            inspect(term: exact.term)
-        } else if case .term(let current)? = inspectorSelection,
+            if isClinicalSearchVisible {
+                inspect(term: exact.term)
+            }
+        } else if isClinicalSearchVisible,
+                  case .term(let current)? = inspectorSelection,
                   resp.hits.contains(where: { $0.term.id == current.id }) {
             // Preserve user's active inspector term (and its path filter / scroll) during live typing.
             search.selectHit(termID: current.id)
         } else if let first = resp.hits.first {
             if explicitSubmit || search.selectedTermID == nil || !resp.hits.contains(where: { $0.term.id == search.selectedTermID }) {
                 search.selectHit(termID: first.term.id)
-                inspect(term: first.term, recordHistoryEntry: false)
+                if isClinicalSearchVisible {
+                    inspect(term: first.term, recordHistoryEntry: false)
+                }
             }
         } else if let firstSMQ = resp.smqs.first {
             search.selectSMQ(code: firstSMQ.code)
-            inspect(smq: firstSMQ, recordHistoryEntry: false)
-        } else if activeTab == .search {
+            if isClinicalSearchVisible {
+                inspect(smq: firstSMQ, recordHistoryEntry: false)
+            }
+        } else {
             search.activeSelection = nil
             search.selectedTermID = nil
-            inspectorSelection = nil
+            if isClinicalSearchVisible {
+                inspectorSelection = nil
+            }
         }
         if trimmed.count >= 2 {
             recordHistory(kind: .search, title: trimmed, subtitle: "临床检索 · \(resp.hits.count) 条")
@@ -2255,15 +2441,20 @@ final class AppState {
     func runAdvancedSearch() {
         search.cancel()
         guard let engine = searchEngine, let expectedIdentity = activeIdentity else { return }
-        let first = SearchCondition(search.advFirstText.trimmingCharacters(in: .whitespacesAndNewlines), operation: search.advFirstOp)
-        let second = SearchCondition(search.advSecondText.trimmingCharacters(in: .whitespacesAndNewlines), operation: search.advSecondOp)
+        let firstText = search.advFirstText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secondText = search.advSecondText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let first = SearchCondition(firstText, operation: search.advFirstOp)
+        let second = SearchCondition(secondText, operation: search.advSecondOp)
         guard !first.text.isEmpty || !second.text.isEmpty else {
+            search.advancedElapsedMs = 0
             showToast("请至少输入一个检索条件", severity: .p2)
             return
         }
         search.searchGeneration &+= 1
         let gen = search.searchGeneration
         let boolOp = search.advBoolOp
+        let firstOp = search.advFirstOp
+        let secondOp = search.advSecondOp
         let opts = search.options
         search.isSearching = true
         let start = CFAbsoluteTimeGetCurrent()
@@ -2274,13 +2465,36 @@ final class AppState {
             let ms = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
             guard !Task.isCancelled, self.search.searchGeneration == gen, self.activeIdentity == expectedIdentity else { return }
             self.search.advancedHits = terms
-            self.search.elapsedMs = ms
+            self.search.hasExecutedAdvancedSearch = true
+            self.search.advancedElapsedMs = ms
             self.search.isSearching = false
+            let isAdvancedVisible = (self.activeTab == .search && self.search.mode == .advanced)
             if let firstTerm = terms.first {
                 self.search.selectHit(termID: firstTerm.id)
-                self.inspect(term: firstTerm, recordHistoryEntry: false)
+                if isAdvancedVisible {
+                    self.inspect(term: firstTerm, recordHistoryEntry: false)
+                }
+            } else {
+                self.search.activeSelection = nil
+                self.search.selectedTermID = nil
+                if isAdvancedVisible {
+                    self.inspectorSelection = nil
+                }
             }
-            self.recordHistory(kind: .search, title: "\(first.text) \(boolOp.shortZh) \(second.text)", subtitle: "高级搜索 · \(terms.count) 条")
+            let payload = AdvancedSearchPayload(
+                firstText: firstText,
+                firstOp: firstOp,
+                boolOp: boolOp,
+                secondText: secondText,
+                secondOp: secondOp
+            )
+            let historyTitle: String
+            if !firstText.isEmpty && !secondText.isEmpty {
+                historyTitle = "\(firstText) \(boolOp.shortZh) \(secondText)"
+            } else {
+                historyTitle = firstText.isEmpty ? secondText : firstText
+            }
+            self.recordHistory(kind: .search, title: historyTitle, subtitle: "高级搜索 · \(terms.count) 条", advancedPayload: payload)
         }
     }
 
@@ -2338,8 +2552,12 @@ final class AppState {
             let model = list[nextIdx]
             coding.selectedTermID = model.id
             coding.scrollRequest = ScrollRequest(targetID: "coding:\(model.id)")
-            if coding.showEmbeddedInspector, let llt = model.displayLLT {
-                inspect(term: llt, recordHistoryEntry: false)
+            if coding.showEmbeddedInspector {
+                if let llt = model.displayLLT {
+                    inspect(term: llt, recordHistoryEntry: false)
+                } else {
+                    inspectorSelection = nil
+                }
             }
         }
     }
@@ -2410,7 +2628,38 @@ final class AppState {
         }
     }
 
+    func enqueueOrOpenExternalURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let now = Date()
+        var unique: [URL] = []
+        for url in urls {
+            let std = url.standardizedFileURL
+            if let recent = recentExternalOpen,
+               recent.url.standardizedFileURL == std,
+               now.timeIntervalSince(recent.at) < 0.8 {
+                continue
+            }
+            recentExternalOpen = (std, now)
+            unique.append(std)
+        }
+        guard !unique.isEmpty else { return }
+        if activeReader == nil || isBuildingIndex {
+            for url in unique where !pendingOpenURLs.contains(url) {
+                pendingOpenURLs.append(url)
+            }
+            showToast("已接收文件，待词典载入完成后自动打开", severity: .p3)
+            return
+        }
+        for url in unique {
+            handleDroppedFile(url: url)
+        }
+    }
+
     func handleDroppedFile(url: URL) {
+        if activeReader == nil || isBuildingIndex {
+            enqueueOrOpenExternalURLs([url])
+            return
+        }
         let lower = url.lastPathComponent.lowercased()
         if lower.hasSuffix(".meddra-draft.json") || lower.hasSuffix(".json") {
             guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "载入审阅草稿包") else { return }
@@ -2806,7 +3055,7 @@ final class AppState {
             guard coding.importGeneration == gen else { return }
             coding.diagnosticBanner = (
                 title: "载入审阅草稿失败",
-                detail: "\(error.localizedDescription)\n请检查 JSON 文件是否完整且符合 Schema 1 规范。",
+                detail: "\(error.localizedDescription)\n请检查草稿文件是否完整且符合本工作站标准草稿格式。",
                 severity: .p0
             )
             showToast("载入草稿失败", severity: .p0)
@@ -2871,10 +3120,15 @@ final class AppState {
         panel.prompt = "导出包"
         if panel.runModal() == .OK, let url = panel.url {
             guard verifyExportIdentity(for: session) else { return }
+            let uiRevision = coding.humanEditRevision
             Task {
                 do {
                     let bundle = try await session.exportBundle(to: url)
+                    await session.markSaved(revision: bundle.revision)
+                    let dirty = await session.isDirty
                     await MainActor.run {
+                        guard self.coding.session === session else { return }
+                        self.coding.hasUnsavedHumanEdits = dirty || self.coding.humanEditRevision != uiRevision
                         self.coding.showExportSummarySheet = false
                         self.showToast("已原子导出双清单包：\(bundle.directory.lastPathComponent)", severity: .ok)
                     }
@@ -2898,13 +3152,19 @@ final class AppState {
         panel.title = "导出正式编码清单 CSV"
         if panel.runModal() == .OK, let url = panel.url {
             guard verifyExportIdentity(for: session) else { return }
+            let uiRevision = coding.humanEditRevision
             Task {
                 do {
+                    let exportRev = await session.itemsPage(limit: 0).revision
                     let data = try await session.exportCodedCSV()
                     let stillValid = await MainActor.run { self.verifyExportIdentity(for: session) }
                     guard stillValid else { return }
                     try data.write(to: url, options: .atomic)
+                    await session.markSaved(revision: exportRev)
+                    let dirty = await session.isDirty
                     await MainActor.run {
+                        guard self.coding.session === session else { return }
+                        self.coding.hasUnsavedHumanEdits = dirty || self.coding.humanEditRevision != uiRevision
                         self.coding.showExportSummarySheet = false
                         self.showToast("已导出正式编码清单：\(url.lastPathComponent)", severity: .ok)
                     }
@@ -2985,19 +3245,32 @@ final class AppState {
     // MARK: Coding Single-Key Review (D expands embedded inspector WITHOUT leaving Coding tab!)
     func handleCodingShortcut(_ char: String) {
         guard activeTab == .coding, !hasAnyOverlayOpen, let model = coding.selectedModel else { return }
-        switch char.lowercased() {
+        let key = char.lowercased()
+        if ["a", "e", "r", "u"].contains(key) && isCodingLocked {
+            showToast("当前会话已锁版，请先切回绑定词典版本", severity: .p0)
+            return
+        }
+        switch key {
         case "o":
             coding.toggleOccurrenceExpansion(termID: model.id)
         case "a":
-            guard !model.isCompound, let top = model.topHit, top.term.level == .llt && top.term.current else {
-                showToast("复合事件或无有效 LLT 建议，不能一键接受", severity: .p1)
+            if model.isCompound {
+                showToast("复合事件禁止一键接受，请待质疑拆分或人工改码", severity: .p1)
+                return
+            }
+            if model.isNonCurrent || model.topHit?.clinicalWarning?.type == .nonCurrentLLT || model.topHit?.term.current == false {
+                showToast("原词对应非当前 LLT，不能直接接受，请核实后人工改码 (E)", severity: .p1)
+                return
+            }
+            guard let top = model.topHit, top.term.level == .llt && top.term.current else {
+                showToast("暂无有效当前 LLT 建议，不能一键接受", severity: .p1)
                 return
             }
             Task {
                 await applyCodingDecision(
                     termID: model.id,
                     input: DecisionInput(state: .accepted, lltCode: top.term.code, ptCode: top.term.parentPT, note: model.decision.note),
-                    toastMessage: "已接受 LLT \(top.term.code)"
+                    toastMessage: "已接受 LLT \(top.term.codeText)"
                 )
             }
         case "e":
@@ -3030,6 +3303,8 @@ final class AppState {
             } else if let llt = model.displayLLT {
                 inspect(term: llt)
                 withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = true }
+            } else if model.isCompound {
+                showToast("复合事件无默认单码，请单击下方拆分子项查看详情", severity: .p2)
             } else {
                 showToast("当前行暂无可检视的 LLT 术语", severity: .p2)
             }
