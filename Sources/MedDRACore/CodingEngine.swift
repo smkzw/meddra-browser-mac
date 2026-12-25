@@ -300,6 +300,12 @@ public struct CodingExportBundle: Sendable {
     public var manifest:URL { directory.appendingPathComponent("manifest.json") }
 }
 extension CodingSession {
+    private func visibleSuggestion(for decision: CodingDecision) -> MedDRATerm? {
+        guard let suggestion = suggestions[decision.termID],
+              suggestion.compoundAlert == nil || decision.state == .modified else { return nil }
+        return suggestion.hits.first?.term
+    }
+
     public func itemsPage(filter:CodingFilter = CodingFilter(),sort:CodingSort = .source,offset:Int=0,limit:Int=50) -> CodingItemsPage {
         let key=CodingPageKey(filter:filter,sort:sort)
         let cached=pageCache[key]
@@ -308,7 +314,7 @@ extension CodingSession {
             guard let decision=decisions[term.id], filter.state == nil || decision.state == filter.state else { return false }
             if filter.text.isEmpty || term.rawTerm.localizedCaseInsensitiveContains(filter.text)
                 || term.codingType.rawValue.localizedCaseInsensitiveContains(filter.text) { return true }
-            let suggested=suggestions[term.id]?.hits.first?.term
+            let suggested=visibleSuggestion(for:decision)
             if [decision.lltCode,decision.ptCode,suggested?.code].compactMap({ $0 }).contains(where:{ String($0).contains(filter.text) }) { return true }
             let selected=decision.lltCode.flatMap { reader.term(code:$0,level:.llt) }
             let parent=decision.ptCode.flatMap { reader.term(code:$0,level:.pt) }
@@ -320,7 +326,7 @@ extension CodingSession {
         if pageCache.count > 8 { pageCache.removeAll() };pageCache[key] = indices
         let rows = indices.dropFirst(max(0,offset)).prefix(max(0,min(limit,200))).map { index in
             let t=listing.terms[index],d=decisions[t.id]!
-            let llt=d.lltCode.flatMap { reader.term(code:$0,level:.llt) } ?? suggestions[t.id]?.hits.first?.term
+            let llt=d.lltCode.flatMap { reader.term(code:$0,level:.llt) } ?? visibleSuggestion(for:d)
             let pt=llt.flatMap { reader.term(code:$0.parentPT,level:.pt) }
             return CodingItemRow(id:t.id,rawTerm:t.rawTerm,codingType:t.codingType,occurrenceCount:t.occurrences.count,decision:d,llt:llt,pt:pt,primarySOC:llt.flatMap { reader.primarySOC(for:$0) })
         }

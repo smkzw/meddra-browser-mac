@@ -134,6 +134,43 @@ final class FinalBackendTests: XCTestCase {
         }
     }
 
+    func testCompoundPageHidesDefaultCodingUntilManualRecode() async throws {
+        guard let path = ProcessInfo.processInfo.environment["MEDDRA_EXISTING_INDEX"] else { throw XCTSkip("Licensed dictionary index not configured") }
+        let reader = try Mdx2Reader(url:URL(fileURLWithPath:path)), helper = CodingEngineTests()
+        let mixed = try CodingSession(listing:helper.listing("AETERM\n10054133\n恶心呕吐\n"),reader:reader)
+        try await mixed.suggestBatch()
+        let matches = await mixed.itemsPage(filter:.init(text:"10054133"))
+        XCTAssertEqual(matches.total,1)
+        XCTAssertEqual(matches.items.map(\.rawTerm),["10054133"])
+
+        let session = try CodingSession(listing:helper.listing("AETERM\n恶心呕吐\n"),reader:reader)
+        try await session.suggestBatch()
+        let snapshot = await session.snapshot()
+        let suggestion = try XCTUnwrap(snapshot.items.first?.suggestion)
+        XCTAssertNotNil(suggestion.compoundAlert)
+        XCTAssertEqual(suggestion.hits.first?.term.code,10054133)
+        for text in ["10054133","恶心呕吐预防治疗","Prophylaxis of nausea and vomiting"] {
+            let page = await session.itemsPage(filter:.init(text:text))
+            XCTAssertEqual(page.total,0,text)
+            XCTAssertTrue(page.items.isEmpty,text)
+        }
+        let raw = await session.itemsPage(filter:.init(text:"恶心呕吐"))
+        let row = try XCTUnwrap(raw.items.first)
+        XCTAssertNil(row.llt)
+        XCTAssertNil(row.pt)
+        XCTAssertNil(row.primarySOC)
+
+        try await session.applyDecision(termID:row.id,input:.init(state:.modified,lltCode:10008013,note:"测试人工改码"))
+        for text in ["10008013","头疼","10019211","Headache"] {
+            let page = await session.itemsPage(filter:.init(text:text))
+            XCTAssertEqual(page.total,1,text)
+            XCTAssertEqual(page.items.map(\.id),[row.id],text)
+            XCTAssertEqual(page.items.first?.llt?.code,10008013)
+            XCTAssertEqual(page.items.first?.pt?.code,10019211)
+            XCTAssertEqual(page.items.first?.primarySOC?.code,10029205)
+        }
+    }
+
     func testReleaseBundleLocalizations() throws {
         let root = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let app = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".app")
