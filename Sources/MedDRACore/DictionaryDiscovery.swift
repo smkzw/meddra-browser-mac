@@ -55,7 +55,7 @@ public enum DictionaryDiscovery {
         let result = try releases.keys.sorted { $0.compare($1, options: .numeric) == .orderedDescending }.map { version in
             let dirs = releases[version]!
             // Only associate explicit same-version synonym packages; never silently mix versions.
-            let files = synonyms.filter { inferVersion($0) == version }.sorted { $0.path < $1.path }
+            let files = synonyms.filter { (inferVersion($0) == version || inferVersion($0) == nil) && ($0.lastPathComponent.lowercased().contains("chinese") || $0.lastPathComponent.lowercased().contains("english")) }.sorted { $0.path < $1.path }
             return MedDRARelease(version: version, directories: dirs, synonymFiles: files,
                                 sourceSignature: try signature(directories: dirs, synonyms: files))
         }
@@ -65,7 +65,7 @@ public enum DictionaryDiscovery {
 
     public static func inferVersion(_ url: URL) -> String? {
         for part in url.pathComponents.reversed() {
-            for pattern in [#"(?i)ascii[-_](\d{2})(\d)"#, #"(?i)(?:meddra[_ -]?)?(\d{2})[._-](\d)(?:\D|$)"#] {
+            for pattern in [#"(?i)ascii[-_](\d{2})(\d)"#, #"(?i)^meddra[_ -]*(\d{2})[._-](\d)(?:\D.*)?$"#, #"(?i)^(\d{2})[._-](\d)(?:[_ -](?:eng|chn|english|chinese).*)?$"#] {
                 let regex = try! NSRegularExpression(pattern: pattern)
                 let text = part as NSString
                 if let match = regex.firstMatch(in: part, range: NSRange(location: 0, length: text.length)) {

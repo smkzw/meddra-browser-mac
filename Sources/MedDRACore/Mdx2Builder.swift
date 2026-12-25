@@ -5,13 +5,7 @@ public enum Mdx2Builder {
     /// Uses an atomic replacement. Revalidates source metadata after parsing.
     public static func build(release: MedDRARelease, destination: URL,
                              progress: (BuildProgress) -> Void = { _ in }) throws {
-        let target = destination.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.pathComponents + [destination.lastPathComponent]
-        for folder in release.directories.values {
-            let source = folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-            guard !target.starts(with: source) else {
-                throw MedDRAError.invalidSource("缓存不得写入词典目录")
-            }
-        }
+        try validateDestination(release: release, destination: destination)
         struct Row {
             var code: UInt32, level: TermLevel, zh = "", en = ""
             var pt: UInt32 = 0, soc: UInt32 = 0
@@ -22,13 +16,16 @@ public enum Mdx2Builder {
         let names = ["soc", "hlgt", "hlt", "pt", "llt"]
         for (langIndex, language) in release.directories.keys.sorted().enumerated() {
             let folder = release.directories[language]!
+            var seenKeys=Set<String>()
             for (index, name) in names.enumerated() {
+                try Task.checkCancellation()
                 let level = TermLevel(rawValue: UInt32(index))!
                 for fields in try asciiRows(folder.appendingPathComponent(name + ".asc")) {
                     guard fields.count >= 2, let code = UInt32(fields[0]), code >= 10_000_000 else {
                         throw MedDRAError.invalidSource(name + "：无效术语行")
                     }
                     let key = "\(index):\(code)"
+                    guard seenKeys.insert(key).inserted else { throw MedDRAError.invalidSource("同语言同层级代码重复") }
                     var row = rows[key] ?? Row(code: code, level: level)
                     if language == "zh" { row.zh = fields[1] } else { row.en = fields[1] }
                     if level == .llt {
@@ -42,7 +39,7 @@ public enum Mdx2Builder {
                     }
                     rows[key] = row
                 }
-                progress(BuildProgress(stage: "读取 \(language) \(name.uppercased())", fraction: Double(langIndex * 5 + index + 1) / Double(release.directories.count * 5 + 2)))
+                progress(BuildProgress(stage: "读取 \(language) \(name.uppercased())", fraction: 0.4 * Double(langIndex * 5 + index + 1) / Double(release.directories.count * 5 + 2)))
             }
             for fields in try asciiRows(folder.appendingPathComponent("mdhier.asc")) {
                 guard fields.count > 11, let pt = UInt32(fields[0]), let soc = UInt32(fields[3]) else {
@@ -71,7 +68,13 @@ public enum Mdx2Builder {
         }
         let signature = try DictionaryDiscovery.signature(directories: release.directories, synonyms: release.synonymFiles)
         guard signature == release.sourceSignature else { throw MedDRAError.sourceChanged }
-        let header = Mdx2Header(dictionaryVersion: release.version, sourceSignature: signature, termCount: ordered.count, poolSize: pool.count)
+        let terms = ordered.map { row in
+            MedDRATerm(code: row.code, level: row.level, zh: row.zh, en: row.en, parentPT: row.pt,
+                        primarySOC: row.level == .soc ? row.code : primary[row.level == .llt ? row.pt : row.code] ?? 0, current: row.current)
+        }
+        let extras = try IndexBuilder.build(release: release, terms: terms, progress: progress)
+        guard try DictionaryDiscovery.signature(directories: release.directories, synonyms: release.synonymFiles) == signature else { throw MedDRAError.sourceChanged }
+        let header = Mdx2Header(dictionaryVersion: release.version, sourceSignature: signature, termCount: ordered.count, poolSize: pool.count, extraSize: extras.count)
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
         let metadata = try encoder.encode(header)
         var output = Mdx2Format.magic
@@ -79,9 +82,20 @@ public enum Mdx2Builder {
         Mdx2Format.append(Mdx2Format.endian, to: &output)
         Mdx2Format.append(UInt32(metadata.count), to: &output)
         output.append(metadata)
-        columns.forEach { output.append($0) }; output.append(pool)
+        columns.forEach { output.append($0) }; output.append(pool); output.append(extras)
         try output.write(to: destination, options: .atomic)
         progress(BuildProgress(stage: "基础术语快照已保存", fraction: 1))
+    }
+
+    static func validateDestination(release: MedDRARelease, destination: URL) throws {
+        let target = destination.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.pathComponents + [destination.lastPathComponent]
+        for folder in release.directories.values {
+            let package = folder.lastPathComponent.lowercased() == "medascii" || folder.lastPathComponent.lowercased().hasPrefix("ascii-") ? folder.deletingLastPathComponent() : folder
+            let source = package.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+            guard !target.starts(with: source) else {
+                throw MedDRAError.invalidSource("缓存不得写入词典目录")
+            }
+        }
     }
 
     static func asciiRows(_ url: URL) throws -> [[String]] {

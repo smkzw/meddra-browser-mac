@@ -8,6 +8,7 @@ let package = Package(
     targets: [
         .target(name: "MedDRACore", resources: [.process("Resources")]),
         .executableTarget(name: "MedDRAApp", dependencies: ["MedDRACore"]),
-        .testTarget(name: "MedDRACoreTests", dependencies: ["MedDRACore"])
+        .executableTarget(name: "MedDRABenchmark", dependencies: ["MedDRACore"]),
+        .testTarget(name: "MedDRACoreTests", dependencies: ["MedDRACore"], resources: [.process("Resources")])
     ]
 )

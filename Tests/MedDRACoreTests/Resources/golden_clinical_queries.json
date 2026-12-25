@@ -1,0 +1,1082 @@
+[
+  {
+    "query": "Headache",
+    "category": "exact",
+    "expectedPT": [
+      10019211
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Nausea",
+    "category": "exact",
+    "expectedPT": [
+      10028813
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Vomiting",
+    "category": "exact",
+    "expectedPT": [
+      10047700
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Diarrhoea",
+    "category": "exact",
+    "expectedPT": [
+      10012735
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Dizziness",
+    "category": "exact",
+    "expectedPT": [
+      10013573
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Pyrexia",
+    "category": "exact",
+    "expectedPT": [
+      10037660
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Pruritus",
+    "category": "exact",
+    "expectedPT": [
+      10037087
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Fatigue",
+    "category": "exact",
+    "expectedPT": [
+      10016256
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Insomnia",
+    "category": "exact",
+    "expectedPT": [
+      10022437
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Rash",
+    "category": "exact",
+    "expectedPT": [
+      10037844
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Cough",
+    "category": "exact",
+    "expectedPT": [
+      10011224
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Dyspnoea",
+    "category": "exact",
+    "expectedPT": [
+      10013968
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Constipation",
+    "category": "exact",
+    "expectedPT": [
+      10010774
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Palpitations",
+    "category": "exact",
+    "expectedPT": [
+      10033557
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "Abdominal pain",
+    "category": "exact",
+    "expectedPT": [
+      10000081
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "轻度头痛",
+    "category": "modifier",
+    "expectedPT": [
+      10019211
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "给药后头晕",
+    "category": "modifier",
+    "expectedPT": [
+      10013573
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "一过性恶心",
+    "category": "modifier",
+    "expectedPT": [
+      10028813
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "间断呕吐",
+    "category": "modifier",
+    "expectedPT": [
+      10047700
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "反复腹泻",
+    "category": "modifier",
+    "expectedPT": [
+      10012735
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "夜间咳嗽",
+    "category": "modifier",
+    "expectedPT": [
+      10011224
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "中度乏力",
+    "category": "modifier",
+    "expectedPT": [
+      10003549
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "服药后失眠",
+    "category": "modifier",
+    "expectedPT": [
+      10022437
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "重度皮疹",
+    "category": "modifier",
+    "expectedPT": [
+      10037844
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "术后腹痛",
+    "category": "modifier",
+    "expectedPT": [
+      10000081
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "轻微胸痛",
+    "category": "modifier",
+    "expectedPT": [
+      10008479
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "持续性耳鸣",
+    "category": "modifier",
+    "expectedPT": [
+      10043882
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "注射后瘙痒",
+    "category": "modifier",
+    "expectedPT": [
+      10037087
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "晨起口干",
+    "category": "modifier",
+    "expectedPT": [
+      10013781
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "偶发心悸",
+    "category": "modifier",
+    "expectedPT": [
+      10033557
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "ALT↑",
+    "category": "lab",
+    "expectedPT": [
+      10001551
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "AST↑",
+    "category": "lab",
+    "expectedPT": [
+      10003481
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "WBC↓",
+    "category": "lab",
+    "expectedPT": [
+      10047942
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "PLT↓",
+    "category": "lab",
+    "expectedPT": [
+      10035528
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "Cr↑",
+    "category": "lab",
+    "expectedPT": [
+      10005483
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "Hb↓",
+    "category": "lab",
+    "expectedPT": [
+      10018884
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "BP↑",
+    "category": "lab",
+    "expectedPT": [
+      10005750
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "BP↓",
+    "category": "lab",
+    "expectedPT": [
+      10005734
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "QTc延长",
+    "category": "lab",
+    "expectedPT": [
+      10014387
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "ALP↑",
+    "category": "lab",
+    "expectedPT": [
+      10059570
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "ALB↓",
+    "category": "lab",
+    "expectedPT": [
+      10005287
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "TG↑",
+    "category": "lab",
+    "expectedPT": [
+      10005839
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "CRP↑",
+    "category": "lab",
+    "expectedPT": [
+      10006825
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "LDH↑",
+    "category": "lab",
+    "expectedPT": [
+      10005630
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "尿酸偏高",
+    "category": "lab",
+    "expectedPT": [
+      10005861
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "拉肚子",
+    "category": "colloquial",
+    "expectedPT": [
+      10012735
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "发烧",
+    "category": "colloquial",
+    "expectedPT": [
+      10037660
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "嗓子疼",
+    "category": "colloquial",
+    "expectedPT": [
+      10068319
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "头昏",
+    "category": "colloquial",
+    "expectedPT": [
+      10013573
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "瘦了",
+    "category": "colloquial",
+    "expectedPT": [
+      10047895
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "心慌",
+    "category": "colloquial",
+    "expectedPT": [
+      10033557
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "气短",
+    "category": "colloquial",
+    "expectedPT": [
+      10013968
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "心口疼",
+    "category": "colloquial",
+    "expectedPT": [
+      10008479
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "胸口闷",
+    "category": "colloquial",
+    "expectedPT": [
+      10008469
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "没劲",
+    "category": "colloquial",
+    "expectedPT": [
+      10003549
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "没胃口",
+    "category": "colloquial",
+    "expectedPT": [
+      10061428
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "想吐",
+    "category": "colloquial",
+    "expectedPT": [
+      10028813
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "肚子胀",
+    "category": "colloquial",
+    "expectedPT": [
+      10000060
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "掉头发",
+    "category": "colloquial",
+    "expectedPT": [
+      10001760
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "耳朵响",
+    "category": "colloquial",
+    "expectedPT": [
+      10043882
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "寻麻疹",
+    "category": "phonetic",
+    "expectedPT": [
+      10046735
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "xmz",
+    "category": "phonetic",
+    "expectedPT": [
+      10046735
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "xunmazhen",
+    "category": "phonetic",
+    "expectedPT": [
+      10046735
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "腹泄",
+    "category": "phonetic",
+    "expectedPT": [
+      10012735
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "fuxie",
+    "category": "phonetic",
+    "expectedPT": [
+      10012735
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "搔痒",
+    "category": "phonetic",
+    "expectedPT": [
+      10037087
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "saoyang",
+    "category": "phonetic",
+    "expectedPT": [
+      10037087
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "浮仲",
+    "category": "phonetic",
+    "expectedPT": [
+      10030095
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "头疼",
+    "category": "phonetic",
+    "expectedPT": [
+      10019211
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "toutong",
+    "category": "phonetic",
+    "expectedPT": [
+      10019211
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "恶新",
+    "category": "phonetic",
+    "expectedPT": [
+      10028813
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "exin",
+    "category": "phonetic",
+    "expectedPT": [
+      10028813
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "kesou",
+    "category": "phonetic",
+    "expectedPT": [
+      10011224
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "shimian",
+    "category": "phonetic",
+    "expectedPT": [
+      10022437
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "xinji",
+    "category": "phonetic",
+    "expectedPT": [
+      10033557
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "edema",
+    "category": "english",
+    "expectedPT": [
+      10030095
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "diarrhea",
+    "category": "english",
+    "expectedPT": [
+      10012735
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "anemia",
+    "category": "english",
+    "expectedPT": [
+      10002034
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "dyspnea",
+    "category": "english",
+    "expectedPT": [
+      10013968
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "hematuria",
+    "category": "english",
+    "expectedPT": [
+      10018867
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "hyperglycemia",
+    "category": "english",
+    "expectedPT": [
+      10020635
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "hypoglycemia",
+    "category": "english",
+    "expectedPT": [
+      10020993
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "hypokalemia",
+    "category": "english",
+    "expectedPT": [
+      10021015
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "hyperkalemia",
+    "category": "english",
+    "expectedPT": [
+      10020646
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "hyponatremia",
+    "category": "english",
+    "expectedPT": [
+      10021036
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "hypernatremia",
+    "category": "english",
+    "expectedPT": [
+      10020679
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "headcahe",
+    "category": "english",
+    "expectedPT": [
+      10019211
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "nauesa",
+    "category": "english",
+    "expectedPT": [
+      10028813
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "vomitting",
+    "category": "english",
+    "expectedPT": [
+      10047700
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "palpitatons",
+    "category": "english",
+    "expectedPT": [
+      10033557
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "恶心呕吐",
+    "category": "compound",
+    "expectedPT": [
+      10028813
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "头晕乏力",
+    "category": "compound",
+    "expectedPT": [
+      10013573
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "腹痛腹泻",
+    "category": "compound",
+    "expectedPT": [
+      10000081
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "发热咳嗽",
+    "category": "compound",
+    "expectedPT": [
+      10037660
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "注射部位红肿硬结",
+    "category": "compound",
+    "expectedPT": [
+      10022061
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "胸闷气短",
+    "category": "compound",
+    "expectedPT": [
+      10008469
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "畏寒发热",
+    "category": "compound",
+    "expectedPT": [
+      10008531
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "发热伴咳嗽",
+    "category": "compound",
+    "expectedPT": [
+      10037660
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "头痛及恶心",
+    "category": "compound",
+    "expectedPT": [
+      10019211
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "腹泻伴有腹痛",
+    "category": "compound",
+    "expectedPT": [
+      10012735
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "皮疹和瘙痒",
+    "category": "compound",
+    "expectedPT": [
+      10037844
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "失眠与头痛",
+    "category": "compound",
+    "expectedPT": [
+      10022437
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "恶心、头晕",
+    "category": "compound",
+    "expectedPT": [
+      10028813
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "咳嗽+发热",
+    "category": "compound",
+    "expectedPT": [
+      10011224
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "腹痛/呕吐",
+    "category": "compound",
+    "expectedPT": [
+      10000081
+    ],
+    "compound": true,
+    "allowExact": false
+  },
+  {
+    "query": "头晕",
+    "category": "safety",
+    "expectedPT": [
+      10013573
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "发热",
+    "category": "safety",
+    "expectedPT": [
+      10037660
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "白细胞减少",
+    "category": "safety",
+    "expectedPT": [
+      10047942
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "血小板减少",
+    "category": "safety",
+    "expectedPT": [
+      10035528
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "血压高",
+    "category": "safety",
+    "expectedPT": [
+      10005750
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "血压低",
+    "category": "safety",
+    "expectedPT": [
+      10005734
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "高钾",
+    "category": "safety",
+    "expectedPT": [
+      10020646
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "低钾",
+    "category": "safety",
+    "expectedPT": [
+      10021015
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "心跳快",
+    "category": "safety",
+    "expectedPT": [
+      10033557
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "心跳慢",
+    "category": "safety",
+    "expectedPT": [
+      10006093
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "心跳不齐",
+    "category": "safety",
+    "expectedPT": [
+      10003119
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "眼白发黄",
+    "category": "safety",
+    "expectedPT": [
+      10023126
+    ],
+    "compound": false,
+    "allowExact": false
+  },
+  {
+    "query": "皮肤发黄",
+    "category": "safety",
+    "expectedPT": [
+      10048245
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "打嗝",
+    "category": "safety",
+    "expectedPT": [
+      10020039
+    ],
+    "compound": false,
+    "allowExact": true
+  },
+  {
+    "query": "抽筋",
+    "category": "safety",
+    "expectedPT": [
+      10028334
+    ],
+    "compound": false,
+    "allowExact": false
+  }
+]

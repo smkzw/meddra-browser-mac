@@ -6,6 +6,7 @@ final class FoundationTests: XCTestCase {
         XCTAssertEqual(DictionaryDiscovery.inferVersion(URL(fileURLWithPath: "/tmp/MedDRA_29_1_English/MedAscii")), "29.1")
         XCTAssertEqual(DictionaryDiscovery.inferVersion(URL(fileURLWithPath: "/tmp/ascii-290")), "29.0")
         XCTAssertNil(DictionaryDiscovery.inferVersion(URL(fileURLWithPath: "/tmp/unknown")))
+        XCTAssertNil(DictionaryDiscovery.inferVersion(URL(fileURLWithPath: "/tmp/12345678-29-1abc-def0/MDB4/meddra_synonym_english.asc")))
     }
 
     func testReadOnlyBilingualDiscoveryAndSignature() throws {

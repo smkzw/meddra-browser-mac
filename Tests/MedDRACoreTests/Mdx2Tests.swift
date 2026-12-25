@@ -10,6 +10,10 @@ final class Mdx2Tests: XCTestCase {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             let zh = lang == "Chinese"
             let files = [
+                "soc_hlgt":"10000001$10000002$\n",
+                "hlgt_hlt":"10000002$10000003$\n",
+                "hlt_pt":"10000003$10000004$\n",
+                "smq_list":"",
                 "soc": "10000001$\(zh ? "各类检查" : "Investigations")$Inv$\n",
                 "hlgt": "10000002$Group$\n",
                 "hlt": "10000003$High$\n",

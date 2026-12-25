@@ -1,0 +1,207 @@
+import Foundation
+
+public enum MatchChannel: Int, Sendable, Codable, CaseIterable { case c0,c1,c2,c3,c4,c5,c6,c7 }
+public enum ClinicalWarningType:String,Sendable,Codable { case crossSOC="cross_soc",compoundAE="compound_ae",upcodingRisk="upcoding_risk",ambiguous,distinctPT="distinct_pt",nonCurrentLLT="non_current_llt" }
+public struct ClinicalWarning: Sendable, Equatable { public let type:ClinicalWarningType; public let messageZh:String }
+public struct SearchHit: Sendable {
+    public let term:MedDRATerm
+    public let score:Int
+    public let matchChannel:MatchChannel
+    public let matchLabelZh:String
+    public let explanationZh:String
+    public let primarySOC:PrimarySOC?
+    public let clinicalWarning:ClinicalWarning?
+    public let isEligibleForExactBatchAccept:Bool
+}
+public struct CompoundSegment:Sendable { public let text:String; public let candidates:[SearchHit] }
+public struct CompoundAlert:Sendable { public let segments:[CompoundSegment]; public let reasonZh:String }
+public struct SearchResponse:Sendable {
+    public let rawQuery:String
+    public let plan:QueryPlan
+    public let hits:[SearchHit]
+    public let compoundAlert:CompoundAlert?
+    public let smqs:[SMQ]
+}
+public struct SearchOptions:Sendable {
+    public var levels:Set<TermLevel> = Set(TermLevel.allCases)
+    public var socCodes:Set<UInt32> = []
+    public var includeNonCurrent=false
+    public var ignoreDiacritics=true
+    public var limit=50
+    public init() {}
+}
+public enum BooleanOperator:Sendable { case and,or,not }
+public enum TextOperator:Sendable { case contains,exact,begins,ends }
+public struct SearchCondition:Sendable {
+    public var text:String
+    public var operation:TextOperator
+    public init(_ text:String,operation:TextOperator = .contains) { self.text=text;self.operation=operation }
+}
+public final class SearchEngine:Sendable {
+    public let reader:Mdx2Reader
+    public init(reader:Mdx2Reader) { self.reader=reader }
+    private func allowed(_ t:MedDRATerm,_ options:SearchOptions)->Bool {
+        options.levels.contains(t.level) && (options.includeNonCurrent || t.current) && (options.socCodes.isEmpty || options.socCodes.contains(t.primarySOC) || reader.paths(for:t).contains{options.socCodes.contains($0.soc.code)})
+    }
+    public func search(_ query:String,options:SearchOptions=SearchOptions())->SearchResponse { search(query,options:options,split:true) }
+    private func search(_ query:String,options:SearchOptions,split:Bool)->SearchResponse {
+        let plan=ClinicalLinguistics.plan(query), n=plan.normalized
+        if n.isEmpty { return SearchResponse(rawQuery:query,plan:plan,hits:[],compoundAlert:nil,smqs:[]) }
+        let literal=reader.table.ids("raw:"+query).compactMap{reader.term(at:Int($0))}
+        let exactLLTs=literal.filter{$0.level == .llt && $0.current}
+        let segments=split && exactLLTs.isEmpty ? ClinicalLinguistics.compoundSegments(query):[]
+        var hits=[String:SearchHit]()
+        let labels=["完全匹配","英美拼写与词形","临床同义与缩写","去修饰核心命中","拼音与同音纠错","包含与原话覆盖","拼写与易混淆提示","SMQ 与复合事件"]
+        func offer(_ ids:[UInt32],_ score:Int,_ channel:MatchChannel,_ reason:String,_ warning:ClinicalWarning?=nil,investigations:Bool=false) {
+            for id in ids {
+                guard let t=reader.term(at:Int(id)),allowed(t,options) else { continue }
+                let soc=reader.primarySOC(for:t)
+                if investigations && soc?.en != "Investigations" { continue }
+                let eligible=channel == .c0 && score==100 && t.level == .llt && t.current && exactLLTs.count==1 && (t.zh==query || t.en==query) && reader.term(code:t.parentPT,level:.pt) != nil && segments.isEmpty
+                let w=warning ?? (!t.current ? ClinicalWarning(type:.nonCurrentLLT,messageZh:"非当前 LLT，不能用于接受编码。"):nil)
+                let actualScore = channel == .c0 && score==100 && t.level != .llt && UInt32(query)==nil ? 99:score
+                let hit=SearchHit(term:t,score:actualScore,matchChannel:channel,matchLabelZh:labels[channel.rawValue],explanationZh:reason,primarySOC:soc,clinicalWarning:w,isEligibleForExactBatchAccept:eligible)
+                if let old=hits[t.id],old.matchChannel.rawValue<channel.rawValue || (old.matchChannel==channel && old.score>=score) { continue }
+                hits[t.id]=hit
+            }
+        }
+        offer(reader.table.ids("raw:"+query),100,.c0,"原词区分大小写完全匹配")
+        offer(reader.table.ids("n:"+n),99,.c0,"规范化或忽略大小写匹配；须人工确认")
+        if let code=UInt32(query),query.count==8 { offer(reader.terms(code:code).compactMap{reader.row(of:$0)},100,.c0,"代码精确匹配；须人工确认") }
+        if query.unicodeScalars.allSatisfy({ CharacterSet.letters.contains($0) || CharacterSet.whitespaces.contains($0) || "-'".unicodeScalars.contains($0) }) { offer(reader.table.ids("uk:"+ClinicalLinguistics.englishKey(query)),96,.c1,"英美拼写、词序或复数词形归一") }
+        offer(reader.table.ids("alias:"+n),92,.c2,"MDB4 同义词参考；须人工确认")
+        let words=n.split(separator:" ").map(String.init)
+        if words.count>1 && words.count<=12 {
+            for i in words.indices {
+                let alternatives=(reader.table.text("syn:"+words[i]) ?? "").split(separator:"\n").prefix(12)
+                for alternative in alternatives where alternative != words[i] {
+                    var revised=words;revised[i]=String(alternative)
+                    offer(reader.table.ids("n:"+revised.joined(separator:" ")),88,.c2,"MDB4 词组同义改写；须人工确认")
+                }
+            }
+        }
+        for rule in ClinicalLinguistics.rules {
+            let source=ClinicalLinguistics.normalize(rule.source)
+            var target:String?=nil
+            if rule.tier=="L2" {
+                if n==source && rule.source != "PT" { target=rule.target }
+                else if rule.investigations==true {
+                    var bases=[source,ClinicalLinguistics.normalize(rule.target)]
+                    if rule.target.hasPrefix("血") { bases.append(ClinicalLinguistics.normalize(String(rule.target.dropFirst()))) }
+                    if rule.source=="GLU" { bases.append("血糖") }
+                    guard let base=bases.sorted(by:{$0.count>$1.count}).first(where:{n.hasPrefix($0)}) else { continue }
+                    let tail=String(n.dropFirst(base.count)).trimmingCharacters(in:.whitespaces)
+                    let dirs=["↑":"升高","增高":"升高","高":"升高","偏高":"升高","升高":"升高","↓":"降低","低":"降低","偏低":"降低","减少":"降低","降低":"降低","下降":"降低","异常":"异常","延长":"延长"]
+                    if let direction=dirs[tail] { target=rule.target+direction }
+                }
+            } else if n==source { target=rule.target }
+            if let target {
+                let isL3=rule.tier=="L3", isTrend=rule.tier=="trend"
+                let warning=isL3 ? ClinicalWarning(type:ClinicalWarningType(rawValue:rule.warningType ?? "") ?? .ambiguous,messageZh:rule.note):nil
+                let tn=ClinicalLinguistics.normalize(target)
+                var ids=reader.table.ids("n:"+tn)
+                if ids.isEmpty && !isL3 { ids=containCandidates(tn).filter{reader.term(at:Int($0)).map{ClinicalLinguistics.normalize($0.zh).contains(tn)} ?? false} }
+                offer(ids,isL3 ? 78:rule.tier=="L1" ? 92:91,isL3 ? .c6:.c2,"「\(query)」→「\(target)」；\(rule.note)",warning,investigations:rule.investigations==true || isTrend)
+            }
+        }
+        if plan.core != n && !plan.core.isEmpty {
+            let exact=reader.table.ids("n:"+plan.core)
+            offer(exact,89,.c3,"已去除修饰语「\(plan.removedModifiers.joined(separator:"、"))」")
+            if exact.isEmpty {
+                let covered=containCandidates(plan.core).prefix(150).filter { id in
+                    guard let t=reader.term(at:Int(id)) else { return false }
+                    return [t.zh,t.en].filter{!$0.isEmpty}.contains { name in
+                        let normalized=ClinicalLinguistics.normalize(name)
+                        return normalized.contains(plan.core) || (normalized.count>=3 && plan.core.contains(normalized)) || (abs(normalized.count-plan.core.count)<=1 && ClinicalLinguistics.distance(normalized,plan.core)<=1)
+                    }
+                }
+                offer(Array(covered),85,.c3,"已去除修饰语「\(plan.removedModifiers.joined(separator:"、"))」；核心近似候选，须核对")
+            }
+        }
+        let py=PinyinIndex.keys(n)
+        let chinese=n.unicodeScalars.contains{(0x3400...0x9fff).contains($0.value)}
+        if !chinese && n.count>=2 {
+            offer(reader.table.ids("pf:"+n),86,.c4,"中文全拼匹配")
+            offer(reader.table.ids("pi:"+n),80,.c4,"中文拼音首字母匹配")
+            if n.count>=3 { offer(reader.table.prefixedIDs("pi:"+n),80,.c4,"中文拼音首字母前缀匹配") }
+            if n.count>=4 { offer(reader.table.ids("px:"+PinyinIndex.fuzzy(n)),82,.c4,"中文模糊音匹配") }
+        } else if chinese {
+            let possible=Set(py.full.flatMap{reader.table.ids("pf:"+$0)}+py.fuzzy.flatMap{reader.table.ids("px:"+$0)})
+            let ids=possible.filter{ id in
+                guard let t=reader.term(at:Int(id)) else { return false }
+                let aliases=ClinicalLinguistics.rules.filter{$0.tier=="L1" && $0.target==t.zh}.map(\.source)
+                return ([t.zh]+aliases).contains{ !Set($0).intersection(Set(n)).isEmpty && abs($0.count-n.count)<=1 && ClinicalLinguistics.distance($0,n)<=max(1,n.count/3) }
+            }
+            offer(Array(ids),85,.c4,"同音或音近字候选，须核对原话")
+        }
+        let hasStrong=hits.values.contains{$0.matchChannel.rawValue<=4}
+        if !hasStrong && n.count>2 && n.count<=64 {
+            let chars=Array(n)
+            for i in 0..<(chars.count-1) { var swapped=chars;swapped.swapAt(i,i+1);offer(reader.table.ids("n:"+String(swapped)),81,.c6,"相邻字母交换候选；须人工核对") }
+        }
+        let candidates=containCandidates(n)
+        let qgrams=ClinicalLinguistics.grams(n)
+        let weights=Dictionary(uniqueKeysWithValues:qgrams.map{($0,log(Double(reader.count+1)/Double(Int(reader.table.ids("idf:"+$0).first ?? 0)+1)))})
+        for id in candidates.prefix(hasStrong ? 100:350) {
+            guard let t=reader.term(at:Int(id)) else { continue }
+            let names=[ClinicalLinguistics.normalize(t.zh),ClinicalLinguistics.normalize(t.en)].filter{!$0.isEmpty}
+            if names.contains(where:{$0.contains(n) || (n.contains($0) && $0.count>=2)}) {
+                let overlap=qgrams.reduce(0.0) { sum,g in sum + (t.zh.contains(g) ? (weights[g] ?? 0):0) }
+                offer([id],min(84,78+Int(overlap/5)),.c5,"包含匹配或原话覆盖；二字核心词权重排序")
+            } else if !hasStrong && n.count<=64 {
+                let distances=names.filter{abs($0.count-n.count)<=2}.map{ClinicalLinguistics.distance($0,n)}
+                if let distance=distances.min(),distance<=max(1,min(3,n.count/5)) { offer([id],84-distance*3,.c6,"拼写编辑距离 \(distance)；须人工核对") }
+            }
+        }
+        if query.count>=3 && query.count<8 && query.utf8.allSatisfy({(48...57).contains($0)}) {
+            var matches=[UInt32]()
+            for i in 0..<reader.count where String(reader.value(0,i)).contains(query) {
+                matches.append(UInt32(i));if matches.count>=500 { break }
+            }
+            offer(matches,80,.c5,"代码前缀或片段匹配；须核对完整代码")
+        }
+        let sorted=hits.values.sorted {
+            if $0.matchChannel != $1.matchChannel { return $0.matchChannel.rawValue<$1.matchChannel.rawValue }
+            if $0.score != $1.score { return $0.score>$1.score }
+            if $0.term.level != $1.term.level { return $0.term.level.rawValue>$1.term.level.rawValue }
+            let l=min(abs($0.term.zh.count-query.count),abs($0.term.en.count-query.count)),r=min(abs($1.term.zh.count-query.count),abs($1.term.en.count-query.count))
+            return l==r ? $0.term.code<$1.term.code:l<r
+        }
+        let compound=segments.isEmpty ? nil:CompoundAlert(segments:segments.map{ s in var o=options;o.limit=3;return CompoundSegment(text:s,candidates:search(s,options:o,split:false).hits)},reasonZh:"疑似复合不良事件，请核查是否分别编码；保留全部子项。")
+        return SearchResponse(rawQuery:query,plan:plan,hits:Array(sorted.prefix(max(0,options.limit))),compoundAlert:compound,smqs:reader.searchSMQ(query,includeNonCurrent:options.includeNonCurrent))
+    }
+    private func containCandidates(_ n:String)->[UInt32] {
+        let lists=ClinicalLinguistics.grams(n).map{reader.table.ids("g:"+$0)}.filter{!$0.isEmpty}.sorted{$0.count<$1.count}
+        var scores=[UInt32:Int]()
+        for list in lists.prefix(3) { for id in list.prefix(5_000) { scores[id,default:0]+=1 } }
+        return scores.keys.sorted { scores[$0]==scores[$1] ? $0<$1:scores[$0]!>scores[$1]! }
+    }
+    public func advanced(_ first:SearchCondition,_ second:SearchCondition,operation:BooleanOperator,options:SearchOptions=SearchOptions())->[MedDRATerm] {
+        func matches(_ term:MedDRATerm,_ condition:SearchCondition)->Bool {
+            let needle=ClinicalLinguistics.normalize(condition.text,ignoreDiacritics:options.ignoreDiacritics)
+            return [term.zh,term.en,String(term.code)].contains{ raw in
+                let name=ClinicalLinguistics.normalize(raw,ignoreDiacritics:options.ignoreDiacritics)
+                switch condition.operation { case .contains:return name.contains(needle);case .exact:return name==needle;case .begins:return name.hasPrefix(needle);case .ends:return name.hasSuffix(needle) }
+            }
+        }
+        func candidates(_ condition:SearchCondition)->Set<UInt32> {
+            let n=ClinicalLinguistics.normalize(condition.text)
+            if n.count<2 || n.utf8.allSatisfy({(48...57).contains($0)}) { return Set((0..<reader.count).map(UInt32.init)) }
+            if condition.operation == .exact { return Set(reader.table.ids("n:"+n)) }
+            let lists=ClinicalLinguistics.grams(n).map{reader.table.ids("g:"+$0)}.sorted{$0.count<$1.count}
+            guard let first=lists.first else { return [] }
+            var ids=Set(first)
+            for list in lists.dropFirst().prefix(3) { ids.formIntersection(list) }
+            return ids
+        }
+        let aCandidates=candidates(first),bCandidates=candidates(second)
+        let ids=operation == .or ? aCandidates.union(bCandidates):aCandidates
+        var result=[MedDRATerm]()
+        for i in ids.sorted() {
+            guard let t=reader.term(at:Int(i)),allowed(t,options) else { continue }
+            let a=matches(t,first),b=matches(t,second)
+            if operation == .and ? a && b:operation == .or ? a || b:a && !b { result.append(t) }
+        }
+        return Array(result.prefix(max(0,options.limit)))
+    }
+}

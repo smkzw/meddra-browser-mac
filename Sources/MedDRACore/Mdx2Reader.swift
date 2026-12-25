@@ -7,6 +7,7 @@ public final class Mdx2Reader: @unchecked Sendable {
     private let header: Mdx2Header
     private let columnsStart: Int
     private let poolStart: Int
+    let table: MappedTable
     public var count: Int { header.termCount }
     public var dictionaryVersion: String { header.dictionaryVersion }
     public var sourceSignature: String { header.sourceSignature }
@@ -21,14 +22,15 @@ public final class Mdx2Reader: @unchecked Sendable {
         let length = Int(Mdx2Format.uint(bytes, 16))
         guard length <= 65_536, length <= bytes.count - 20 else { throw MedDRAError.invalidIndex("头长度错误") }
         let parsed = try JSONDecoder().decode(Mdx2Header.self, from: bytes.subdata(in: 20..<(20 + length)))
-        guard parsed.termCount >= 0, parsed.termCount <= 2_000_000, parsed.poolSize >= 0,
+        guard parsed.termCount >= 0, parsed.termCount <= 2_000_000, parsed.poolSize >= 0, parsed.extraSize >= 4, parsed.extraSize <= bytes.count,
               parsed.poolSize <= bytes.count,
-              20 + length + parsed.termCount * Mdx2Format.columns * 4 + parsed.poolSize == bytes.count else {
+              20 + length + parsed.termCount * Mdx2Format.columns * 4 + parsed.poolSize + parsed.extraSize == bytes.count else {
             throw MedDRAError.invalidIndex("列长度错误")
         }
         if let expectedSignature, expectedSignature != parsed.sourceSignature { throw MedDRAError.sourceChanged }
         data = bytes; header = parsed; columnsStart = 20 + length
         poolStart = columnsStart + parsed.termCount * Mdx2Format.columns * 4
+        table = try MappedTable(data: bytes, start: poolStart + parsed.poolSize, length: parsed.extraSize)
         // Validate all string ranges and sort order once, before exposing unchecked access.
         var previous: (UInt32, UInt32) = (0, 0)
         for i in 0..<count {
@@ -41,7 +43,7 @@ public final class Mdx2Reader: @unchecked Sendable {
             }
         }
     }
-    private func value(_ column: Int, _ row: Int) -> UInt32 {
+    func value(_ column: Int, _ row: Int) -> UInt32 {
         Mdx2Format.uint(data, columnsStart + (column * count + row) * 4)
     }
     private func string(_ col: Int, _ row: Int) -> String {

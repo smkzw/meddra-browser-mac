@@ -1,0 +1,93 @@
+Building for production...
+[4 / 12]
+[5 / 13] MedDRACore
+[7 / 14] MedDRACore
+[15 / 20] MedDRABenchmark-product
+[17 / 22] MedDRAApp-product
+[19 / 22] MedDRABenchmark-product
+[22 / 22] MedDRABenchmark-product
+[25 / 25] MedDRABenchmark-product
+Build complete! (6.85秒)
+STAGE 读取 en SOC seconds=0.07934308052062988
+STAGE 读取 en HLGT seconds=0.08023297786712646
+STAGE 读取 en HLT seconds=0.08345901966094971
+STAGE 读取 en PT seconds=0.1388760805130005
+STAGE 读取 en LLT seconds=0.33944404125213623
+STAGE 读取 zh SOC seconds=0.5542200803756714
+STAGE 读取 zh HLGT seconds=0.5552290678024292
+STAGE 读取 zh HLT seconds=0.5586360692977905
+STAGE 读取 zh PT seconds=0.6090999841690063
+STAGE 读取 zh LLT seconds=0.7819770574569702
+STAGE 建立临床检索倒排 seconds=4.308930993080139
+STAGE 写入映射倒排段 seconds=5.335798025131226
+STAGE 基础术语快照已保存 seconds=6.3695820569992065
+BUILD seconds=6.377048015594482 peak_rss=610664448 bytes=78103332
+READER load_ms=3.2390356063842773 peak_rss=9584640 count=121106
+READER load_ms=3.4379959106445312 peak_rss=9584640 count=121106
+SLOW Headache ms=20.030975341796875
+MISS 高钾 rank=4 top=高钾尿/Hyperkaliuria | 高钾尿/Kaluresis | 高钾尿/Kaliuresis
+GOLDEN total=120 ranked=105 recall1=0.9904761904761905 recall5=1.0 mrr=0.9928571428571429 compoundMiss=0 unsafe=0 median_ms=1.3409852981567383 p95_ms=7.732033729553223 peak_rss=61587456
+Building for production...
+[1 / 5]
+[2 / 6] MedDRACore
+[3 / 7] MedDRACore
+[15 / 20] MedDRABenchmark-product
+[16 / 21] MedDRAApp-product
+[18 / 23] MedDRAApp-product
+[20 / 23] MedDRABenchmark-product
+[22 / 23] MedDRABenchmark-product
+[22 / 23] MedDRACoreTests-product
+[26 / 30] MedDRACoreTests-product
+[28 / 30] MedDRACoreTests-product
+[32 / 32] MedDRABenchmark-product
+Build complete! (7.69秒)
+Test Suite 'All tests' started at 2026-12-25 10:48:44.407.
+Test Suite 'MedDRACoreTests.xctest' started at 2026-12-25 10:48:44.408.
+Test Suite 'FoundationTests' started at 2026-12-25 10:48:44.408.
+Test Case '-[MedDRACoreTests.FoundationTests testGeneratedTokensHaveNoDrift]' started.
+Test Case '-[MedDRACoreTests.FoundationTests testGeneratedTokensHaveNoDrift]' passed (0.073 seconds).
+Test Case '-[MedDRACoreTests.FoundationTests testReadOnlyBilingualDiscoveryAndSignature]' started.
+Test Case '-[MedDRACoreTests.FoundationTests testReadOnlyBilingualDiscoveryAndSignature]' passed (0.005 seconds).
+Test Case '-[MedDRACoreTests.FoundationTests testVersionParsing]' started.
+Test Case '-[MedDRACoreTests.FoundationTests testVersionParsing]' passed (0.000 seconds).
+Test Suite 'FoundationTests' passed at 2026-12-25 10:48:44.487.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 0.079 (0.079) seconds
+Test Suite 'HierarchySMQTests' started at 2026-12-25 10:48:44.487.
+Test Case '-[MedDRACoreTests.HierarchySMQTests testDuplicateLiteralAndDiacriticFilters]' started.
+Test Case '-[MedDRACoreTests.HierarchySMQTests testDuplicateLiteralAndDiacriticFilters]' passed (0.019 seconds).
+Test Case '-[MedDRACoreTests.HierarchySMQTests testHierarchyAndSMQ]' started.
+Test Case '-[MedDRACoreTests.HierarchySMQTests testHierarchyAndSMQ]' passed (0.011 seconds).
+Test Case '-[MedDRACoreTests.HierarchySMQTests testLibraryLRUAndCancellation]' started.
+Test Case '-[MedDRACoreTests.HierarchySMQTests testLibraryLRUAndCancellation]' passed (0.056 seconds).
+Test Case '-[MedDRACoreTests.HierarchySMQTests testOfficialSynonymGroupsAreDeterministic]' started.
+Test Case '-[MedDRACoreTests.HierarchySMQTests testOfficialSynonymGroupsAreDeterministic]' passed (0.018 seconds).
+Test Case '-[MedDRACoreTests.HierarchySMQTests testSearchSafetyPinyinAndBoolean]' started.
+Test Case '-[MedDRACoreTests.HierarchySMQTests testSearchSafetyPinyinAndBoolean]' passed (0.013 seconds).
+Test Suite 'HierarchySMQTests' passed at 2026-12-25 10:48:44.604.
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.116 (0.117) seconds
+Test Suite 'Mdx2Tests' started at 2026-12-25 10:48:44.604.
+Test Case '-[MedDRACoreTests.Mdx2Tests testRealDictionaryReadOnlyBenchmark]' started.
+Test Case '-[MedDRACoreTests.Mdx2Tests testRealDictionaryReadOnlyBenchmark]' passed (6.247 seconds).
+Test Case '-[MedDRACoreTests.Mdx2Tests testRejectWritesInsideSourcesAndChangedSignature]' started.
+Test Case '-[MedDRACoreTests.Mdx2Tests testRejectWritesInsideSourcesAndChangedSignature]' passed (0.008 seconds).
+Test Case '-[MedDRACoreTests.Mdx2Tests testRoundTripCodesCurrencyAndCorruptHeader]' started.
+Test Case '-[MedDRACoreTests.Mdx2Tests testRoundTripCodesCurrencyAndCorruptHeader]' passed (0.009 seconds).
+Test Suite 'Mdx2Tests' passed at 2026-12-25 10:48:50.868.
+	 Executed 3 tests, with 0 failures (0 unexpected) in 6.264 (6.264) seconds
+Test Suite 'SearchTests' started at 2026-12-25 10:48:50.868.
+Test Case '-[MedDRACoreTests.SearchTests testLinguisticsAndRules]' started.
+Test Case '-[MedDRACoreTests.SearchTests testLinguisticsAndRules]' passed (0.000 seconds).
+Test Case '-[MedDRACoreTests.SearchTests testRealGoldenWhenConfigured]' started.
+Test Case '-[MedDRACoreTests.SearchTests testRealGoldenWhenConfigured]' passed (0.409 seconds).
+Test Suite 'SearchTests' passed at 2026-12-25 10:48:51.277.
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.410 (0.410) seconds
+Test Suite 'MedDRACoreTests.xctest' passed at 2026-12-25 10:48:51.277.
+	 Executed 13 tests, with 0 failures (0 unexpected) in 6.868 (6.869) seconds
+Test Suite 'All tests' passed at 2026-12-25 10:48:51.277.
+	 Executed 13 tests, with 0 failures (0 unexpected) in 6.868 (6.870) seconds
+MDX2_BASELINE version=29.1 terms=121106 bytes=78103332 build_s=6.1690109968185425 load_ms=2.424001693725586 process_peak_rss_bytes=680263680
+◇ Test run started.
+↳ Testing Library Version: 2503
+↳ Target Platform: arm64e-apple-macos14.0
+✔ Test run with 0 tests in 0 suites passed after 0.001 seconds.
+SOURCE_READONLY_VERIFIED 138 ASC files: SHA-256, size and mtime unchanged

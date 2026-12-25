@@ -68,8 +68,8 @@
     "target": "上呼吸道炎症",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "distinct_pt",
+    "note": "「上呼吸道卡他」与「上呼吸道炎症」仅供鉴别核对；不能视为相同医学概念。"
   },
   {
     "originalRow": 9,
@@ -77,8 +77,8 @@
     "target": "体温升高",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「发热」与「体温升高」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 10,
@@ -86,8 +86,8 @@
     "target": "眩晕",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "distinct_pt",
+    "note": "「头晕」与「眩晕」仅供鉴别核对；不能视为相同医学概念。"
   },
   {
     "originalRow": 11,
@@ -104,8 +104,8 @@
     "target": "肝酶升高",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "distinct_pt",
+    "note": "「转氨酶升高」与「肝酶升高」仅供鉴别核对；不能视为相同医学概念。"
   },
   {
     "originalRow": 14,
@@ -113,8 +113,8 @@
     "target": "白细胞计数降低",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「白细胞减少」与「白细胞计数降低」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 15,
@@ -122,8 +122,8 @@
     "target": "血小板计数降低",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「血小板减少」与「血小板计数降低」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 16,
@@ -176,8 +176,8 @@
     "target": "血压升高",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「血压高」与「血压升高」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 22,
@@ -185,8 +185,8 @@
     "target": "高血压",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「血压高」与「高血压」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 23,
@@ -194,8 +194,8 @@
     "target": "血压降低",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「血压低」与「血压降低」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 24,
@@ -203,8 +203,8 @@
     "target": "低血压",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「血压低」与「低血压」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 25,
@@ -401,8 +401,8 @@
     "target": "蛋白尿",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「尿里有蛋白」与「蛋白尿」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 47,
@@ -410,8 +410,8 @@
     "target": "蛋白尿",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「尿蛋白高」与「蛋白尿」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 48,
@@ -608,8 +608,8 @@
     "target": "心动过速",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "upcoding_risk",
+    "note": "「心跳快」与「心动过速」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
   },
   {
     "originalRow": 70,
@@ -617,8 +617,8 @@
     "target": "心悸",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "upcoding_risk",
+    "note": "「心跳快」与「心悸」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
   },
   {
     "originalRow": 71,
@@ -626,8 +626,8 @@
     "target": "心动过缓",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "upcoding_risk",
+    "note": "「心跳慢」与「心动过缓」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
   },
   {
     "originalRow": 72,
@@ -635,8 +635,8 @@
     "target": "心律失常",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "upcoding_risk",
+    "note": "「心跳不齐」与「心律失常」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
   },
   {
     "originalRow": 73,
@@ -644,8 +644,8 @@
     "target": "黄疸",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "upcoding_risk",
+    "note": "「眼白发黄」与「黄疸」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
   },
   {
     "originalRow": 74,
@@ -653,8 +653,8 @@
     "target": "黄疸",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "upcoding_risk",
+    "note": "「皮肤发黄」与「黄疸」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
   },
   {
     "originalRow": 75,
@@ -698,8 +698,8 @@
     "target": "嗳气",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "ambiguous",
+    "note": "「打嗝」与「嗳气」仅供鉴别核对；原话存在多义性，须澄清所指症状。"
   },
   {
     "originalRow": 80,
@@ -707,8 +707,8 @@
     "target": "呃逆",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "ambiguous",
+    "note": "「打嗝」与「呃逆」仅供鉴别核对；原话存在多义性，须澄清所指症状。"
   },
   {
     "originalRow": 81,
@@ -743,8 +743,8 @@
     "target": "肌肉痉挛",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "ambiguous",
+    "note": "「抽筋」与「肌肉痉挛」仅供鉴别核对；原话存在多义性，须澄清所指症状。"
   },
   {
     "originalRow": 85,
@@ -761,8 +761,8 @@
     "target": "多汗",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "ambiguous",
+    "note": "「出虚汗」与「多汗」仅供鉴别核对；原话存在多义性，须澄清所指症状。"
   },
   {
     "originalRow": 87,
@@ -878,8 +878,8 @@
     "target": "高钾血症",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「高钾」与「高钾血症」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 100,
@@ -887,8 +887,8 @@
     "target": "低钾血症",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「低钾」与「低钾血症」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 101,
@@ -896,8 +896,8 @@
     "target": "低钠血症",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「低钠」与「低钠血症」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 102,
@@ -905,8 +905,8 @@
     "target": "高钠血症",
     "tier": "L3",
     "lang": "zh",
-    "warningType": "clinical_review",
-    "note": "易混淆或过度编码线索，须结合原始记录人工核对，不能直接确认为同义词。"
+    "warningType": "cross_soc",
+    "note": "「高钠」与「高钠血症」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
   },
   {
     "originalRow": 103,
@@ -943,5 +943,1160 @@
     "lang": "zh",
     "warningType": null,
     "note": "按 Phase 2 蓝图 §2.1 治理；原词精确命中优先。"
+  },
+  {
+    "source": "ALT",
+    "target": "丙氨酸氨基转移酶",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "AST",
+    "target": "天门冬氨酸氨基转移酶",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "ALP",
+    "target": "血碱性磷酸酶",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "GGT",
+    "target": "γ-谷氨酰转移酶",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "TBIL",
+    "target": "血胆红素",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "DBIL",
+    "target": "结合胆红素",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "IBIL",
+    "target": "非结合胆红素",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "ALB",
+    "target": "血白蛋白",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "TP",
+    "target": "血蛋白",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "Cr",
+    "target": "血肌酐",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "SCr",
+    "target": "血肌酐",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "BUN",
+    "target": "血尿素",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "eGFR",
+    "target": "肾小球滤过率",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "UA",
+    "target": "血尿酸",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "WBC",
+    "target": "白细胞计数",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "ANC",
+    "target": "中性粒细胞计数",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "NEUT",
+    "target": "中性粒细胞计数",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "LYM",
+    "target": "淋巴细胞计数",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "RBC",
+    "target": "红细胞计数",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "Hb",
+    "target": "血红蛋白",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "HGB",
+    "target": "血红蛋白",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "PLT",
+    "target": "血小板计数",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "INR",
+    "target": "国际标准化比值",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "APTT",
+    "target": "活化部分凝血活酶时间",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "FIB",
+    "target": "血纤维蛋白原",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "D-Dimer",
+    "target": "纤维蛋白D二聚体",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "CRP",
+    "target": "C反应蛋白",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "hs-CRP",
+    "target": "C反应蛋白",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "ESR",
+    "target": "红细胞沉降率",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "PCT",
+    "target": "降钙素原",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "CK",
+    "target": "血肌酸磷酸激酶",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "CK-MB",
+    "target": "肌酸磷酸激酶MB",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "cTnI",
+    "target": "肌钙蛋白I",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "cTnT",
+    "target": "肌钙蛋白T",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "BNP",
+    "target": "脑钠肽",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "NT-proBNP",
+    "target": "N末端脑钠肽前体",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "HbA1c",
+    "target": "糖化血红蛋白",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "FBG",
+    "target": "血葡萄糖",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "GLU",
+    "target": "血葡萄糖",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "TC",
+    "target": "血胆固醇",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "TG",
+    "target": "血甘油三酯",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "LDL",
+    "target": "低密度脂蛋白",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "LDL-C",
+    "target": "低密度脂蛋白",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "HDL",
+    "target": "高密度脂蛋白",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "HDL-C",
+    "target": "高密度脂蛋白",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "TSH",
+    "target": "血促甲状腺激素",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "FT3",
+    "target": "游离三碘甲状腺原氨酸",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "FT4",
+    "target": "游离甲状腺素",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "K+",
+    "target": "血钾",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "Na+",
+    "target": "血钠",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "Ca2+",
+    "target": "血钙",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "ECG",
+    "target": "心电图",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "EKG",
+    "target": "心电图",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "QTc",
+    "target": "心电图QT间期",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "BP",
+    "target": "血压",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "SBP",
+    "target": "收缩压",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "DBP",
+    "target": "舒张压",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "HR",
+    "target": "心率",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "SpO2",
+    "target": "氧饱和度",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "LVEF",
+    "target": "射血分数",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "BMI",
+    "target": "体重指数",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "PT",
+    "target": "凝血酶原时间",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "ALT/SGPT",
+    "target": "丙氨酸氨基转移酶",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "AST/SGOT",
+    "target": "天门冬氨酸氨基转移酶",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "MCV",
+    "target": "平均红细胞体积",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "MCH",
+    "target": "平均红细胞血红蛋白量",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "MCHC",
+    "target": "平均红细胞血红蛋白浓度",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "HCT",
+    "target": "血细胞比容",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "RDW",
+    "target": "红细胞分布宽度",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "MPV",
+    "target": "平均血小板体积",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "EOS",
+    "target": "嗜酸性粒细胞计数",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "BASO",
+    "target": "嗜碱性粒细胞计数",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "MONO",
+    "target": "单核细胞计数",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "LDH",
+    "target": "血乳酸脱氢酶",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "AMY",
+    "target": "血淀粉酶",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "LIP",
+    "target": "脂肪酶",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "Mg",
+    "target": "血镁",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "PO4",
+    "target": "血磷",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "Cl",
+    "target": "血氯",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": true
+  },
+  {
+    "source": "URI",
+    "target": "上呼吸道感染",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "URTI",
+    "target": "上呼吸道感染",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "LRTI",
+    "target": "下呼吸道感染",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "UTI",
+    "target": "尿路感染",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "GI",
+    "target": "胃肠道疾病",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "SOB",
+    "target": "呼吸困难",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "MI",
+    "target": "心肌梗死",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "AMI",
+    "target": "急性心肌梗死",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "AF",
+    "target": "心房颤动",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "AFib",
+    "target": "心房颤动",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "SVT",
+    "target": "室上性心动过速",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "VT",
+    "target": "室性心动过速",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "HTN",
+    "target": "高血压",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "DM",
+    "target": "糖尿病",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "T2DM",
+    "target": "2型糖尿病",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "COPD",
+    "target": "慢性阻塞性肺疾病",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "GERD",
+    "target": "胃食管反流病",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "DILI",
+    "target": "药物性肝损伤",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "BPH",
+    "target": "良性前列腺增生",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "CKD",
+    "target": "慢性肾脏病",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "AKI",
+    "target": "急性肾损伤",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "ICH",
+    "target": "颅内出血",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "TIA",
+    "target": "短暂性脑缺血发作",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "DVT",
+    "target": "深静脉血栓形成",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "PE",
+    "target": "肺栓塞",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "HF",
+    "target": "心力衰竭",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "CHF",
+    "target": "充血性心力衰竭",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "ACS",
+    "target": "急性冠状动脉综合征",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "CAD",
+    "target": "冠状动脉疾病",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "OA",
+    "target": "骨关节炎",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "RA",
+    "target": "类风湿关节炎",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "SLE",
+    "target": "系统性红斑狼疮",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "IBS",
+    "target": "肠易激综合征",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "IBD",
+    "target": "炎症性肠病",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "BPPV",
+    "target": "良性阵发性位置性眩晕",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "T1DM",
+    "target": "1型糖尿病",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "OSA",
+    "target": "阻塞性睡眠呼吸暂停",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "ARDS",
+    "target": "急性呼吸窘迫综合征",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "DIC",
+    "target": "弥散性血管内凝血",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "PVD",
+    "target": "外周血管疾病",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "PAD",
+    "target": "外周动脉疾病",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "VTE",
+    "target": "静脉血栓栓塞",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "MS",
+    "target": "多发性硬化",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "AD",
+    "target": "特应性皮炎",
+    "tier": "L2",
+    "lang": "en",
+    "warningType": null,
+    "note": "缩写展开仅作候选，须核对原始记录。",
+    "investigations": false
+  },
+  {
+    "source": "发烧",
+    "target": "发热",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "俗称检索候选，原词精确匹配优先。"
+  },
+  {
+    "source": "鼻子出血",
+    "target": "鼻出血",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "俗称检索候选，原词精确匹配优先。"
+  },
+  {
+    "source": "流鼻血",
+    "target": "鼻出血",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "俗称检索候选，原词精确匹配优先。"
+  },
+  {
+    "source": "口干",
+    "target": "口干",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "俗称检索候选，原词精确匹配优先。"
+  },
+  {
+    "source": "咽喉疼",
+    "target": "咽痛",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "俗称检索候选，原词精确匹配优先。"
+  },
+  {
+    "source": "浮肿",
+    "target": "水肿",
+    "tier": "L1",
+    "lang": "zh",
+    "warningType": null,
+    "note": "常用同义表述，仍须人工确认。"
   }
 ]
