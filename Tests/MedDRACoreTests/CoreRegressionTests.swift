@@ -106,7 +106,7 @@ final class CoreRegressionTests: XCTestCase {
         XCTAssertEqual(manifest["exceptionRowCount"] as? Int,1)
         for (url,key) in [(bundle.codedCSV,"codedCSVSHA256"),(bundle.exceptionsCSV,"exceptionsCSVSHA256")] {
             let bytes=try Data(contentsOf:url)
-            XCTAssertTrue(String(decoding:bytes,as:UTF8.self).contains("\"手术\""))
+            XCTAssertTrue(String(decoding:bytes,as:UTF8.self).contains("\"PR\""))
             XCTAssertEqual(manifest[key] as? String,SHA256.hash(data:bytes).map { String(format:"%02x",$0) }.joined())
         }
     }

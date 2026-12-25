@@ -1,0 +1,81 @@
+import Foundation
+
+public struct SavedDecision: Codable, Equatable, Sendable, Identifiable {
+    public let domain: CodingType, normalizedRawTerm: String, dictionaryVersion: String
+    public let lltCode: UInt32, ptCode: UInt32, socCode: UInt32, rationale: String, updatedAt: Date
+    public var id: String { dictionaryVersion + ":" + ListingTerm.key(normalizedRawTerm, domain) }
+}
+
+public actor DecisionStore {
+    private let file: URL
+    private var entries: [String: SavedDecision]?
+    public init(file: URL = URL.applicationSupportDirectory.appending(path: "MedDRABrowser/decisions.json")) {
+        self.file = file
+    }
+
+    private func decode(_ data: Data) throws -> [String: SavedDecision] {
+        let rows = try JSONDecoder().decode([SavedDecision].self, from: data)
+        var result = [String: SavedDecision]()
+        for row in rows {
+            guard !row.normalizedRawTerm.isEmpty,
+                ClinicalLinguistics.normalize(row.normalizedRawTerm) == row.normalizedRawTerm,
+                row.dictionaryVersion.range(of: #"^[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil,
+                [row.lltCode, row.ptCode, row.socCode].allSatisfy({ String($0).count == 8 }), result[row.id] == nil
+            else { throw CodingError.invalidDecision("决策库格式错误或记录重复") }
+            result[row.id] = row
+        }
+        return result
+    }
+    private func read() throws -> [String: SavedDecision] {
+        if let entries { return entries }
+        let loaded = FileManager.default.fileExists(atPath: file.path) ? try decode(Data(contentsOf: file)) : [:]
+        entries = loaded
+        return loaded
+    }
+    private func persist(_ rows: [String: SavedDecision]) throws {
+        try FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(Array(rows.values)).write(to: file, options: .atomic)
+        entries = rows
+    }
+    public func list(text: String = "", domain: CodingType? = nil, version: String? = nil) throws -> [SavedDecision] {
+        try read().values.filter {
+            (domain == nil || $0.domain == domain) && (version == nil || $0.dictionaryVersion == version)
+                && (text.isEmpty || $0.normalizedRawTerm.localizedCaseInsensitiveContains(text)
+                    || $0.rationale.localizedCaseInsensitiveContains(text) || String($0.lltCode).contains(text))
+        }.sorted { $0.updatedAt > $1.updatedAt }
+    }
+    @discardableResult
+    public func save(domain: CodingType, rawTerm: String, lltCode: UInt32, rationale: String, reader: Mdx2Reader) throws
+        -> SavedDecision
+    {
+        let (_, pt, soc) = try CodingSession.validatedCodes(llt: lltCode, pt: nil, reader: reader)
+        let raw = ClinicalLinguistics.normalize(rawTerm)
+        guard !raw.isEmpty else { throw CodingError.invalidTerm }
+        let row = SavedDecision(
+            domain: domain, normalizedRawTerm: raw, dictionaryVersion: reader.dictionaryVersion,
+            lltCode: lltCode, ptCode: pt.code, socCode: soc.code, rationale: rationale, updatedAt: Date())
+        var all = try read()
+        all[row.id] = row
+        try persist(all)
+        return row
+    }
+    public func delete(id: String) throws {
+        var all = try read()
+        all.removeValue(forKey: id)
+        try persist(all)
+    }
+    public func exportJSON() throws -> Data { try JSONEncoder().encode(list()) }
+    public func importJSON(_ data: Data) throws {
+        let incoming = try decode(data)
+        try persist(read().merging(incoming) { old, new in old.updatedAt > new.updatedAt ? old : new })
+    }
+    func index(for version: String) throws -> [String: SavedDecision] {
+        var result = [String: SavedDecision]()
+        for d in try list() {
+            let key = ListingTerm.key(d.normalizedRawTerm, d.domain)
+            if result[key] == nil || d.dictionaryVersion == version { result[key] = d }
+        }
+        return result
+    }
+}

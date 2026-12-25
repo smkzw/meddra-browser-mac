@@ -47,7 +47,7 @@ final class IncrementalDiffTests: XCTestCase {
         XCTAssertEqual(rows[0].diff?.addedOccurrenceCount, 1)
         XCTAssertEqual(rows[1].diff?.changedFields, ["LLT_CODE"])
         XCTAssertEqual(rows[2].diff?.changedFields, ["START_DATE"])
-        let n = try await session.applyInheritedDecisions()
+        let n = try await session.applyInheritedDecisions(scope:.all)
         XCTAssertEqual(n, 1)
         let summary = await session.diffSummary
         XCTAssertEqual(summary?.skippedFraction, 0.25)
@@ -72,7 +72,7 @@ final class IncrementalDiffTests: XCTestCase {
         await helper.mustThrow { try await session.applyInheritedDecisions(termIDs: [rows[1].id]) }
         let updated = try baseline("TERM_TYPE,VERBATIM,LLT_CODE,DECISION,NOTE\nAE,恶心呕吐,10000100,modified,呕吐另记")
         try await session.compareBaseline(updated)
-        let count = try await session.applyInheritedDecisions()
+        let count = try await session.applyInheritedDecisions(scope:.all)
         XCTAssertEqual(count, 1)
         let data = try await session.encodeDraftPack()
         guard case .ready(let draft) = try DraftPack.decodeDraftPack(data, currentRelease: reader.dictionaryVersion,
@@ -102,7 +102,7 @@ final class IncrementalDiffTests: XCTestCase {
         XCTAssertEqual(rows[3].diff?.changedFields, ["PT_CODE"])
         XCTAssertTrue(rows[4].diff?.changedFields.contains("RECORD_ANCHOR") == true)
         for row in rows { await helper.mustThrow { try await session.applyInheritedDecisions(termIDs: [row.id]) } }
-        let count = try await session.applyInheritedDecisions()
+        let count = try await session.applyInheritedDecisions(scope:.all)
         let revision = await session.editRevision
         XCTAssertEqual(count, 0)
         XCTAssertEqual(revision, 0)
@@ -121,7 +121,7 @@ final class IncrementalDiffTests: XCTestCase {
         XCTAssertFalse(String(reflecting: baseline).contains("PRIVATE"))
         let session = try CodingSession(listing: helper.listing("AETERM\nNausea"), reader: reader)
         try await session.compareBaseline(baseline)
-        try await session.applyInheritedDecisions()
+        try await session.applyInheritedDecisions(scope:.all)
         let data = try await session.encodeDraftPack()
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("PRIVATE"))
     }
@@ -149,7 +149,7 @@ final class IncrementalDiffTests: XCTestCase {
         let events = try helper.listing("SHTERM,PRTRT,AETERM,MHTERM,ALRTERM\nA,B,C,D,E")
         let session = try CodingSession(listing: events, reader: reader)
         for term in events.terms { try await session.applyDecision(termID: term.id, input: .init(state: .accepted, lltCode: 10000100)) }
-        let data = try await session.exportCodedCSV()
+        let data = try await session.exportCodedCSV(scope:.all)
         var domains = [String]()
         var idx = 0
         try ListingParser.readDelimited(data, delimiter: ",", limits: .init()) { row in
@@ -172,7 +172,7 @@ extension IncrementalDiffTests {
         let page = await session.itemsPage()
         XCTAssertEqual(page.items.map { $0.diff?.category }, [.added,.added,.modifiedVerbatim,.unchangedInherited])
         XCTAssertEqual(page.items[0].diff?.addedOccurrenceCount, 1)
-        let count = try await session.applyInheritedDecisions()
+        let count = try await session.applyInheritedDecisions(scope:.all)
         XCTAssertEqual(count, 1)
         let next = try await session.compareBaseline(baseline("SUBJID,VERBATIM,LLT_CODE\nS4,Oedema,10000100"))
         XCTAssertEqual(next.inherited, 0)
@@ -212,7 +212,7 @@ extension IncrementalDiffTests {
     // Exercise the two real serializers and parsers, then reconcile both exports by physical position.
     private func verify(_ previous: CodingSession, _ current: ListingExtraction, blocked: [String:CodingDiffCategory],
                         replaceNote: String? = nil, check: (String,CodingDiff) -> Void = { _,_ in }) async throws {
-        let csv = try await previous.exportCodedCSV(), draft = try await previous.encodeDraftPack()
+        let csv = try await previous.exportCodedCSV(scope:.all), draft = try await previous.encodeDraftPack()
         for (ext, data) in [("csv",csv),("json",draft)] {
             let url = dir.appendingPathComponent("prior." + ext)
             if let replaceNote {
@@ -234,12 +234,12 @@ extension IncrementalDiffTests {
             }
             let before = await session.summary
             XCTAssertEqual(before.pending, items.count)
-            let count = try await session.applyInheritedDecisions()
+            let count = try await session.applyInheritedDecisions(scope:.all)
             XCTAssertEqual(count, items.count - blocked.count)
             let pending = await session.itemsPage(filter: .init(diff: .changesOnly))
             XCTAssertEqual(Set(pending.items.map(\.rawTerm)), Set(blocked.keys))
-            let coded = try decodedRows(await session.exportCodedCSV())
-            let exceptions = try decodedRows(await session.exportExceptionsCSV())
+            let coded = try decodedRows(await session.exportCodedCSV(scope:.all))
+            let exceptions = try decodedRows(await session.exportExceptionsCSV(scope:.all))
             XCTAssertTrue(coded.allSatisfy { $0["AUDIT_PROVENANCE"] == "沿用上轮签核" })
             for (rows, rejected) in [(coded,false),(exceptions,true)] {
                 let terms = current.terms.filter { (blocked[$0.rawTerm] != nil) == rejected }
@@ -270,7 +270,7 @@ extension IncrementalDiffTests {
         S,头痛,呕吐,1,2,2026-01,2026-03,2021-01,2021-03,Y,3,相关,手术甲,2018,治疗乙,2019,过敏丙,2020
         """
         let previous = try await signed(helper.listing(listing))
-        let rows = try decodedRows(await previous.exportCodedCSV())
+        let rows = try decodedRows(await previous.exportCodedCSV(scope:.all))
         XCTAssertEqual(rows.compactMap { $0["TERM_TYPE"] }, ["AE","MH","SH","PR","ALR"])
         XCTAssertEqual(rows.compactMap { $0["START_DATE"] }, ["2026-01","2021-01","2018","2019","2020"])
         XCTAssertEqual(rows.compactMap { $0["END_DATE"] }, ["2026-03","2021-03","","",""])
@@ -293,7 +293,7 @@ extension IncrementalDiffTests {
         }
         for reverse in [false,true] {
             let prior = try await signed(listing(old, reversed: reverse))
-            let rows = try decodedRows(await prior.exportCodedCSV())
+            let rows = try decodedRows(await prior.exportCodedCSV(scope:.all))
             XCTAssertEqual(rows.compactMap { $0["SERIOUS"] }, ["N","Y"])
             XCTAssertEqual(rows.compactMap { $0["SEVERITY"] }, ["MILD","MILD"])
             for (index,value) in [(2,"U2"),(4,"6"),(5,"Y"),(6,"Y"),(8,"3"),(9,"V2")] {
@@ -320,11 +320,11 @@ extension IncrementalDiffTests {
         let legacy = "词典版本,索引签名,审阅状态,原词,编码类型,SUBJID,LLT代码\n29.1,x,人工接受,头痛,AE,'=A,10000100"
         for subject in ["'=A","=A"] {
             let session = try await compare("SUBJID,AETERM\n" + subject + ",头痛", legacy)
-            let count = try await session.applyInheritedDecisions()
+            let count = try await session.applyInheritedDecisions(scope:.all)
             XCTAssertEqual(count, 0)
         }
         let session = try await compare(old, "SUBJID,VERBATIM,LLT_CODE\n'=A,头痛,10000100\nB,'=1,10000100")
-        let count = try await session.applyInheritedDecisions()
+        let count = try await session.applyInheritedDecisions(scope:.all)
         XCTAssertEqual(count, 0)
     }
 
@@ -340,13 +340,13 @@ extension IncrementalDiffTests {
             }
         }
         let signedTwice = try await signed(listing, note: " 沿用上轮签核｜沿用上轮签核；另项已记录")
-        for data in [try await signedTwice.exportCodedCSV(), try await signedTwice.encodeDraftPack()] {
+        for data in [try await signedTwice.exportCodedCSV(scope:.all), try await signedTwice.encodeDraftPack()] {
             let ext = data.first == 0xef ? "csv" : "json"
             let url = dir.appendingPathComponent("twice." + ext)
             try data.write(to: url)
             let session = try CodingSession(listing: listing, reader: reader)
             try await session.compareBaseline(CodingBaseline.load(from: url))
-            try await session.applyInheritedDecisions()
+            try await session.applyInheritedDecisions(scope:.all)
             let items = await session.snapshot().items
             XCTAssertEqual(items.first?.decision.note, "沿用上轮签核｜另项已记录")
         }

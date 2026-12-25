@@ -6,7 +6,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 2,
@@ -15,7 +15,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 3,
@@ -24,7 +24,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 4,
@@ -33,7 +33,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 5,
@@ -42,7 +42,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 6,
@@ -51,7 +51,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 7,
@@ -60,7 +60,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 8,
@@ -69,7 +69,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "distinct_pt",
-    "note": "「上呼吸道卡他」与「上呼吸道炎症」仅供鉴别核对；不能视为相同医学概念。"
+    "note": "「上呼吸道卡他」与「上呼吸道炎症」需鉴别"
   },
   {
     "originalRow": 9,
@@ -78,7 +78,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「发热」与「体温升高」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「发热」与「体温升高」需鉴别"
   },
   {
     "originalRow": 10,
@@ -87,7 +87,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "distinct_pt",
-    "note": "「头晕」与「眩晕」仅供鉴别核对；不能视为相同医学概念。"
+    "note": "「头晕」与「眩晕」需鉴别"
   },
   {
     "originalRow": 11,
@@ -96,7 +96,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 13,
@@ -105,7 +105,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "distinct_pt",
-    "note": "「转氨酶升高」与「肝酶升高」仅供鉴别核对；不能视为相同医学概念。"
+    "note": "「转氨酶升高」与「肝酶升高」需鉴别"
   },
   {
     "originalRow": 14,
@@ -114,7 +114,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「白细胞减少」与「白细胞计数降低」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「白细胞减少」与「白细胞计数降低」需鉴别"
   },
   {
     "originalRow": 15,
@@ -123,7 +123,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「血小板减少」与「血小板计数降低」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「血小板减少」与「血小板计数降低」需鉴别"
   },
   {
     "originalRow": 16,
@@ -132,7 +132,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 17,
@@ -141,7 +141,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 18,
@@ -150,7 +150,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 19,
@@ -159,7 +159,7 @@
     "tier": "trend",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "趋势匹配"
   },
   {
     "originalRow": 20,
@@ -168,7 +168,7 @@
     "tier": "trend",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "趋势匹配"
   },
   {
     "originalRow": 21,
@@ -177,7 +177,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「血压高」与「血压升高」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「血压高」与「血压升高」需鉴别"
   },
   {
     "originalRow": 22,
@@ -186,7 +186,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「血压高」与「高血压」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「血压高」与「高血压」需鉴别"
   },
   {
     "originalRow": 23,
@@ -195,7 +195,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「血压低」与「血压降低」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「血压低」与「血压降低」需鉴别"
   },
   {
     "originalRow": 24,
@@ -204,7 +204,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「血压低」与「低血压」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「血压低」与「低血压」需鉴别"
   },
   {
     "originalRow": 25,
@@ -213,7 +213,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 26,
@@ -222,7 +222,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 27,
@@ -231,7 +231,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 28,
@@ -240,7 +240,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 29,
@@ -249,7 +249,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 30,
@@ -258,7 +258,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 31,
@@ -267,7 +267,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 32,
@@ -276,7 +276,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 33,
@@ -285,7 +285,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 34,
@@ -294,7 +294,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 35,
@@ -303,7 +303,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 36,
@@ -312,7 +312,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 37,
@@ -321,7 +321,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 38,
@@ -330,7 +330,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 39,
@@ -339,7 +339,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 40,
@@ -348,7 +348,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 41,
@@ -357,7 +357,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 42,
@@ -366,7 +366,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 43,
@@ -375,7 +375,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 44,
@@ -384,7 +384,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 45,
@@ -393,7 +393,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 46,
@@ -402,7 +402,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「尿里有蛋白」与「蛋白尿」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「尿里有蛋白」与「蛋白尿」需鉴别"
   },
   {
     "originalRow": 47,
@@ -411,7 +411,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「尿蛋白高」与「蛋白尿」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「尿蛋白高」与「蛋白尿」需鉴别"
   },
   {
     "originalRow": 48,
@@ -420,7 +420,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 49,
@@ -429,7 +429,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 50,
@@ -438,7 +438,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 51,
@@ -447,7 +447,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 52,
@@ -456,7 +456,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 53,
@@ -465,7 +465,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 54,
@@ -474,7 +474,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 55,
@@ -483,7 +483,7 @@
     "tier": "trend",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "趋势匹配"
   },
   {
     "originalRow": 56,
@@ -492,7 +492,7 @@
     "tier": "trend",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "趋势匹配"
   },
   {
     "originalRow": 57,
@@ -501,7 +501,7 @@
     "tier": "trend",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "趋势匹配"
   },
   {
     "originalRow": 58,
@@ -510,7 +510,7 @@
     "tier": "trend",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "趋势匹配"
   },
   {
     "originalRow": 59,
@@ -519,7 +519,7 @@
     "tier": "trend",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "趋势匹配"
   },
   {
     "originalRow": 60,
@@ -528,7 +528,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 61,
@@ -537,7 +537,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 62,
@@ -546,7 +546,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 63,
@@ -555,7 +555,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 64,
@@ -564,7 +564,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 65,
@@ -573,7 +573,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 66,
@@ -582,7 +582,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 67,
@@ -591,7 +591,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 68,
@@ -600,7 +600,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 69,
@@ -609,7 +609,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "upcoding_risk",
-    "note": "「心跳快」与「心动过速」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
+    "note": "「心跳快」与「心动过速」需鉴别"
   },
   {
     "originalRow": 70,
@@ -618,7 +618,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "upcoding_risk",
-    "note": "「心跳快」与「心悸」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
+    "note": "「心跳快」与「心悸」需鉴别"
   },
   {
     "originalRow": 71,
@@ -627,7 +627,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "upcoding_risk",
-    "note": "「心跳慢」与「心动过缓」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
+    "note": "「心跳慢」与「心动过缓」需鉴别"
   },
   {
     "originalRow": 72,
@@ -636,7 +636,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "upcoding_risk",
-    "note": "「心跳不齐」与「心律失常」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
+    "note": "「心跳不齐」与「心律失常」需鉴别"
   },
   {
     "originalRow": 73,
@@ -645,7 +645,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "upcoding_risk",
-    "note": "「眼白发黄」与「黄疸」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
+    "note": "「眼白发黄」与「黄疸」需鉴别"
   },
   {
     "originalRow": 74,
@@ -654,7 +654,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "upcoding_risk",
-    "note": "「皮肤发黄」与「黄疸」仅供鉴别核对；不能仅凭主观表现推断诊断，须核对原始记录。"
+    "note": "「皮肤发黄」与「黄疸」需鉴别"
   },
   {
     "originalRow": 75,
@@ -663,7 +663,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 76,
@@ -672,7 +672,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 77,
@@ -681,7 +681,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 78,
@@ -690,7 +690,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 79,
@@ -699,7 +699,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "ambiguous",
-    "note": "「打嗝」与「嗳气」仅供鉴别核对；原话存在多义性，须澄清所指症状。"
+    "note": "「打嗝」与「嗳气」需鉴别"
   },
   {
     "originalRow": 80,
@@ -708,7 +708,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "ambiguous",
-    "note": "「打嗝」与「呃逆」仅供鉴别核对；原话存在多义性，须澄清所指症状。"
+    "note": "「打嗝」与「呃逆」需鉴别"
   },
   {
     "originalRow": 81,
@@ -717,7 +717,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 82,
@@ -726,7 +726,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 83,
@@ -735,7 +735,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 84,
@@ -744,7 +744,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "ambiguous",
-    "note": "「抽筋」与「肌肉痉挛」仅供鉴别核对；原话存在多义性，须澄清所指症状。"
+    "note": "「抽筋」与「肌肉痉挛」需鉴别"
   },
   {
     "originalRow": 85,
@@ -753,7 +753,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 86,
@@ -762,7 +762,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "ambiguous",
-    "note": "「出虚汗」与「多汗」仅供鉴别核对；原话存在多义性，须澄清所指症状。"
+    "note": "「出虚汗」与「多汗」需鉴别"
   },
   {
     "originalRow": 87,
@@ -771,7 +771,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 88,
@@ -780,7 +780,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 89,
@@ -789,7 +789,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 90,
@@ -798,7 +798,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 91,
@@ -807,7 +807,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 92,
@@ -816,7 +816,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 93,
@@ -825,7 +825,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 94,
@@ -834,7 +834,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 95,
@@ -843,7 +843,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 96,
@@ -852,7 +852,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 97,
@@ -861,7 +861,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 98,
@@ -870,7 +870,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 99,
@@ -879,7 +879,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「高钾」与「高钾血症」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「高钾」与「高钾血症」需鉴别"
   },
   {
     "originalRow": 100,
@@ -888,7 +888,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「低钾」与「低钾血症」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「低钾」与「低钾血症」需鉴别"
   },
   {
     "originalRow": 101,
@@ -897,7 +897,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「低钠」与「低钠血症」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「低钠」与「低钠血症」需鉴别"
   },
   {
     "originalRow": 102,
@@ -906,7 +906,7 @@
     "tier": "L3",
     "lang": "zh",
     "warningType": "cross_soc",
-    "note": "「高钠」与「高钠血症」仅供鉴别核对；须区分临床诊断与检查结果，核对系统器官分类。"
+    "note": "「高钠」与「高钠血症」需鉴别"
   },
   {
     "originalRow": 103,
@@ -915,7 +915,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 104,
@@ -924,7 +924,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 105,
@@ -933,7 +933,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "originalRow": 106,
@@ -942,7 +942,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "临床常见俗称或简称，用于同义词参考；原词精确命中优先。"
+    "note": "常用同义词"
   },
   {
     "source": "ALT",
@@ -950,7 +950,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "丙氨酸氨基转移酶",
     "investigations": true
   },
   {
@@ -959,7 +959,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "天门冬氨酸氨基转移酶",
     "investigations": true
   },
   {
@@ -968,7 +968,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血碱性磷酸酶",
     "investigations": true
   },
   {
@@ -977,7 +977,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "γ-谷氨酰转移酶",
     "investigations": true
   },
   {
@@ -986,7 +986,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血胆红素",
     "investigations": true
   },
   {
@@ -995,7 +995,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "结合胆红素",
     "investigations": true
   },
   {
@@ -1004,7 +1004,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "非结合胆红素",
     "investigations": true
   },
   {
@@ -1013,7 +1013,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血白蛋白",
     "investigations": true
   },
   {
@@ -1022,7 +1022,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血蛋白",
     "investigations": true
   },
   {
@@ -1031,7 +1031,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血肌酐",
     "investigations": true
   },
   {
@@ -1040,7 +1040,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血肌酐",
     "investigations": true
   },
   {
@@ -1049,7 +1049,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血尿素",
     "investigations": true
   },
   {
@@ -1058,7 +1058,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "肾小球滤过率",
     "investigations": true
   },
   {
@@ -1067,7 +1067,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血尿酸",
     "investigations": true
   },
   {
@@ -1076,7 +1076,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "白细胞计数",
     "investigations": true
   },
   {
@@ -1085,7 +1085,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "中性粒细胞计数",
     "investigations": true
   },
   {
@@ -1094,7 +1094,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "中性粒细胞计数",
     "investigations": true
   },
   {
@@ -1103,7 +1103,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "淋巴细胞计数",
     "investigations": true
   },
   {
@@ -1112,7 +1112,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "红细胞计数",
     "investigations": true
   },
   {
@@ -1121,7 +1121,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血红蛋白",
     "investigations": true
   },
   {
@@ -1130,7 +1130,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血红蛋白",
     "investigations": true
   },
   {
@@ -1139,7 +1139,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血小板计数",
     "investigations": true
   },
   {
@@ -1148,7 +1148,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "国际标准化比值",
     "investigations": true
   },
   {
@@ -1157,7 +1157,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "活化部分凝血活酶时间",
     "investigations": true
   },
   {
@@ -1166,7 +1166,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血纤维蛋白原",
     "investigations": true
   },
   {
@@ -1175,7 +1175,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "纤维蛋白D二聚体",
     "investigations": true
   },
   {
@@ -1184,7 +1184,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "C反应蛋白",
     "investigations": true
   },
   {
@@ -1193,7 +1193,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "C反应蛋白",
     "investigations": true
   },
   {
@@ -1202,7 +1202,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "红细胞沉降率",
     "investigations": true
   },
   {
@@ -1211,7 +1211,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "降钙素原",
     "investigations": true
   },
   {
@@ -1220,7 +1220,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血肌酸磷酸激酶",
     "investigations": true
   },
   {
@@ -1229,7 +1229,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "肌酸磷酸激酶MB",
     "investigations": true
   },
   {
@@ -1238,7 +1238,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "肌钙蛋白I",
     "investigations": true
   },
   {
@@ -1247,7 +1247,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "肌钙蛋白T",
     "investigations": true
   },
   {
@@ -1256,7 +1256,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "脑钠肽",
     "investigations": true
   },
   {
@@ -1265,7 +1265,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "N末端脑钠肽前体",
     "investigations": true
   },
   {
@@ -1274,7 +1274,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "糖化血红蛋白",
     "investigations": true
   },
   {
@@ -1283,7 +1283,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血葡萄糖",
     "investigations": true
   },
   {
@@ -1292,7 +1292,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血葡萄糖",
     "investigations": true
   },
   {
@@ -1301,7 +1301,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血胆固醇",
     "investigations": true
   },
   {
@@ -1310,7 +1310,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血甘油三酯",
     "investigations": true
   },
   {
@@ -1319,7 +1319,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "低密度脂蛋白",
     "investigations": true
   },
   {
@@ -1328,7 +1328,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "低密度脂蛋白",
     "investigations": true
   },
   {
@@ -1337,7 +1337,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "高密度脂蛋白",
     "investigations": true
   },
   {
@@ -1346,7 +1346,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "高密度脂蛋白",
     "investigations": true
   },
   {
@@ -1355,7 +1355,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血促甲状腺激素",
     "investigations": true
   },
   {
@@ -1364,7 +1364,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "游离三碘甲状腺原氨酸",
     "investigations": true
   },
   {
@@ -1373,7 +1373,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "游离甲状腺素",
     "investigations": true
   },
   {
@@ -1382,7 +1382,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血钾",
     "investigations": true
   },
   {
@@ -1391,7 +1391,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血钠",
     "investigations": true
   },
   {
@@ -1400,7 +1400,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血钙",
     "investigations": true
   },
   {
@@ -1409,7 +1409,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "心电图",
     "investigations": true
   },
   {
@@ -1418,7 +1418,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "心电图",
     "investigations": true
   },
   {
@@ -1427,7 +1427,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "心电图QT间期",
     "investigations": true
   },
   {
@@ -1436,7 +1436,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血压",
     "investigations": true
   },
   {
@@ -1445,7 +1445,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "收缩压",
     "investigations": true
   },
   {
@@ -1454,7 +1454,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "舒张压",
     "investigations": true
   },
   {
@@ -1463,7 +1463,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "心率",
     "investigations": true
   },
   {
@@ -1472,7 +1472,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "氧饱和度",
     "investigations": true
   },
   {
@@ -1481,7 +1481,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "射血分数",
     "investigations": true
   },
   {
@@ -1490,7 +1490,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "体重指数",
     "investigations": true
   },
   {
@@ -1499,7 +1499,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "凝血酶原时间",
     "investigations": true
   },
   {
@@ -1508,7 +1508,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "丙氨酸氨基转移酶",
     "investigations": true
   },
   {
@@ -1517,7 +1517,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "天门冬氨酸氨基转移酶",
     "investigations": true
   },
   {
@@ -1526,7 +1526,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "平均红细胞体积",
     "investigations": true
   },
   {
@@ -1535,7 +1535,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "平均红细胞血红蛋白量",
     "investigations": true
   },
   {
@@ -1544,7 +1544,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "平均红细胞血红蛋白浓度",
     "investigations": true
   },
   {
@@ -1553,7 +1553,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血细胞比容",
     "investigations": true
   },
   {
@@ -1562,7 +1562,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "红细胞分布宽度",
     "investigations": true
   },
   {
@@ -1571,7 +1571,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "平均血小板体积",
     "investigations": true
   },
   {
@@ -1580,7 +1580,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "嗜酸性粒细胞计数",
     "investigations": true
   },
   {
@@ -1589,7 +1589,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "嗜碱性粒细胞计数",
     "investigations": true
   },
   {
@@ -1598,7 +1598,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "单核细胞计数",
     "investigations": true
   },
   {
@@ -1607,7 +1607,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血乳酸脱氢酶",
     "investigations": true
   },
   {
@@ -1616,7 +1616,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血淀粉酶",
     "investigations": true
   },
   {
@@ -1625,7 +1625,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "脂肪酶",
     "investigations": true
   },
   {
@@ -1634,7 +1634,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血镁",
     "investigations": true
   },
   {
@@ -1643,7 +1643,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血磷",
     "investigations": true
   },
   {
@@ -1652,7 +1652,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "血氯",
     "investigations": true
   },
   {
@@ -1661,7 +1661,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "上呼吸道感染",
     "investigations": false
   },
   {
@@ -1670,7 +1670,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "上呼吸道感染",
     "investigations": false
   },
   {
@@ -1679,7 +1679,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "下呼吸道感染",
     "investigations": false
   },
   {
@@ -1688,7 +1688,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "尿路感染",
     "investigations": false
   },
   {
@@ -1697,7 +1697,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "胃肠道疾病",
     "investigations": false
   },
   {
@@ -1706,7 +1706,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "呼吸困难",
     "investigations": false
   },
   {
@@ -1715,7 +1715,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "心肌梗死",
     "investigations": false
   },
   {
@@ -1724,7 +1724,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "急性心肌梗死",
     "investigations": false
   },
   {
@@ -1733,7 +1733,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "心房颤动",
     "investigations": false
   },
   {
@@ -1742,7 +1742,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "心房颤动",
     "investigations": false
   },
   {
@@ -1751,7 +1751,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "室上性心动过速",
     "investigations": false
   },
   {
@@ -1760,7 +1760,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "室性心动过速",
     "investigations": false
   },
   {
@@ -1769,7 +1769,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "高血压",
     "investigations": false
   },
   {
@@ -1778,7 +1778,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "糖尿病",
     "investigations": false
   },
   {
@@ -1787,7 +1787,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "2型糖尿病",
     "investigations": false
   },
   {
@@ -1796,7 +1796,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "慢性阻塞性肺疾病",
     "investigations": false
   },
   {
@@ -1805,7 +1805,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "胃食管反流病",
     "investigations": false
   },
   {
@@ -1814,7 +1814,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "药物性肝损伤",
     "investigations": false
   },
   {
@@ -1823,7 +1823,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "良性前列腺增生",
     "investigations": false
   },
   {
@@ -1832,7 +1832,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "慢性肾脏病",
     "investigations": false
   },
   {
@@ -1841,7 +1841,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "急性肾损伤",
     "investigations": false
   },
   {
@@ -1850,7 +1850,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "颅内出血",
     "investigations": false
   },
   {
@@ -1859,7 +1859,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "短暂性脑缺血发作",
     "investigations": false
   },
   {
@@ -1868,7 +1868,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "深静脉血栓形成",
     "investigations": false
   },
   {
@@ -1877,7 +1877,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "肺栓塞",
     "investigations": false
   },
   {
@@ -1886,7 +1886,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "心力衰竭",
     "investigations": false
   },
   {
@@ -1895,7 +1895,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "充血性心力衰竭",
     "investigations": false
   },
   {
@@ -1904,7 +1904,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "急性冠状动脉综合征",
     "investigations": false
   },
   {
@@ -1913,7 +1913,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "冠状动脉疾病",
     "investigations": false
   },
   {
@@ -1922,7 +1922,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "骨关节炎",
     "investigations": false
   },
   {
@@ -1931,7 +1931,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "类风湿关节炎",
     "investigations": false
   },
   {
@@ -1940,7 +1940,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "系统性红斑狼疮",
     "investigations": false
   },
   {
@@ -1949,7 +1949,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "肠易激综合征",
     "investigations": false
   },
   {
@@ -1958,7 +1958,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "炎症性肠病",
     "investigations": false
   },
   {
@@ -1967,7 +1967,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "良性阵发性位置性眩晕",
     "investigations": false
   },
   {
@@ -1976,7 +1976,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "1型糖尿病",
     "investigations": false
   },
   {
@@ -1985,7 +1985,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "阻塞性睡眠呼吸暂停",
     "investigations": false
   },
   {
@@ -1994,7 +1994,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "急性呼吸窘迫综合征",
     "investigations": false
   },
   {
@@ -2003,7 +2003,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "弥散性血管内凝血",
     "investigations": false
   },
   {
@@ -2012,7 +2012,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "外周血管疾病",
     "investigations": false
   },
   {
@@ -2021,7 +2021,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "外周动脉疾病",
     "investigations": false
   },
   {
@@ -2030,7 +2030,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "静脉血栓栓塞",
     "investigations": false
   },
   {
@@ -2039,7 +2039,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "多发性硬化",
     "investigations": false
   },
   {
@@ -2048,7 +2048,7 @@
     "tier": "L2",
     "lang": "en",
     "warningType": null,
-    "note": "缩写展开仅作候选，须核对原始记录。",
+    "note": "特应性皮炎",
     "investigations": false
   },
   {
@@ -2057,7 +2057,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "俗称检索候选，原词精确匹配优先。"
+    "note": "常用同义词"
   },
   {
     "source": "鼻子出血",
@@ -2065,7 +2065,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "俗称检索候选，原词精确匹配优先。"
+    "note": "常用同义词"
   },
   {
     "source": "流鼻血",
@@ -2073,7 +2073,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "俗称检索候选，原词精确匹配优先。"
+    "note": "常用同义词"
   },
   {
     "source": "口干",
@@ -2081,7 +2081,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "俗称检索候选，原词精确匹配优先。"
+    "note": "常用同义词"
   },
   {
     "source": "咽喉疼",
@@ -2089,7 +2089,7 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "俗称检索候选，原词精确匹配优先。"
+    "note": "常用同义词"
   },
   {
     "source": "浮肿",
@@ -2097,6 +2097,6 @@
     "tier": "L1",
     "lang": "zh",
     "warningType": null,
-    "note": "常用同义表述，仍须人工确认。"
+    "note": "常用同义词"
   }
 ]

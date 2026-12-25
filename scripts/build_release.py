@@ -13,8 +13,8 @@ from dmg_layout import layout
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
 NAME = 'MedDRA Browser Mac.app'
-VERSION = '2.1.0'
-BUILD_NUMBER = '3'
+VERSION = '2.2.0'
+BUILD_NUMBER = '4'
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 def run(*args, **kwargs):
@@ -57,9 +57,17 @@ def build_icon_assets(work, resources):
             images.append(dict(idiom='mac',size=f'{size}x{size}',scale=f'{scale}x',filename=filename))
     (appicons / 'Contents.json').write_text(json.dumps(dict(images=images,info=dict(version=1,author='xcode'))))
     accent = catalog / 'AccentColor.colorset'; accent.mkdir()
-    token = json.loads((ROOT / 'tokens/design-tokens.json').read_text())['themes']['light']['interactive']['primary'].lstrip('#')
-    components = {key:f'{int(token[i:i+2],16)/255:.8f}' for key,i in [('red',0),('green',2),('blue',4)]}; components['alpha']='1.0'
-    (accent / 'Contents.json').write_text(json.dumps(dict(colors=[dict(idiom='universal',color={'color-space':'srgb','components':components})],info=dict(version=1,author='xcode'))))
+    themes = json.loads((ROOT / 'tokens/design-tokens.json').read_text())['themes']
+    colors = []
+    for mode in ('light', 'dark'):
+        token = themes[mode]['interactive']['primary'].lstrip('#')
+        components = {key:f'{int(token[i:i+2],16)/255:.8f}' for key,i in [('red',0),('green',2),('blue',4)]}
+        components['alpha']='1.0'
+        entry = dict(idiom='universal',color={'color-space':'srgb','components':components})
+        if mode == 'dark':
+            entry['appearances'] = [dict(appearance='luminosity', value='dark')]
+        colors.append(entry)
+    (accent / 'Contents.json').write_text(json.dumps(dict(colors=colors,info=dict(version=1,author='xcode'))))
     run('xcrun','actool',catalog,'--compile',resources,'--platform','macosx','--minimum-deployment-target','14.0','--app-icon','AppIcon','--accent-color','AccentColor','--output-partial-info-plist',work / 'asset-info.plist')
     run('iconutil', '-c', 'icns', iconset, '-o', resources / 'AppIcon.icns')
     return icon
@@ -69,7 +77,7 @@ def write_bundle_metadata(app):
         folder = app / 'Contents/Resources' / (language + '.lproj')
         folder.mkdir(parents=True, exist_ok=True)
         (folder / 'InfoPlist.strings').write_text('/* System menu localization */\n', encoding='utf-8')
-    info = dict(CFBundleDevelopmentRegion='zh_CN', CFBundleLocalizations=['zh_CN', 'en'],
+    info = dict(CFBundleDevelopmentRegion='zh-Hans', CFBundleLocalizations=['zh-Hans', 'en'],
                 CFBundleExecutable='MedDRAApp', CFBundleIdentifier='com.smkzw.meddra-browser-mac',
                 CFBundleName='MedDRA Browser Mac', CFBundleDisplayName='MedDRA 智能编码',
                 CFBundlePackageType='APPL', CFBundleShortVersionString=VERSION, CFBundleVersion=BUILD_NUMBER,
@@ -111,7 +119,9 @@ def build(arch):
         if 'MEDDRA_RESOURCES_OK' not in probe.stdout: raise RuntimeError('Resource probe failed')
         print(probe.stdout, flush=True)
         scan(app)
-        for file in ('background.html', 'guide.html', 'tokens.css'):
+        from sync_tokens import outputs
+        (work / 'tokens.css').write_text(outputs()['scripts/dmg/tokens.css'])
+        for file in ('background.html', 'guide.html'):
             shutil.copy2(ROOT / 'scripts/dmg' / file, work / file)
         bg = work / 'background.html'
         bg.write_text(bg.read_text().replace('{{layout}}','').replace('{{meta}}', f'{VERSION} · {arch} · macOS 14+'))

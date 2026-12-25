@@ -32,14 +32,18 @@ enum ThemeTokens {
                 static let tertiary = "#808080"
             }
             enum interactive {
-                static let primary = "#1D4E89"
-                static let primaryHover = "#163D6B"
-                static let primaryActive = "#102E52"
-                static let onPrimary = "#FFFFFF"
-                static let tint = "rgba(29, 78, 137, 0.10)"
-                static let focusRing = "rgba(29, 78, 137, 0.35)"
-                static let rowHover = "rgba(29, 78, 137, 0.05)"
-                static let rowSelected = "rgba(29, 78, 137, 0.11)"
+                static let primary = "#F79009"
+                static let primaryGradientStart = "#FFB01F"
+                static let primaryGradientEnd = "#F79009"
+                static let primaryHover = "#E68000"
+                static let primaryActive = "#D97300"
+                static let onPrimary = "#0F1115"
+                static let textAccent = "#B45309"
+                static let textAccentHover = "#92400E"
+                static let tint = "rgba(247, 144, 9, 0.12)"
+                static let focusRing = "rgba(180, 83, 9, 0.36)"
+                static let rowHover = "rgba(180, 83, 9, 0.05)"
+                static let rowSelected = "rgba(247, 144, 9, 0.13)"
             }
             enum semantic {
                 enum p0 {
@@ -48,12 +52,12 @@ enum ThemeTokens {
                     static let border = "#F5B8B8"
                 }
                 enum p1 {
-                    static let fg = "#C83E0A"
-                    static let bg = "#FFF1E8"
-                    static let border = "#F8C3A4"
+                    static let fg = "#BE123C"
+                    static let bg = "#FFF1F2"
+                    static let border = "#FDA4AF"
                 }
                 enum p2 {
-                    static let fg = "#B45309"
+                    static let fg = "#92400E"
                     static let bg = "#FEF7E0"
                     static let border = "#F3D37A"
                 }
@@ -105,14 +109,18 @@ enum ThemeTokens {
                 static let tertiary = "#68707E"
             }
             enum interactive {
-                static let primary = "#60A5FA"
-                static let primaryHover = "#93C5FD"
-                static let primaryActive = "#3B82F6"
+                static let primary = "#F59E0B"
+                static let primaryGradientStart = "#FBBF24"
+                static let primaryGradientEnd = "#F59E0B"
+                static let primaryHover = "#FBBF24"
+                static let primaryActive = "#D97706"
                 static let onPrimary = "#0F1115"
-                static let tint = "rgba(96, 165, 250, 0.16)"
-                static let focusRing = "rgba(96, 165, 250, 0.45)"
-                static let rowHover = "rgba(96, 165, 250, 0.09)"
-                static let rowSelected = "rgba(96, 165, 250, 0.18)"
+                static let textAccent = "#FBBF24"
+                static let textAccentHover = "#FDE68A"
+                static let tint = "rgba(245, 158, 11, 0.16)"
+                static let focusRing = "rgba(251, 191, 36, 0.45)"
+                static let rowHover = "rgba(251, 191, 36, 0.08)"
+                static let rowSelected = "rgba(245, 158, 11, 0.18)"
             }
             enum semantic {
                 enum p0 {
@@ -121,14 +129,14 @@ enum ThemeTokens {
                     static let border = "rgba(248, 113, 113, 0.35)"
                 }
                 enum p1 {
-                    static let fg = "#FB923C"
-                    static let bg = "rgba(251, 146, 60, 0.15)"
-                    static let border = "rgba(251, 146, 60, 0.35)"
+                    static let fg = "#FB7185"
+                    static let bg = "rgba(251, 113, 133, 0.16)"
+                    static let border = "rgba(251, 113, 133, 0.38)"
                 }
                 enum p2 {
                     static let fg = "#FBBF24"
-                    static let bg = "rgba(251, 191, 36, 0.15)"
-                    static let border = "rgba(251, 191, 36, 0.35)"
+                    static let bg = "rgba(251, 191, 36, 0.14)"
+                    static let border = "rgba(251, 191, 36, 0.34)"
                 }
                 enum p3 {
                     static let fg = "#60A5FA"
@@ -155,7 +163,7 @@ enum ThemeTokens {
         static let iconGradientStart = "#FFB01F"
         static let iconGradientEnd = "#F08300"
         static let brandAnchor = "#FF9900"
-        static let usageRule = "Reserved strictly for the 4-app icon family and ultra-low-frequency identity marks; never used for dense table row buttons or status alerts."
+        static let usageRule = "Kangzhe luminous amber is both the 4-app icon family signature and the sole primary CTA / focus accent (max 1 filled amber CTA per view/dialog; dense table rows use neutral secondary/ghost buttons)."
     }
     enum typography {
         static let uiSans = "-apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"PingFang SC\", \"Microsoft YaHei\", sans-serif"
@@ -177,11 +185,24 @@ enum ThemeTokens {
         static let lg = 16
         static let pill = 999
     }
+    enum geometry {
+        static let ruleId = "GEOM-01"
+        static let toolbarControlHeightPx = 30
+        static let toolbarControlRadiusPx = 6
+        static let formControlHeightPx = 34
+        static let formControlRadiusPx = 8
+        static let sameRowHeightDeltaMaxPx = 1
+        static let sameRowCenterYDeltaMaxPx = 1
+        static let webSelectReset = "appearance: none; box-sizing: border-box; height: var(--control-height); line-height: 1;"
+        static let swiftUIRule = "Same-row TextField, Picker, DatePicker, SegmentedControl, and Button must share identical rendered height (30pt toolbar / 34pt dialog form) and centerY within 1pt."
+        static let qaHardGate = "Measured via getBoundingClientRect() (Web) or SwiftUI layout/screenshot check; any same-row height or vertical-center mismatch > 1px fails QA."
+    }
     enum chrome {
         static let toolbarHeightPx = 52
         static let headerMaxPx = 56
         static let outerPaddingPx = 12
         static let buttonHeightPx = 30
+        static let formControlHeightPx = 34
         static let maxPrimaryCtaPerView = 1
         static let macWindowTitlebar = "hiddenTitleBar-merged-traffic-lights"
     }

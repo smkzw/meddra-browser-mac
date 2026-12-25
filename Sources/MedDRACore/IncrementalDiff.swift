@@ -187,8 +187,8 @@ private struct BaselineHeader {
         }
         let state: ReviewState
         switch values["DECISION"]?.lowercased() {
-        case nil where columns["DECISION"] == nil, "accepted", "人工接受": state = .accepted
-        case "modified", "人工改码": state = .modified
+        case nil where columns["DECISION"] == nil, "accepted", "人工接受", "已匹配": state = .accepted
+        case "modified", "人工改码", "已调整": state = .modified
         case "pending", "rejected", "queried", "querysplit", "待人工确认", "人工拒绝", "待质疑/复合拆分": return nil
         default: throw invalid("DECISION")
         }
@@ -202,7 +202,7 @@ private struct BaselineHeader {
         _ = try code("SOC_CODE")
         var type: CodingType?
         if let text = values["TERM_TYPE"] {
-            type = ["手术":CodingType.procedure, "其他":.other, "PR":.procedure, "SH":.procedure][text] ?? CodingType(rawValue: text.uppercased())
+            type = ["手术":CodingType.procedure, "其他":.other][text] ?? CodingType(rawValue: text.uppercased())
             guard type != nil else { throw invalid("TERM_TYPE") }
         }
         if let v = values["VERSION"] {

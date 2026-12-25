@@ -24,7 +24,8 @@ public struct ImportLimits: Sendable {
     }
 }
 public enum CodingType: String, Codable, CaseIterable, Sendable {
-    case ae = "AE", mh = "MH", cm = "CM", ah = "AH", alr = "ALR", ds = "DS", procedure = "PROCEDURE", other = "OTHER"
+    public static let alr = Self.allergy
+    case ae = "AE", mh = "MH", sh = "SH", pr = "PR", cm = "CM", ah = "AH", allergy = "ALR", ds = "DS", procedure = "PROCEDURE", other = "OTHER"
 }
 public struct ColumnReference: Codable, Hashable, Sendable {
     public let sheetName: String
@@ -62,6 +63,7 @@ public struct SheetSummary: Sendable {
     public let columns: [ListingColumn]
     public let headerRows: [Int]
     public let dataRowCount: Int
+    public var isDirectory = false
     public var headersVerified: Bool = false
     public var rowCountIsComplete: Bool = false
     public var requiresHeaderConfirmation: Bool { !headersVerified && columns.contains { $0.oid == nil || $0.name.hasPrefix("列") } }
@@ -125,12 +127,12 @@ public enum ListingParser {
         if s.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) }) { return s }
         return s.precomposedStringWithCompatibilityMapping.uppercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }.map(String.init).joined()
     }
-    static let oidTypes: [String: CodingType] = ["AETERM": .ae, "MHTERM": .mh, "AHTERM": .ah, "ALRTERM": .alr, "DSTERM": .ds, "PRTERM": .procedure, "SHTERM": .procedure, "PRTRT": .procedure, "MHARSN": .alr, "AHSP": .alr]
+    static let oidTypes: [String: CodingType] = ["AETERM": .ae, "MHTERM": .mh, "AHTERM": .ah, "ALRTERM": .alr, "DSTERM": .ds, "PRTERM": .pr, "SHTERM": .sh, "PRTRT": .pr, "MHARSN": .alr, "AHSP": .alr]
     static func oidType(_ oid:String)->CodingType? {
         let normalized=oid.uppercased()
         if let type=oidTypes[normalized] { return type }
         // EDC forms can number the domain or the field, e.g. MH1TERM or MHTERM2.
-        for (domain,type) in [("AE",CodingType.ae),("MH",.mh),("SH",.procedure),("PR",.procedure),("AH",.ah),("ALR",.alr)] {
+        for (domain,type) in [("AE",CodingType.ae),("MH",.mh),("SH",.sh),("PR",.pr),("AH",.ah),("ALR",.alr)] {
             guard normalized.hasPrefix(domain) else { continue }
             let suffix=String(normalized.dropFirst(domain.count))
             let digits=suffix.prefix { $0.isASCII && $0.isNumber }
@@ -179,6 +181,7 @@ public enum ListingParser {
     static let metaNames: Set<String> = Set(["项目编号", "中心编号", "表单编号", "受试者编号", "筛选号", "访视", "行号", "STUDYID", "SITEID", "USUBJID", "SUBJID", "VISIT", "VISITNUM", "FORM", "FOLDER", "AESPID", "MHSPID", "AESTDAT", "MHSTDAT"]).union(clinicalAliases.keys)
     public static func isSensitiveHeader(_ name: String) -> Bool {
         let k = key(name)
+        if AuditField.parse(k) != nil { return false }
         if ["FORMNAME","SHEETNAME","SHEETNAMEFORMOID","DATASETNAME","SASDATASETNAME","VARIABLENAME"].contains(k) { return false }
         let safeNames: Set<String> = ["AENAME", "ADVERSEEVENTNAME", "DISEASENAME", "PROCEDURENAME", "TERMNAME"]
         let personKey = safeNames.reduce(k) { $0.replacingOccurrences(of: $1, with: "") }
@@ -192,7 +195,7 @@ public enum ListingParser {
         if let type = oidType(k) { return type }
         let chinese: [String: CodingType] = ["不良事件名称": .ae, "不良事件": .ae, "AE名称": .ae, "AENAME": .ae, "ADVERSEEVENTNAME": .ae,
             "既往病史": .mh, "病史名称": .mh, "疾病名称": .mh, "伴随疾病": .mh, "病史": .mh, "过敏史": .alr,
-            "治疗措施": .procedure, "治疗名称": .procedure, "过敏反应": .alr, "手术操作名称": .procedure, "操作名称": .procedure, "手术名称": .procedure]
+            "治疗措施": .pr, "治疗名称": .pr, "过敏反应": .alr, "手术操作名称": .procedure, "操作名称": .procedure, "手术名称": .sh]
         let label=name.precomposedStringWithCompatibilityMapping.components(separatedBy:CharacterSet(charactersIn:"([")).first ?? name
         return chinese[k] ?? chinese[key(label)]
     }
@@ -203,6 +206,7 @@ public enum ListingParser {
     }
     public static func isCodingReference(_ name: String) -> Bool {
         let oid = (extractOID(name) ?? name).uppercased()
+        if AuditField.parse(oid) != nil { return true }
         if ["AEDECOD","MHDECOD","AEPT","AEBODSYS","AESOC","AELLT","MHPT","MHSOC","MHLLT","首选术语","低位语","系统器官分类",
             "LLT_CODE","LLT_NAME","PT_CODE","PT_NAME","SOC_CODE","SOC_NAME"].contains(oid) { return true }
         return ["LLTTERM","LLTCODE","PTTERM","PTCODE","HLTTERM","HLTCODE","HLGTTERM","HLGTCODE","SOCTERM","SOCCODE","MDRAVER","MDRALANG"].contains(oid) || ["_LLT","_PT","_SOC","_CD"].contains(where:oid.hasSuffix)
@@ -260,6 +264,13 @@ public enum ListingParser {
         for ref in targets.map(\.reference) + metas {
             guard let column=allColumns[ref], !column.isSensitive else { throw ListingError.unsafeContent("完整表头确认存在隐私列，不能提取") }
         }
+        for target in targets {
+            guard let column = allColumns[target.reference] else { throw ListingError.invalidColumn("所选列不存在") }
+            let key = key(column.oid ?? column.name)
+            if clinicalColumn(column.displayName) == "SUBJID" || ["SITEID","SITE","CENTERID","STUDYID","中心编号","中心号","受试者编号","项目编号"].contains(key) {
+                throw ListingError.unsafeContent("标识列不能作为编码原话")
+            }
+        }
         for sheet in projected {
             let selected = targets.filter { $0.sheetName == sheet.summary.name }
             let metadata = metas.filter { $0.sheetName == sheet.summary.name }
@@ -279,10 +290,6 @@ public enum ListingParser {
                     let values = metadata.map { MetadataValue(column: $0, name: allColumns[$0]!.displayName, value: row.cells[$0.columnIndex] ?? "") }
                     var occurrence = ListingOccurrence(sheet: sheet.summary.name, column: target.columnIndex, row: row.number, metadata: values)
                     occurrence.sourceDomain = target.codingType.rawValue
-                    if target.codingType == .procedure, let column = allColumns[target.reference] {
-                        let oid = (column.oid ?? column.name).uppercased()
-                        if oidType(oid) == .procedure { occurrence.sourceDomain = String(oid.prefix(2)) }
-                    }
                     occurrences[id, default: []].append(occurrence)
                 }
             }
@@ -402,6 +409,7 @@ final class SheetCollector {
     let name: String
     let limits: ImportLimits
     private var firstRows = [ListingRow](), columns = [ListingColumn](), headerRows = [Int](), rows = [ListingRow]()
+    private var directory = false
     private var initialized = false, lastRow = 0
     private var privateIndices = Set<Int>()
     private var headerSource = [ListingRow]()
@@ -447,7 +455,7 @@ final class SheetCollector {
         let best = firstRows.indices.max { score(firstRows[$0]) < score(firstRows[$1]) } ?? 0
         let combinedHeader = firstRows[0].cells.values.compactMap(ListingParser.extractOID).count >= 2
         let clinicalHeader = firstRows[0].cells.values.contains { ListingParser.oidType(ListingParser.extractOID($0) ?? $0) != nil }
-        let directory = !clinicalHeader && isDirectory()
+        directory = !clinicalHeader && isDirectory()
         let bestRow = directory || combinedHeader ? 0 : (score(firstRows[best]) > 0 ? best : 0)
         func hasTermOID(_ row: ListingRow) -> Bool {
             row.cells.values.contains { ListingParser.oidType($0) != nil }
@@ -532,7 +540,7 @@ final class SheetCollector {
     }
     func finish(complete:Bool = true) throws -> ParsedSheet {
         if !initialized { initialize() }
-        return ParsedSheet(summary: SheetSummary(name: name, columns: columns, headerRows: headerRows, dataRowCount: rows.count,headersVerified:headersVerified,rowCountIsComplete:complete), rows: rows)
+        return ParsedSheet(summary: SheetSummary(name: name, columns: columns, headerRows: headerRows, dataRowCount: rows.count,isDirectory:directory,headersVerified:headersVerified,rowCountIsComplete:complete), rows: rows)
     }
 }
 
@@ -593,5 +601,30 @@ extension ListingOccurrence {
     }
     var clinicalFields: [String:String] {
         ClinicalProjection(metadata.map { ($0.name, $0.value) }, domain: sourceDomain).fields
+    }
+}
+
+public struct SheetFocusGroup: Sendable {
+    public let coreSheets: [SheetSummary], collapsedSheets: [SheetSummary]
+    public let samples: [ColumnReference:[String]]
+}
+
+extension ListingDocument {
+    public var focusGroup: SheetFocusGroup {
+        var core = [SheetSummary](), collapsed = [SheetSummary](), samples = [ColumnReference:[String]]()
+        for sheet in sheets {
+            let columns = sheet.summary.columns.filter {
+                !$0.isSensitive && ($0.suggestedCodingType != nil || AuditField.parse($0.oid ?? $0.name) != nil)
+            }
+            if sheet.summary.isDirectory || columns.isEmpty { collapsed.append(sheet.summary); continue }
+            core.append(sheet.summary)
+            for column in columns {
+                let ref = ColumnReference(sheetName:sheet.summary.name,columnIndex:column.index)
+                samples[ref] = sheet.rows.lazy.compactMap { $0.cells[column.index] }.filter { !$0.isEmpty }.prefix(3).map {
+                    String($0.prefix(36)).replacingOccurrences(of:#"[0-9A-Za-z@._+%-]+|(?:姓名|患者|受试者).*"#,with:"••",options:.regularExpression)
+                }
+            }
+        }
+        return SheetFocusGroup(coreSheets:core,collapsedSheets:collapsed,samples:samples)
     }
 }

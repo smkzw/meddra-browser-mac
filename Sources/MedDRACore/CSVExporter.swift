@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 
 public enum CSVExporter {
+    static let standard = ["SUBJID", "VERBATIM", "LLT_CODE", "LLT_NAME", "PT_CODE", "PT_NAME", "SOC_CODE", "SOC_NAME", "AUDIT_PROVENANCE", "TERM_TYPE"]
     static let escapeHeader = "CSV_ESCAPE"
     static let escapeVersion = "MedDRA-1"
 
@@ -26,7 +27,7 @@ public enum CSVExporter {
     }
     private static let typeLabels: [CodingType:String] = [.procedure:"手术", .other:"其他"]
     private static func base(_ snapshot: CodingSnapshot, _ item: CodingItem, _ occurrence: ListingOccurrence) -> [String] {
-        [snapshot.dictionary.version, snapshot.dictionary.sourceSignature, item.decision.state.labelZh, item.term.rawTerm,
+        [snapshot.dictionary.version, snapshot.dictionary.sourceSignature, item.decision.automaticSource != nil || item.decision.inheritedFromBaseline ? "已匹配" : (item.decision.state == .modified || item.decision.state == .accepted ? "已调整" : item.decision.state.labelZh), item.term.rawTerm,
          typeLabels[item.term.codingType] ?? item.term.codingType.rawValue, snapshot.sourceFilename, occurrence.sheet, String(occurrence.column + 1), String(occurrence.row)]
     }
     private static func metadata(_ snapshot: CodingSnapshot, _ occurrence: ListingOccurrence) -> [String] {
@@ -47,7 +48,7 @@ public enum CSVExporter {
     static func codedRows(snapshot: CodingSnapshot, reader: Mdx2Reader, emit: ([String]) throws -> Void) throws {
         try validate(snapshot, reader: reader)
         let codeHeaders = ["LLT代码", "LLT中文", "LLT英文", "PT代码", "PT中文", "PT英文", "主SOC代码", "主SOC中文", "主SOC英文"]
-        let standard = ["SUBJID", "VERBATIM", "LLT_CODE", "LLT_NAME", "PT_CODE", "PT_NAME", "SOC_CODE", "SOC_NAME", "AUDIT_PROVENANCE", "TERM_TYPE"]
+
         let context = Array(ListingParser.clinicalColumns.dropFirst())
         try emit(baseHeaders + codeHeaders + metaHeaders(snapshot) + ["备注", escapeHeader] + standard + context)
         for item in snapshot.items where item.decision.state == .accepted || item.decision.state == .modified {
@@ -55,7 +56,7 @@ public enum CSVExporter {
             try CodingSession.validateDecision(item.decision, term: item.term, reader: reader)
             let (llt, pt, soc) = try CodingSession.validatedCodes(llt: item.decision.lltCode, pt: item.decision.ptCode, reader: reader)
             let codes = [String(llt.code), llt.zh, llt.en, String(pt.code), pt.zh, pt.en, String(soc.code), soc.zh, soc.en]
-            let audit = item.decision.inheritedFromBaseline ? "沿用上轮签核" : item.decision.state.labelZh
+            let audit = item.decision.inheritedFromBaseline ? "沿用上轮签核" : item.decision.automaticSource ?? item.decision.state.labelZh
             let summary = [item.term.rawTerm, String(llt.code), llt.zh.isEmpty ? llt.en : llt.zh,
                            String(pt.code), pt.zh.isEmpty ? pt.en : pt.zh, String(soc.code), soc.zh.isEmpty ? soc.en : soc.zh, audit]
             for occurrence in item.term.occurrences {
@@ -74,7 +75,7 @@ public enum CSVExporter {
         try validate(snapshot, reader: reader)
         try emit(baseHeaders + metaHeaders(snapshot) + ["备注", "拆分建议参考"])
         let engine = SearchEngine(reader: reader)
-        for item in snapshot.items where item.decision.state != .accepted && item.decision.state != .modified {
+        for item in snapshot.items where item.decision.state == .pending || item.decision.state == .querySplit {
             try Task.checkCancellation()
             let alert = item.suggestion?.compoundAlert ?? (CodingSession.hasCompound(item.term, reader: reader) ? engine.search(item.term.rawTerm).compoundAlert : nil)
             let reference = alert?.segments.map { segment in

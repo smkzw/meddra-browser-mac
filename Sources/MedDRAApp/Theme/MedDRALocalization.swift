@@ -91,8 +91,9 @@ extension CodingType {
         case .mh: return "MH"
         case .cm: return "CM"
         case .ah: return "AH"
-        case .alr: return "ALR"
+        case .allergy: return "ALR"
         case .ds: return "DS"
+        case .sh, .pr: return rawValue
         case .procedure: return "手术"
         case .other: return "其他"
         }
@@ -104,8 +105,10 @@ extension CodingType {
         case .mh: return "既往病史 (MH)"
         case .cm: return "合并用药 (CM)"
         case .ah: return "用药史 (AH)"
-        case .alr: return "过敏史 (ALR)"
+        case .allergy: return "过敏史 (ALR)"
         case .ds: return "疾病史 (DS)"
+        case .sh: return "手术史 (SH)"
+        case .pr: return "操作 (PR)"
         case .procedure: return "手术 / 操作"
         case .other: return "其他术语"
         }

@@ -6,6 +6,15 @@ public struct MedDRARelease: Codable, Equatable, Sendable {
     public let directories: [String: URL]
     public let synonymFiles: [URL]
     public let sourceSignature: String
+    public enum LanguageKind: String, Sendable {
+        case chinese = "中文", english = "英文", bilingual = "中英双语", unknown = "语种未知"
+    }
+    public var languageDisplayLabel: String { languageKind.rawValue }
+    public var languageKind: LanguageKind {
+        if isBilingual { return .bilingual }
+        if directories["zh"] != nil { return .chinese }
+        return directories["en"] == nil ? .unknown : .english
+    }
     public var isBilingual: Bool { directories["zh"] != nil && directories["en"] != nil }
 }
 

@@ -86,12 +86,13 @@ extension DraftPack {
         }
         cursor.whitespace();guard cursor.at==data.count,seen==allowed else { throw CodingError.invalidDraft("草稿字段缺失或尾部内容无效") }
         func field<T:Decodable>(_ key:String,_ type:T.Type) throws -> T { try decoder.decode(type,from:fields[key]!) }
-        let pack=DraftPack(schemaVersion:try field("schemaVersion",Int.self),exportedAt:try field("exportedAt",Date.self),dictionaryVersion:try field("dictionaryVersion",String.self),sourceSignature:try field("sourceSignature",String.self),sourceFilename:try field("sourceFilename",String.self),columnOverrides:try field("columnOverrides",[ColumnOverride].self),selectedMetaColumns:try field("selectedMetaColumns",[ColumnReference].self),terms:terms,decisions:decisions)
+        var pack=DraftPack(schemaVersion:try field("schemaVersion",Int.self),exportedAt:try field("exportedAt",Date.self),dictionaryVersion:try field("dictionaryVersion",String.self),sourceSignature:try field("sourceSignature",String.self),sourceFilename:try field("sourceFilename",String.self),columnOverrides:try field("columnOverrides",[ColumnOverride].self),selectedMetaColumns:try field("selectedMetaColumns",[ColumnReference].self),terms:terms,decisions:decisions)
         // Validate the small configuration object with the same fixed schema as Data decoding.
         var config=fields;config["terms"]=Data("[]".utf8);config["decisions"]=Data("[]".utf8)
         var configBytes=Data("{".utf8)
         for (i,key) in config.keys.sorted().enumerated() { if i>0 { configBytes.append(44) };configBytes.append(try JSONEncoder().encode(key));configBytes.append(58);configBytes.append(config[key]!) };configBytes.append(125)
         try validateJSONShape(configBytes);try pack.validate()
+        pack = try pack.separatingProcedureDomains()
         let mismatch=DraftMismatch(pack:pack,currentVersion:currentRelease,currentSignature:currentSignature)
         if pack.dictionaryVersion != currentRelease { return .versionMismatch(mismatch) }
         if pack.sourceSignature != currentSignature { return .signatureMismatch(mismatch) }

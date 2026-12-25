@@ -288,9 +288,11 @@ extension UserLifelineTests {
         }
         let good = try readCSV(coded), other = try readCSV(exceptions)
         XCTAssertEqual(manifest["codedRowCount"] as? Int, 4)
-        XCTAssertEqual(manifest["exceptionRowCount"] as? Int, 3)
-        XCTAssertEqual(manifest["occurrences"] as? Int, good.count + other.count)
-        XCTAssertEqual((good + other).compactMap { Int($0["原始行号"] ?? "") }.sorted(), Array(2...8))
+        let ignored = try readCSV(Data(contentsOf:bundle.ignoredCSV))
+        XCTAssertEqual(manifest["ignoredRowCount"] as? Int,1)
+        XCTAssertEqual(manifest["exceptionRowCount"] as? Int, 2)
+        XCTAssertEqual(manifest["occurrences"] as? Int, good.count + other.count + ignored.count)
+        XCTAssertEqual((good + other + ignored).compactMap { Int($0["原始行号"] ?? "") }.sorted(), Array(2...8))
         XCTAssertEqual(Set(good.compactMap { $0["AUDIT_PROVENANCE"] }), ["沿用上轮签核","人工接受","人工改码"])
         for record in good {
             for key in ["SUBJID","VERBATIM","LLT_CODE","LLT_NAME","PT_CODE","PT_NAME","SOC_CODE","SOC_NAME",
@@ -305,8 +307,8 @@ extension UserLifelineTests {
         }
         XCTAssertEqual(good[2]["VERBATIM"], "'" + terms[2])
         XCTAssertEqual(good[3]["VERBATIM"], "'+CMD")
-        XCTAssertEqual(other[0]["原词"], "'\t=1")
-        for record in good + other {
+        XCTAssertEqual(ignored[0]["原词"], "'\t=1")
+        for record in good + other + ignored {
             for field in record.values {
                 XCTAssertFalse(field.trimmingCharacters(in: .whitespacesAndNewlines).first.map { "=+-@".contains($0) } ?? false)
             }

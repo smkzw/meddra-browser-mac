@@ -44,12 +44,13 @@ public struct DraftPack: Codable, Sendable {
     }
     public static func decodeDraftPack(_ data: Data, currentRelease: String, currentSignature: String) throws -> DraftDecodeResult {
         guard data.count <= maximumBytes else { throw CodingError.invalidDraft("草稿包超过 64 MB，不能读取。") }
-        let pack: DraftPack
+        var pack: DraftPack
         do {
             try validateJSONShape(data)
             let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .millisecondsSince1970
             pack = try decoder.decode(DraftPack.self, from: data)
             try pack.validate()
+            pack = try pack.separatingProcedureDomains()
         } catch let error as CodingError { throw error }
         catch { throw CodingError.invalidDraft("草稿 JSON 不完整、类型错误或内容损坏。") }
         let mismatch = DraftMismatch(pack: pack, currentVersion: currentRelease, currentSignature: currentSignature)
@@ -151,4 +152,49 @@ public struct DraftPack: Codable, Sendable {
 
 extension DictionaryIdentity {
     init(version: String, sourceSignature: String) { self.version = version; self.sourceSignature = sourceSignature }
+}
+
+extension DraftPack {
+    /// v1 PROCEDURE was shared by SH and PR. Validate old IDs before changing them.
+    func separatingProcedureDomains() throws -> Self {
+        guard terms.contains(where:{ $0.codingType == .procedure }) else { return self }
+        var mapping = [ColumnReference:CodingType]()
+        for term in terms where term.codingType == .procedure {
+            for o in term.occurrences {
+                let ref = ColumnReference(sheetName:o.sheet,columnIndex:o.column)
+                let domain = o.sourceDomain.flatMap(CodingType.init(rawValue:)) ?? .procedure
+                if let previous = mapping[ref], previous != domain { throw CodingError.invalidDraft("同列来源域冲突") }
+                mapping[ref] = domain
+            }
+        }
+        let columns = columnOverrides.map { c in
+            ColumnOverride(sheetName:c.sheetName,columnIndex:c.columnIndex,codingType:mapping[c.reference] ?? c.codingType)
+        }
+        let decisionsByID = Dictionary(uniqueKeysWithValues:decisions.map { ($0.termID,$0) })
+        var rows = [ListingTerm](), updated = [CodingDecision]()
+        for term in terms {
+            let original = decisionsByID[term.id]!
+            let groups = Dictionary(grouping:term.occurrences) { o in
+                mapping[ColumnReference(sheetName:o.sheet,columnIndex:o.column)] ?? term.codingType
+            }
+            for domain in groups.keys.sorted(by:{ $0.rawValue < $1.rawValue }) {
+                let id = ListingTerm.key(term.rawTerm,domain)
+                rows.append(ListingTerm(id:id,rawTerm:term.rawTerm,codingType:domain,occurrences:groups[domain]!))
+                if groups.count == 1 {
+                    updated.append(CodingDecision(termID:id,state:original.state,lltCode:original.lltCode,ptCode:original.ptCode,
+                        primarySOCCode:original.primarySOCCode,note:original.note,updatedAt:original.updatedAt,
+                        baselineSourceName:original.baselineSourceName,baselineDictionaryVersion:original.baselineDictionaryVersion))
+                } else {
+                    let prior = original.lltCode.map { String($0) } ?? original.state.rawValue
+                    updated.append(CodingDecision(termID:id,state:.pending,lltCode:nil,ptCode:nil,primarySOCCode:nil,
+                        note:"旧档混域｜\(prior)｜\(original.note)",updatedAt:original.updatedAt))
+                }
+            }
+        }
+        let pack = Self(schemaVersion:schemaVersion,exportedAt:exportedAt,dictionaryVersion:dictionaryVersion,
+                        sourceSignature:sourceSignature,sourceFilename:sourceFilename,columnOverrides:columns,
+                        selectedMetaColumns:selectedMetaColumns,terms:rows,decisions:updated)
+        try pack.validate()
+        return pack
+    }
 }

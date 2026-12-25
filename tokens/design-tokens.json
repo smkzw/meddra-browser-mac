@@ -1,21 +1,33 @@
 {
-  "$schema": "personal-apps-visual-kv/v1.0",
-  "version": "1.0.0",
+  "$schema": "personal-apps-visual-kv/v1.1",
+  "version": "1.1.0",
   "updatedAt": "2026-12-25",
-  "alignedWith": "kangzhe-design 8.0.0 (Liquid Glass LG-01/LG-02/ELEV-01 + METRIC header)",
+  "alignedWith": "kangzhe-design 8.0.0 (CORE-01 Amber CTA + Dark Ink, Liquid Glass LG-01/LG-02/ELEV-01, METRIC header, GEOM-01)",
   "apps": ["MacUnzip", "MedDRA", "WHODrug", "Gantt"],
   "brandFamily": {
     "iconStyle": "amber-rounded-square-white-line-glyph",
     "iconGradientStart": "#FFB01F",
     "iconGradientEnd": "#F08300",
     "brandAnchor": "#FF9900",
-    "usageRule": "Reserved strictly for the 4-app icon family and ultra-low-frequency identity marks; never used for dense table row buttons or status alerts."
+    "usageRule": "Kangzhe luminous amber is both the 4-app icon family signature and the sole primary CTA / focus accent (max 1 filled amber CTA per view/dialog; dense table rows use neutral secondary/ghost buttons)."
   },
   "materialRules": {
     "chromeAndCards": "Liquid Glass: translucent luminous surface + backdrop blur + 1px refractive rim + short top specular highlight (<=30% width) + 3-layer soft shadow.",
     "dataReadingSurface": "LG-01 opaque high-scatter reading surface (no blur stacking, no moving glare, no refraction distortion) for dense tables, term trees, NSTableView, QuickLook, and Gantt canvas.",
     "nestedGlass": "Thin translucent coat only; never stack backdrop-filter inside backdrop-filter.",
     "edgeBarBan": "LG-02 strict ban: no colored edge bars (border-left/right/top/bottom accent strips) on any card or panel."
+  },
+  "geometry": {
+    "ruleId": "GEOM-01",
+    "toolbarControlHeightPx": 30,
+    "toolbarControlRadiusPx": 6,
+    "formControlHeightPx": 34,
+    "formControlRadiusPx": 8,
+    "sameRowHeightDeltaMaxPx": 1,
+    "sameRowCenterYDeltaMaxPx": 1,
+    "webSelectReset": "appearance: none; box-sizing: border-box; height: var(--control-height); line-height: 1;",
+    "swiftUIRule": "Same-row TextField, Picker, DatePicker, SegmentedControl, and Button must share identical rendered height (30pt toolbar / 34pt dialog form) and centerY within 1pt.",
+    "qaHardGate": "Measured via getBoundingClientRect() (Web) or SwiftUI layout/screenshot check; any same-row height or vertical-center mismatch > 1px fails QA."
   },
   "themes": {
     "light": {
@@ -51,19 +63,23 @@
         "tertiary": "#808080"
       },
       "interactive": {
-        "primary": "#1D4E89",
-        "primaryHover": "#163D6B",
-        "primaryActive": "#102E52",
-        "onPrimary": "#FFFFFF",
-        "tint": "rgba(29, 78, 137, 0.10)",
-        "focusRing": "rgba(29, 78, 137, 0.35)",
-        "rowHover": "rgba(29, 78, 137, 0.05)",
-        "rowSelected": "rgba(29, 78, 137, 0.11)"
+        "primary": "#F79009",
+        "primaryGradientStart": "#FFB01F",
+        "primaryGradientEnd": "#F79009",
+        "primaryHover": "#E68000",
+        "primaryActive": "#D97300",
+        "onPrimary": "#0F1115",
+        "textAccent": "#B45309",
+        "textAccentHover": "#92400E",
+        "tint": "rgba(247, 144, 9, 0.12)",
+        "focusRing": "rgba(180, 83, 9, 0.36)",
+        "rowHover": "rgba(180, 83, 9, 0.05)",
+        "rowSelected": "rgba(247, 144, 9, 0.13)"
       },
       "semantic": {
         "p0": { "fg": "#C00000", "bg": "#FEECEC", "border": "#F5B8B8" },
-        "p1": { "fg": "#C83E0A", "bg": "#FFF1E8", "border": "#F8C3A4" },
-        "p2": { "fg": "#B45309", "bg": "#FEF7E0", "border": "#F3D37A" },
+        "p1": { "fg": "#BE123C", "bg": "#FFF1F2", "border": "#FDA4AF" },
+        "p2": { "fg": "#92400E", "bg": "#FEF7E0", "border": "#F3D37A" },
         "p3": { "fg": "#1D4ED8", "bg": "#EEF4FF", "border": "#B8D0FA" },
         "ok": { "fg": "#15803D", "bg": "#ECFDF3", "border": "#A6E5BD" }
       },
@@ -119,19 +135,23 @@
         "tertiary": "#68707E"
       },
       "interactive": {
-        "primary": "#60A5FA",
-        "primaryHover": "#93C5FD",
-        "primaryActive": "#3B82F6",
+        "primary": "#F59E0B",
+        "primaryGradientStart": "#FBBF24",
+        "primaryGradientEnd": "#F59E0B",
+        "primaryHover": "#FBBF24",
+        "primaryActive": "#D97706",
         "onPrimary": "#0F1115",
-        "tint": "rgba(96, 165, 250, 0.16)",
-        "focusRing": "rgba(96, 165, 250, 0.45)",
-        "rowHover": "rgba(96, 165, 250, 0.09)",
-        "rowSelected": "rgba(96, 165, 250, 0.18)"
+        "textAccent": "#FBBF24",
+        "textAccentHover": "#FDE68A",
+        "tint": "rgba(245, 158, 11, 0.16)",
+        "focusRing": "rgba(251, 191, 36, 0.45)",
+        "rowHover": "rgba(251, 191, 36, 0.08)",
+        "rowSelected": "rgba(245, 158, 11, 0.18)"
       },
       "semantic": {
         "p0": { "fg": "#F87171", "bg": "rgba(248, 113, 113, 0.15)", "border": "rgba(248, 113, 113, 0.35)" },
-        "p1": { "fg": "#FB923C", "bg": "rgba(251, 146, 60, 0.15)", "border": "rgba(251, 146, 60, 0.35)" },
-        "p2": { "fg": "#FBBF24", "bg": "rgba(251, 191, 36, 0.15)", "border": "rgba(251, 191, 36, 0.35)" },
+        "p1": { "fg": "#FB7185", "bg": "rgba(251, 113, 133, 0.16)", "border": "rgba(251, 113, 133, 0.38)" },
+        "p2": { "fg": "#FBBF24", "bg": "rgba(251, 191, 36, 0.14)", "border": "rgba(251, 191, 36, 0.34)" },
         "p3": { "fg": "#60A5FA", "bg": "rgba(96, 165, 250, 0.15)", "border": "rgba(96, 165, 250, 0.35)" },
         "ok": { "fg": "#4ADE80", "bg": "rgba(74, 222, 128, 0.14)", "border": "rgba(74, 222, 128, 0.34)" }
       },
@@ -180,6 +200,7 @@
     "headerMaxPx": 56,
     "outerPaddingPx": 12,
     "buttonHeightPx": 30,
+    "formControlHeightPx": 34,
     "maxPrimaryCtaPerView": 1,
     "macWindowTitlebar": "hiddenTitleBar-merged-traffic-lights"
   },
@@ -189,6 +210,12 @@
     "copyPrimaryCodeOrPath": "Cmd+C",
     "switchView": "Cmd+1..6",
     "rowNavigate": "J/K or ArrowUp/ArrowDown"
+  },
+  "clinicalCodingTwinConventions": {
+    "apps": ["MedDRA", "WHODrug"],
+    "languageLabels": "Explicitly display 中文 / 英文 / 中英双语; never use ambiguous label '单语'.",
+    "moduleNaming": ["查阅", "快捷编码", "批量编码", "编码审核", "决策库", "设置"],
+    "aiFallback": "Optional OpenAI-compatible LLM preset entry in Settings (supports local Studio MTPLX http://127.0.0.1:8002/v1 without hardcoded keys); strict local dictionary final validation so LLM can never override dictionary validity or invent non-existent codes."
   },
   "domainExportOverrides": {
     "ganttKangzhe8": {

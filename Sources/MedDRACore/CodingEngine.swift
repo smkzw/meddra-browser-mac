@@ -38,7 +38,7 @@ public enum CodingError: Error, LocalizedError, Equatable {
 public enum ReviewState: String, Codable, CaseIterable, Sendable {
     case pending, accepted, modified, rejected, querySplit
     public var labelZh: String {
-        switch self { case .pending: return "待人工确认"; case .accepted: return "人工接受"; case .modified: return "人工改码"; case .rejected: return "人工拒绝"; case .querySplit: return "待质疑/复合拆分" }
+        switch self { case .pending: return "需关注"; case .accepted: return "人工接受"; case .modified: return "人工改码"; case .rejected: return "已忽略"; case .querySplit: return "待质疑" }
     }
 }
 public struct DecisionInput: Sendable {
@@ -60,6 +60,7 @@ public struct CodingDecision: Codable, Equatable, Sendable {
     public let updatedAt: Date
     public internal(set) var baselineSourceName: String?
     public internal(set) var baselineDictionaryVersion: String?
+    var automaticSource:String?
     public var inheritedFromBaseline: Bool { baselineSourceName != nil }
 }
 public struct CodingItem: Sendable {
@@ -89,7 +90,20 @@ public actor CodingSession {
     public let dictionary: DictionaryIdentity
     private let listing: ListingExtraction
     private let occurrenceTotal: Int
-    private var reader: Mdx2Reader
+    private let reader: Mdx2Reader
+    private var active: DictionaryIdentity?
+    private var positions = [String:(Int,Int)](), rows = [String:CodingRowSummary]()
+    private var counts = [CodingType:[CodingStatus:Int]]()
+    private var savedMatches = [String:SavedDecision](), decisionConflicts = Set<String>()
+    private var aiResults = [String:AIRecommendation]()
+    private var requests = [String:Task<AIRecommendation?,Error>]()
+    private var requestIDs = [String:UUID]()
+    private func cancelRequests() {
+        requests.values.forEach { $0.cancel() }
+        requests.removeAll()
+        requestIDs.removeAll()
+    }
+    public private(set) var viewRevision:UInt64 = 0
     private var decisions: [String: CodingDecision]
     private var suggestions = [String: SearchResponse]()
     public private(set) var editRevision: UInt64 = 0
@@ -141,10 +155,10 @@ public actor CodingSession {
         if bound.sourceSignature != current.sourceSignature { return .signatureMismatch(expected: bound.sourceSignature, actual: current.sourceSignature) }
         return nil
     }
-    public func updateActiveDictionary(_ reader: Mdx2Reader) { self.reader = reader; generation += 1 }
-    public var status: CodingSessionStatus { Self.lockReason(bound: dictionary, current: DictionaryIdentity(reader: reader)).map(CodingSessionStatus.versionLocked) ?? .ready }
+    public func updateActiveDictionary(_ reader: Mdx2Reader) { cancelRequests(); active = DictionaryIdentity(reader:reader); generation += 1 }
+    public var status: CodingSessionStatus { Self.lockReason(bound: dictionary, current: active ?? dictionary).map(CodingSessionStatus.versionLocked) ?? .ready }
     private func requireCurrentDictionary() throws {
-        if let reason = Self.lockReason(bound: dictionary, current: DictionaryIdentity(reader: reader)) { throw CodingError.versionLocked(reason) }
+        if let reason = Self.lockReason(bound: dictionary, current: active ?? dictionary) { throw CodingError.versionLocked(reason) }
     }
     public var summary: CodingSummary {
         CodingSummary(totalTerms:listing.terms.count,occurrenceCount:occurrenceTotal,
@@ -152,35 +166,41 @@ public actor CodingSession {
     }
     private func eligible(_ id:String) -> Bool { decisions[id]?.state == .pending && suggestions[id]?.compoundAlert == nil && suggestions[id]?.hits.contains(where: \.isEligibleForExactBatchAccept) == true }
     private func warned(_ id:String) -> Bool { suggestions[id]?.compoundAlert != nil || suggestions[id]?.hits.contains(where:{$0.clinicalWarning != nil}) == true }
-    private func setDecision(_ decision:CodingDecision) {
+    @discardableResult
+    private func setDecision(_ decision:CodingDecision) -> CodingRowDelta {
+        prepareRows()
         let id = decision.termID, oldEligible = eligible(id)
         stateCounts[decisions[id]!.state,default:0] -= 1
         decisions[id] = decision; stateCounts[decision.state,default:0] += 1
         exactCount += (eligible(id) ? 1:0) - (oldEligible ? 1:0)
         editRevision += 1; pageCache.removeAll()
+        return updateRow(id)
     }
     public func snapshot() -> CodingSnapshot {
         let items = listing.terms.map { CodingItem(term: $0, suggestion: suggestions[$0.id], decision: decisions[$0.id]!, diff: diffs[$0.id]) }
         return CodingSnapshot(sourceFilename: listing.sourceFilename, dictionary: dictionary, status: status,
                               columnOverrides: listing.columnOverrides, selectedMetaColumns: listing.selectedMetaColumns, items: items, summary: summary, diffSummary: diffSummary)
     }
-    public func suggestBatch(chunkSize: Int = 20, candidateLimit: Int = 5,
+    public func suggestBatch(chunkSize: Int = 20, candidateLimit: Int = 12, store:DecisionStore? = nil, client:LLMClient? = nil,
                              progress: @escaping @Sendable (SuggestionProgress) -> Void = { _ in }) async throws {
         try requireCurrentDictionary(); try Task.checkCancellation()
+        cancelRequests()
         generation += 1; let taskGeneration = generation
+        prepareRows()
+        let index = try await store?.index(for:dictionary.version) ?? [:]
         let engine = SearchEngine(reader: reader), size = min(max(1, chunkSize), 200), total = listing.terms.count
         progress(SuggestionProgress(completed: 0, total: total))
         for offset in stride(from: 0, to: total, by: size) {
             let chunk = Array(listing.terms[offset..<min(total, offset + size)])
             let task = Task.detached(priority: .userInitiated) {
                 var results = [(String, SearchResponse)]()
-                var options = SearchOptions(); options.levels = [.llt]; options.limit = min(max(1, candidateLimit), 50)
+                var options = SearchOptions(); options.levels = [.llt]; options.includeSMQ = false; options.limit = min(max(12, candidateLimit), 50)
                 for term in chunk {
                     try Task.checkCancellation()
                     let query = term.rawTerm
                     var response = engine.search(query, options: options)
                     if let old = Self.nonCurrentSource(query,reader:engine.reader) {
-                        let warning = ClinicalWarning(type:.nonCurrentLLT,messageZh:"原词对应非当前 LLT，不能直接接受，请核实后人工改码。")
+                        let warning = ClinicalWarning(type:.nonCurrentLLT,messageZh:"原词对应非现行 LLT")
                         let hit = SearchHit(term:old,score:99,matchChannel:.c0,matchLabelZh:"非当前 LLT",
                             explanationZh:warning.messageZh,primarySOC:engine.reader.primarySOC(for:old),
                             clinicalWarning:warning,isEligibleForExactBatchAccept:false)
@@ -196,13 +216,22 @@ public actor CodingSession {
             guard taskGeneration == generation else { throw CodingError.superseded }
             for (id, response) in results {
                 let oldExact = eligible(id), oldWarning = warned(id)
+                aiResults[id] = nil
                 suggestions[id] = response
+                savedMatches[id] = nil; decisionConflicts.remove(id)
+                if let term = termsByID[id], let saved = index[ListingTerm.key(response.plan.normalized,term.codingType)] {
+                    if let (_,_,soc) = try? Self.validatedCodes(llt:saved.lltCode,pt:saved.ptCode,reader:reader), soc.code == saved.socCode {
+                        savedMatches[id] = saved
+                    } else { decisionConflicts.insert(id) }
+                }
+                updateRow(id)
                 exactCount += (eligible(id) ? 1:0) - (oldExact ? 1:0)
                 warningCount += (warned(id) ? 1:0) - (oldWarning ? 1:0)
             }
             pageCache.removeAll()
             progress(SuggestionProgress(completed: min(total, offset + size), total: total))
         }
+        if let client, client.enabled { try await supplementAI(client) }
     }
     static func nonCurrentSource(_ query:String, reader:Mdx2Reader) -> MedDRATerm? {
         if query.count == 8, let code = UInt32(query), let term = reader.term(code:code,level:.llt) {
@@ -219,7 +248,7 @@ public actor CodingSession {
     static func validatedCodes(llt: UInt32?, pt: UInt32?, reader: Mdx2Reader) throws -> (MedDRATerm, MedDRATerm, PrimarySOC) {
         guard let code = llt, let term = reader.term(code: code, level: .llt), term.current else { throw CodingError.invalidDecision("所选代码不是当前有效 LLT，不能正式编码。") }
         guard let parent = reader.term(code: term.parentPT, level: .pt), pt == nil || pt == parent.code else { throw CodingError.invalidDecision("LLT 与提供的父级 PT 不一致。") }
-        guard let soc = reader.primarySOC(for: term) else { throw CodingError.invalidDecision("所选术语缺少可核验的主 SOC。") }
+        guard let soc = reader.primarySOC(for: term), parent.primarySOC == soc.code else { throw CodingError.invalidDecision("所选术语缺少可核验的主 SOC。") }
         return (term, parent, soc)
     }
     static func validateDecision(_ decision: CodingDecision, term: ListingTerm, reader: Mdx2Reader) throws {
@@ -228,14 +257,15 @@ public actor CodingSession {
             let codes = try validatedCodes(llt: decision.lltCode, pt: decision.ptCode, reader: reader)
             guard decision.ptCode == codes.1.code, decision.primarySOCCode == codes.2.code else { throw CodingError.invalidDecision("草稿中的 PT 或主 SOC 与当前词典不一致。") }
             if decision.state == .accepted && nonCurrentSource(term.rawTerm,reader:reader) != nil {
-                throw CodingError.invalidDecision("原词为非当前 LLT，不能直接接受，请核实后人工改码。")
+                throw CodingError.invalidDecision("原词为非现行 LLT")
             }
             if hasCompound(term, reader: reader) {
-                guard decision.state == .modified, !substantiveRationale(from: decision.note).isEmpty else { throw CodingError.invalidDecision("复合事件不能直接接受；请标记待质疑/拆分，或人工改码并填写依据。") }
+                guard decision.state == .modified, !substantiveRationale(from: decision.note).isEmpty else { throw CodingError.invalidDecision("复合事件改码需填写依据。") }
             }
-        } else if decision.lltCode != nil || decision.ptCode != nil || decision.primarySOCCode != nil { throw CodingError.invalidDecision("待审、拒绝或待质疑状态不能携带正式编码。") }
+        } else if decision.lltCode != nil || decision.ptCode != nil || decision.primarySOCCode != nil { throw CodingError.invalidDecision("需关注、已忽略或待质疑状态不能携带正式编码。") }
     }
-    public func applyDecision(termID: String, input: DecisionInput) throws {
+    @discardableResult
+    public func applyDecision(termID: String, input: DecisionInput) throws -> CodingRowDelta {
         try requireCurrentDictionary()
         guard let term = termsByID[termID] else { throw CodingError.invalidTerm }
         var llt: UInt32?, pt: UInt32?, soc: UInt32?
@@ -245,17 +275,27 @@ public actor CodingSession {
         } else if input.lltCode != nil || input.ptCode != nil { throw CodingError.invalidDecision("该状态不接受 LLT/PT 代码，请清除代码后再提交。") }
         let decision = CodingDecision(termID: termID, state: input.state, lltCode: llt, ptCode: pt, primarySOCCode: soc, note: input.note, updatedAt: Self.now())
         try Self.validateDecision(decision, term: term, reader: reader)
-        setDecision(decision)
+        return setDecision(decision)
     }
-    public func acceptExactMatches(termIDs: [String]? = nil) throws -> BatchAcceptanceResult {
+    private func checkedScope(_ scope:CodingScope?) throws -> CodingScope {
+        if let scope {
+            if case .ids(let ids) = scope, !ids.allSatisfy({ termsByID[$0] != nil }) { throw CodingError.invalidTerm }
+            return scope
+        }
+        guard Set(listing.terms.map(\.codingType)).count <= 1 else { throw CodingError.invalidDecision("请指定编码域或明确选择全部域") }
+        return .all
+    }
+    public func acceptExactMatches(termIDs: [String]? = nil, scope:CodingScope? = nil) throws -> BatchAcceptanceResult {
         try requireCurrentDictionary(); try Task.checkCancellation()
-        let ids = termIDs ?? listing.terms.map(\.id)
+        let range = try checkedScope(scope ?? termIDs.map { .ids(Set($0)) })
+        let ids = termIDs ?? listing.terms.filter(range.contains).map(\.id)
+        guard ids.allSatisfy({ termsByID[$0].map(range.contains) == true }) else { throw CodingError.invalidTerm }
         guard Set(ids).count == ids.count, ids.allSatisfy({ termsByID[$0] != nil }) else { throw CodingError.invalidTerm }
         var skipped = [AcceptanceSkip](), accepted = [CodingDecision]()
         for id in ids {
             try Task.checkCancellation()
             let term = termsByID[id]!
-            guard decisions[id]?.state == .pending else { skipped.append(AcceptanceSkip(termID: id, reasonZh: "已有审阅决定，未覆盖")); continue }
+            guard decisions[id]?.state == .pending, diffs[id]?.category != .dictionaryConflict, !decisionConflicts.contains(id), decisions[id]?.note.hasPrefix("旧档混域｜") != true else { skipped.append(AcceptanceSkip(termID: id, reasonZh: "已有审阅决定，未覆盖")); continue }
             guard let suggestion = suggestions[id] else { skipped.append(AcceptanceSkip(termID: id, reasonZh: "尚未生成建议")); continue }
             let exact = reader.table.ids("raw:" + term.rawTerm).compactMap { reader.term(at: Int($0)) }.filter { $0.level == .llt && $0.current }
             guard suggestion.compoundAlert == nil, !Self.hasCompound(term, reader: reader), exact.count == 1,
@@ -282,13 +322,13 @@ public actor CodingSession {
         return revision
     }
     public func encodeDraftPack() throws -> Data { try DraftPack.encodeDraftPack(snapshot: snapshot()) }
-    public func exportCodedCSV() throws -> Data {
-        try requireCurrentDictionary(); return try CSVExporter.coded(snapshot: snapshot(), reader: reader)
+    public func exportCodedCSV(scope:CodingScope? = nil) throws -> Data {
+        try requireCurrentDictionary(); return try CSVExporter.coded(snapshot: exportSnapshot(checkedScope(scope)), reader: reader)
     }
-    public func exportExceptionsCSV() throws -> Data {
+    public func exportExceptionsCSV(scope:CodingScope? = nil) throws -> Data {
         try requireCurrentDictionary()
         // Generate missing compound references without modifying review state.
-        return try CSVExporter.exceptions(snapshot: snapshot(), reader: reader)
+        return try CSVExporter.exceptions(snapshot: exportSnapshot(checkedScope(scope)), reader: reader)
     }
 }
 
@@ -314,6 +354,7 @@ public struct CodingExportBundle: Sendable {
     public let directory:URL
     public let revision:UInt64
     public var codedCSV:URL { directory.appendingPathComponent("coded.csv") }
+    public var ignoredCSV:URL { directory.appendingPathComponent("ignored.csv") }
     public var exceptionsCSV:URL { directory.appendingPathComponent("exceptions.csv") }
     public var manifest:URL { directory.appendingPathComponent("manifest.json") }
 }
@@ -372,16 +413,19 @@ extension CodingSession {
         for decision in staged { setDecision(decision) }
     }
     /// Creates a new bundle directory atomically; an existing destination is never overwritten.
-    public func exportBundle(to destination:URL) async throws -> CodingExportBundle {
+    public func exportBundle(to destination:URL,scope:CodingScope? = nil) async throws -> CodingExportBundle {
         try requireCurrentDictionary()
-        let frozen=snapshot(), revision=editRevision, reader=self.reader
+        let frozen=try exportSnapshot(checkedScope(scope)), revision=editRevision, reader=self.reader
         let task=Task.detached(priority:.userInitiated) {
             let fm=FileManager.default, temp=destination.deletingLastPathComponent().appendingPathComponent(".export-"+UUID().uuidString)
             try fm.createDirectory(at:temp,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
             defer { try? fm.removeItem(at:temp) }
             let coded = try CSVExporter.write(snapshot:frozen,reader:reader,url:temp.appendingPathComponent("coded.csv"),exceptions:false)
             let exceptions = try CSVExporter.write(snapshot:frozen,reader:reader,url:temp.appendingPathComponent("exceptions.csv"),exceptions:true)
-            let manifest:[String:Any] = ["revision":revision,"terms":frozen.summary.totalTerms,"occurrences":frozen.summary.occurrenceCount,"dictionaryVersion":frozen.dictionary.version,
+            let ignored = frozen.items.filter { $0.decision.state == .rejected }
+            let ignoredRows = ignored.flatMap { item in item.term.occurrences.map { [$0.sheet,String($0.row),String($0.column+1),item.term.codingType.rawValue,item.term.rawTerm,item.decision.note] } }
+            try CSVExporter.encode(rows:[["来源Sheet","原始行号","来源列","编码类型","原词","备注"]] + ignoredRows).write(to:temp.appendingPathComponent("ignored.csv"))
+            let manifest:[String:Any] = ["ignoredRowCount":ignoredRows.count,"revision":revision,"terms":frozen.summary.totalTerms,"occurrences":frozen.summary.occurrenceCount,"dictionaryVersion":frozen.dictionary.version,
                 "sourceSignature":frozen.dictionary.sourceSignature,"codedRowCount":coded.rows,"exceptionRowCount":exceptions.rows,
                 "codedCSVSHA256":coded.sha256,"exceptionsCSVSHA256":exceptions.sha256]
             try JSONSerialization.data(withJSONObject:manifest,options:.sortedKeys).write(to:temp.appendingPathComponent("manifest.json"))
@@ -414,6 +458,7 @@ extension CodingSession {
         let result = try baseline.compare(listing, reader: reader)
         try Task.checkCancellation()
         diffs = result
+        for id in positions.keys { updateRow(id) }
         baselineName = baseline.sourceName
         baselineVersion = baseline.dictionaryVersion
         pageCache.removeAll()
@@ -424,26 +469,28 @@ extension CodingSession {
         baselineName = nil
         baselineVersion = nil
         diffs.removeAll()
+        for id in positions.keys { updateRow(id) }
         pageCache.removeAll()
     }
 
-    /// nil selects all eligible pending rows. An explicit selection is atomic:
+    /// An explicit selection is atomic:
     /// even one ineligible ID invalidates the entire operation.
     @discardableResult
-    public func applyInheritedDecisions(termIDs: [String]? = nil) throws -> Int {
+    public func applyInheritedDecisions(termIDs: [String]? = nil, scope:CodingScope? = nil) throws -> Int {
         try requireCurrentDictionary()
         guard let name = baselineName else { throw CodingError.invalidDecision("请先比对上轮签核基线。") }
-        let ids = termIDs ?? listing.terms.compactMap {
+        let range = try checkedScope(scope ?? termIDs.map { .ids(Set($0)) })
+        let ids = termIDs ?? listing.terms.filter(range.contains).compactMap {
             diffs[$0.id]?.category == .unchangedInherited && decisions[$0.id]?.state == .pending ? $0.id : nil
         }
         guard Set(ids).count == ids.count else { throw CodingError.invalidTerm }
         var staged = [CodingDecision]()
         for id in ids {
             try Task.checkCancellation()
-            guard let diff = diffs[id], let term = termsByID[id], diff.category == .unchangedInherited,
+            guard let diff = diffs[id], let term = termsByID[id], range.contains(term), diff.category == .unchangedInherited,
                   decisions[id]?.state == .pending, let state = diff.previousState, state == .accepted || state == .modified,
                   diff.inheritedOccurrenceCount == term.occurrences.count else {
-                throw CodingError.invalidDecision("只能沿用未变更且待审的上轮签核记录。")
+                throw CodingError.invalidDecision("只能沿用未变更且未调整的上轮签核记录。")
             }
             let (llt, pt, soc) = try Self.validatedCodes(llt: diff.previousLLTCode, pt: diff.previousPTCode, reader: reader)
             let original = substantiveRationale(from: diff.previousNote ?? "")
@@ -456,5 +503,191 @@ extension CodingSession {
         try Task.checkCancellation()
         for decision in staged { setDecision(decision) }
         return staged.count
+    }
+}
+
+// Automatic results stay separate from the v1 draft's human decisions.
+extension CodingSession {
+    public func saveDecision(id:String,to store:DecisionStore) async throws {
+        try requireCurrentDictionary()
+        guard let term = termsByID[id], let d = decisions[id], let code = d.lltCode,
+              d.state == .modified || d.state == .accepted else { throw CodingError.invalidDecision("请先选定编码") }
+        try await store.save(domain:term.codingType,rawTerm:term.rawTerm,lltCode:code,rationale:d.note,reader:reader)
+    }
+
+    private func prepareRows() {
+        guard positions.isEmpty else { return }
+        var sizes = [CodingType:Int]()
+        for (i,term) in listing.terms.enumerated() {
+            positions[term.id] = (i,sizes[term.codingType,default:0])
+            sizes[term.codingType,default:0] += 1
+            updateRow(term.id)
+        }
+    }
+
+    @discardableResult
+    private func updateRow(_ id:String) -> CodingRowDelta {
+        let term = termsByID[id]!, decision = decisions[id]!, response = suggestions[id]
+        let top = response?.hits.first, diff = diffs[id], saved = savedMatches[id]
+        let compound = response?.compoundAlert != nil, old = top?.term.current == false
+        let manual = decision.state != .pending
+        let ai = aiResults[id]
+        var code = decision.lltCode, source = decision.state.labelZh
+        var state:CodingStatus = .attention, risk:CodingRisk = .p2
+        switch decision.state {
+        case .modified,.accepted:
+            state = decision.inheritedFromBaseline ? .matched : .adjusted
+            source = decision.inheritedFromBaseline ? "沿用" : decision.state.labelZh
+        case .querySplit: state = .query
+        case .rejected: state = .ignored
+        case .pending:
+            code = compound ? nil : top?.term.code
+            source = top?.explanationZh ?? "未命中"
+            if old || decision.note.hasPrefix("旧档混域｜") || diff?.category == .dictionaryConflict || decisionConflicts.contains(id) {
+                source = old ? "非现行 LLT" : "词典冲突"; risk = .p0
+            } else if compound {
+                risk = .p1; source = "复合原话"
+            } else if let saved {
+                code = saved.lltCode; state = .matched; source = "决策库"
+            } else if let ai {
+                code = ai.llt.code; source = "AI 建议"
+                let direction = SearchEngine.direction(term.rawTerm.lowercased())
+                let opposite = direction != 0 && [ai.llt.zh,ai.llt.en.lowercased()].contains { SearchEngine.direction($0) == -direction }
+                let crossSOC = response?.hits.contains { $0.term.code == ai.llt.code && $0.clinicalWarning?.type == .crossSOC } == true
+                if ai.confidence >= 0.9 && !opposite && !crossSOC && !SearchEngine.negated(term.rawTerm) { state = .matched }
+            } else if let top, top.clinicalWarning == nil, top.score >= 91, top.matchChannel.rawValue <= 2,
+                      !SearchEngine.negated(term.rawTerm),
+                      response?.hits.dropFirst().first?.score != top.score {
+                state = .matched
+            }
+        }
+        let llt = code.flatMap { reader.term(code:$0,level:.llt) }
+        let pt = llt.flatMap { reader.term(code:$0.parentPT,level:.pt) }
+        let soc = llt.flatMap { reader.term(code:$0.primarySOC,level:.soc) }
+        var same = 0
+        if let llt {
+            let name = llt.zh.isEmpty ? llt.en : llt.zh
+            same = reader.table.ids("raw:"+name).compactMap { reader.term(at:Int($0)) }.filter { $0.level == .llt && $0.current }.count
+        }
+        if !manual && saved == nil && ai == nil && same > 1 { state = .attention }
+        if state.exportable && (llt?.current != true || pt == nil || soc == nil) { state = .attention; risk = .p0 }
+        if state.exportable || state == .ignored { risk = .ok }
+        let row = CodingRowSummary(id:id,domain:term.codingType,rawTerm:term.rawTerm,occurrenceCount:term.occurrences.count,
+            status:state,risk:risk,source:source,llt:llt.map(CodingName.init),pt:pt.map(CodingName.init),soc:soc.map(CodingName.init),
+            sameNameCount:same,change:diff?.category)
+        if let old = rows.updateValue(row,forKey:id) { counts[row.domain,default:[:]][old.status,default:0] -= 1 }
+        counts[row.domain,default:[:]][state,default:0] += 1
+        viewRevision &+= 1
+        let (index,domainIndex) = positions[id]!
+        return CodingRowDelta(row:row,index:index,domainIndex:domainIndex,revision:viewRevision,decision:decision,
+                              summary:summary,counts:counts[row.domain]!)
+    }
+
+    public func summaries(scope:CodingScope) -> [CodingRowSummary] {
+        prepareRows()
+        return listing.terms.compactMap { scope.contains($0) ? rows[$0.id] : nil }
+    }
+
+    public func statistics(scope:CodingScope) -> [CodingStatus:Int] {
+        prepareRows()
+        switch scope {
+        case .domain(let domain): return counts[domain] ?? [:]
+        case .all: return counts.values.reduce(into:[:]) { $0.merge($1,uniquingKeysWith:+) }
+        case .ids(let ids): return ids.compactMap { rows[$0] }.reduce(into:[:]) { $0[$1.status,default:0] += 1 }
+        }
+    }
+
+    public func detail(id:String,lltCode:UInt32? = nil) throws -> CodingRowDetail {
+        try requireCurrentDictionary()
+        prepareRows()
+        guard let row = rows[id], let term = termsByID[id] else { throw CodingError.invalidTerm }
+        let llt = (lltCode ?? row.llt?.code).flatMap { reader.term(code:$0,level:.llt) }
+        return CodingRowDetail(summary:row,item:CodingItem(term:term,suggestion:suggestions[id],decision:decisions[id]!,diff:diffs[id]),
+            ai:aiResults[id],paths:llt.map { reader.paths(for:$0) } ?? [],smqs:llt.map { reader.smqMembershipSummaries(for:$0) } ?? [])
+    }
+
+    private func exportSnapshot(_ scope:CodingScope) -> CodingSnapshot {
+        prepareRows()
+        let items = listing.terms.filter(scope.contains).map { term -> CodingItem in
+            let row = rows[term.id]!
+            var decision = decisions[term.id]!
+            if row.status == .matched && decision.state == .pending {
+                decision = CodingDecision(termID:term.id,state:.accepted,lltCode:row.llt?.code,ptCode:row.pt?.code,
+                    primarySOCCode:row.soc?.code,note:savedMatches[term.id]?.rationale ?? "",updatedAt:decision.updatedAt)
+                decision.automaticSource = row.source
+            }
+            return CodingItem(term:term,suggestion:suggestions[term.id],decision:decision,diff:diffs[term.id])
+        }
+        let c = statistics(scope:scope)
+        let summary = CodingSummary(totalTerms:items.count,occurrenceCount:items.reduce(0){$0+$1.term.occurrences.count},
+            pending:c[.attention,default:0],accepted:c[.matched,default:0],modified:c[.adjusted,default:0],rejected:c[.ignored,default:0],
+            querySplit:c[.query,default:0],eligibleExact:0,withWarnings:c[.attention,default:0])
+        let sheets = Set(items.flatMap { $0.term.occurrences.map(\.sheet) })
+        return CodingSnapshot(sourceFilename:listing.sourceFilename,dictionary:dictionary,status:status,columnOverrides:listing.columnOverrides,
+                              selectedMetaColumns:listing.selectedMetaColumns.filter { sheets.contains($0.sheetName) },items:items,summary:summary,diffSummary:nil)
+    }
+
+    public func clearAutomaticCache() {
+        generation += 1
+        cancelRequests()
+        suggestions.removeAll(); aiResults.removeAll(); savedMatches.removeAll(); decisionConflicts.removeAll()
+        exactCount = 0; warningCount = 0; pageCache.removeAll()
+        for id in positions.keys { updateRow(id) }
+    }
+
+    public func requestAI(id:String,client:LLMClient) async throws -> CodingRowDelta? {
+        try requireCurrentDictionary()
+        prepareRows()
+        guard client.enabled, let term = termsByID[id], let decision = decisions[id] else { return nil }
+        let ticket = generation
+        guard let hits = suggestions[id]?.hits else { throw CodingError.invalidDecision("请先完成本地匹配") }
+        let token = UUID()
+        requests[id]?.cancel()
+        let task = Task { [reader] in
+            try await client.recommend(rawTerm:term.rawTerm,domain:term.codingType,hits:hits,reader:reader)
+        }
+        requests[id] = task
+        requestIDs[id] = token
+        defer { if requestIDs[id] == token { requests[id] = nil; requestIDs[id] = nil } }
+        let recommendation:AIRecommendation?
+        do { recommendation = try await withTaskCancellationHandler(operation:{ try await task.value }, onCancel:{ task.cancel() }) }
+        catch is CancellationError { throw CancellationError() }
+        catch { recommendation = nil }
+        try Task.checkCancellation()
+        guard ticket == generation, requestIDs[id] == token else { throw CodingError.superseded }
+        guard decisions[id] == decision else { return nil }
+        aiResults[id] = recommendation
+        return updateRow(id)
+    }
+
+    public func supplementAI(
+        _ client: LLMClient,
+        onUpdate: @escaping @MainActor @Sendable (CodingRowDelta?, SuggestionProgress) -> Void = { _,_ in }
+    ) async throws {
+        guard client.enabled else { return }
+        try requireCurrentDictionary()
+        let ticket = generation
+        let ids = listing.terms.filter { rows[$0.id]?.status == .attention && rows[$0.id]?.risk != .p0 }.map(\.id)
+        guard !ids.isEmpty else { return }
+        await onUpdate(nil, SuggestionProgress(completed:0,total:ids.count))
+        try await withThrowingTaskGroup(of:CodingRowDelta?.self) { group in
+            var next = 0, completed = 0
+            while completed < ids.count {
+                try Task.checkCancellation()
+                guard generation == ticket else { throw CodingError.superseded }
+                while next < min(completed + 6, ids.count) {
+                    let id = ids[next]
+                    group.addTask { try await self.requestAI(id:id,client:client) }
+                    next += 1
+                }
+                let delta = try await group.next() ?? nil
+                try Task.checkCancellation()
+                guard generation == ticket else { throw CodingError.superseded }
+                completed += 1
+                // An intervening manual decision always takes precedence over a late AI response.
+                let current = delta.flatMap { decisions[$0.row.id] == $0.decision ? $0 : nil }
+                await onUpdate(current,SuggestionProgress(completed:completed,total:ids.count))
+            }
+        }
     }
 }
