@@ -90,29 +90,35 @@ struct CommandPaletteSheet: View {
                         }
 
                         sectionTitle("切换工作区与快捷动作")
-                        paletteRow("临床多维检索", shortcut: "⌘1", icon: "magnifyingglass") {
+                        paletteRow("查阅（智能检索 / 5 级树 / SMQ）", shortcut: "⌘1", icon: "magnifyingglass") {
                             appState.switchWorkspace(to: .search); dismiss()
                         }
-                        paletteRow("官方序 5 级树与 SMQ 浏览", shortcut: "⌘2", icon: "list.bullet.indent") {
-                            appState.switchWorkspace(to: .browse); dismiss()
+                        paletteRow("快捷编码", shortcut: "⌘2", icon: "bolt.fill") {
+                            appState.switchWorkspace(to: .quickCode); dismiss()
                         }
-                        paletteRow("Data Listing 批量编码工作台", shortcut: "⌘3", icon: "tablecells.badge.ellipsis") {
+                        paletteRow("批量编码", shortcut: "⌘3", icon: "tablecells") {
                             appState.switchWorkspace(to: .coding); dismiss()
+                        }
+                        paletteRow("编码审核", shortcut: "⌘4", icon: "checkmark.shield") {
+                            appState.switchWorkspace(to: .audit); dismiss()
+                        }
+                        paletteRow("决策库", shortcut: "⌘5", icon: "bookmark.square") {
+                            appState.switchWorkspace(to: .decisions); dismiss()
                         }
                         paletteRow("导入 Data Listing 文件…", shortcut: "⌘I", icon: "square.and.arrow.down") {
                             appState.switchWorkspace(to: .coding); dismiss(); appState.importListingFile()
                         }
-                        paletteRow("打开收藏夹", shortcut: "⌘4", icon: "bookmark") {
+                        paletteRow("打开收藏夹", shortcut: "⌘B", icon: "bookmark") {
                             appState.openRootSheet(.binAndHistory, binTab: .bin)
                         }
-                        paletteRow("打开操作历史（当前会话）", shortcut: "⌘5", icon: "clock.arrow.circlepath") {
+                        paletteRow("打开操作历史（当前会话）", shortcut: "⌘⇧H", icon: "clock.arrow.circlepath") {
                             appState.openRootSheet(.binAndHistory, binTab: .history)
                         }
                         paletteRow("切换浅色 / 深色外观", shortcut: "⌘⇧L", icon: palette.isDark ? "sun.max" : "moon.stars") {
                             appState.toggleLightDarkAppearance(currentResolvedScheme: palette.scheme)
                             dismiss()
                         }
-                        paletteRow("打开设置与临床规则检视器", shortcut: "⌘,", icon: "gearshape") {
+                        paletteRow("打开设置（词典 / AI 兜底）", shortcut: "⌘,", icon: "gearshape") {
                             appState.openRootSheet(.settings)
                         }
                     }
@@ -203,7 +209,7 @@ struct CommandPaletteSheet: View {
     }
 
     private func openTermPreservingWorkspace(_ term: MedDRATerm, forceTree: Bool) {
-        if forceTree || appState.activeTab == .browse {
+        if forceTree || (appState.activeTab == .search && appState.lookupSubTab != .search) {
             appState.navigate(to: .term(term), from: .commandPalette)
         } else if appState.activeTab == .coding {
             appState.coding.inspectorOwnerTermID = nil
@@ -211,6 +217,8 @@ struct CommandPaletteSheet: View {
             appState.inspect(term: term)
             appState.coding.showEmbeddedInspector = true
         } else {
+            appState.switchWorkspace(to: .search)
+            appState.setLookupSubTab(.search)
             appState.search.mode = .clinical
             appState.search.query = term.codeText
             appState.inspect(term: term)

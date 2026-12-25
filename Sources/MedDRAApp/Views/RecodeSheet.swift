@@ -26,7 +26,7 @@ struct RecodeSheet: View {
     @FocusState private var queryFocused: Bool
 
     private var blocksAutoSelect: Bool {
-        isCompound && target.preselectedLLT == nil && target.decision.lltCode == nil
+        isCompound && target.preselectedLLT == nil && target.initialLLTCode == nil
     }
 
     private var hasNonCurrentSourceWarning: Bool {
@@ -39,12 +39,12 @@ struct RecodeSheet: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Text("人工改码")
+                        Text(target.titleOverride ?? "修改编码")
                             .font(AppPalette.titleFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
                         SeverityBadge(severity: .p3, text: target.codingType.labelZh)
                         if isCompound {
-                            SeverityBadge(severity: .p0, text: "复合事件 · 须填依据", icon: "exclamationmark.triangle.fill")
+                            SeverityBadge(severity: .p0, text: "复合事件 · 请填依据", icon: "exclamationmark.triangle.fill")
                         }
                     }
                     Text("原始表述：\(target.rawTerm)")
@@ -266,7 +266,7 @@ struct RecodeSheet: View {
                             .foregroundStyle(palette.inkMuted)
                     }
 
-                    Text(isCompound ? "审阅依据（复合事件改码为单一 LLT 时必填，避免混入受试者隐私信息）：" : "审阅备注（选填，请避免输入受试者姓名/证件等个人信息）：")
+                    Text(isCompound ? "修改说明（复合事件单编必填）：" : "修改说明（选填）：")
                         .font(AppPalette.compactFont(weight: .medium))
                         .foregroundStyle(isCompound ? palette.semantic(.p0).fg : palette.inkBody)
 
@@ -287,12 +287,9 @@ struct RecodeSheet: View {
             Divider().overlay(palette.borderSubtle)
 
             HStack {
-                Text("仅允许选择当前有效 LLT；父级 PT 与主 SOC 由词典自动核验。")
-                    .font(AppPalette.microFont())
-                    .foregroundStyle(palette.inkMuted)
                 Spacer()
-                SecondaryActionButton(title: "取消") { dismiss() }
-                PrimaryActionButton(title: isSaving ? "保存中…" : "确认人工改码", icon: "checkmark") {
+                SecondaryActionButton(title: "取消", form: true) { dismiss() }
+                PrimaryActionButton(title: isSaving ? "保存中…" : "确认修改", icon: "checkmark", form: true) {
                     saveRecode()
                 }
                 .disabled(!canSave || isSaving)
@@ -307,10 +304,10 @@ struct RecodeSheet: View {
         .background(palette.canvas)
         .onAppear {
             isCompound = target.suggestion?.compoundAlert != nil
-            if let prefix = target.defaultNotePrefix, target.decision.note.isEmpty {
+            if let prefix = target.defaultNotePrefix, target.initialNote.isEmpty {
                 note = prefix
             } else {
-                note = target.decision.note
+                note = target.initialNote
             }
             if let pre = target.preselectedLLT, let reader = appState.activeReader {
                 suppressNextQueryChange = true
@@ -326,10 +323,10 @@ struct RecodeSheet: View {
                 if let existing = target.suggestion?.hits.filter({ $0.term.level == .llt && $0.term.current }), !existing.isEmpty {
                     let mapped = existing.map { RecodeCandidate(term: $0.term, primarySOC: $0.primarySOC) }
                     candidates = mapped
-                    if let idx = mapped.firstIndex(where: { $0.term.code == target.decision.lltCode }) {
+                    if let idx = mapped.firstIndex(where: { $0.term.code == target.initialLLTCode }) {
                         selectedCandidate = mapped[idx]
                         highlightedIndex = idx
-                    } else if isCompound && target.preselectedLLT == nil && target.decision.lltCode == nil {
+                    } else if isCompound && target.preselectedLLT == nil && target.initialLLTCode == nil {
                         selectedCandidate = nil
                         highlightedIndex = 0
                     } else {
@@ -349,12 +346,18 @@ struct RecodeSheet: View {
     private func saveRecode() {
         guard let cand = selectedCandidate else { return }
         isSaving = true
+        let finalNote = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isCompound ? "修改编码" : note
         Task {
-            let ok = await appState.applyCodingDecision(
-                termID: target.termID,
-                input: DecisionInput(state: .modified, lltCode: cand.term.code, ptCode: cand.term.parentPT, note: note),
-                toastMessage: "已人工改码为 LLT \(cand.term.codeText)"
-            )
+            let ok: Bool
+            if let override = target.onSaveOverride {
+                ok = await override(cand.term.code, cand.term.parentPT, finalNote)
+            } else {
+                ok = await appState.applyCodingDecision(
+                    termID: target.termID,
+                    input: DecisionInput(state: .modified, lltCode: cand.term.code, ptCode: cand.term.parentPT, note: finalNote),
+                    toastMessage: "已修改为 LLT \(cand.term.codeText)"
+                )
+            }
             isSaving = false
             if ok { dismiss() }
         }

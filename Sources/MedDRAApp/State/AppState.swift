@@ -816,6 +816,7 @@ final class CodingState {
     enum ColumnMapperMode: Equatable {
         case newImport
         case reconfigureCurrentFile
+        case auditImport
     }
 
     var document: ListingDocument?
@@ -824,8 +825,9 @@ final class CodingState {
     var mapperMode: ColumnMapperMode = .newImport
     var session: CodingSession?
     private(set) var rowSummaries = [CodingRowSummary]()
-    private(set) var lastDelta:CodingRowDelta?
+    private(set) var lastDelta: CodingRowDelta?
     var summary: CodingSummary?
+    var domainStats: [CodingStatus: Int] = [:]
     var diffSummary: CodingDiffSummary?
     var diffs: [String:CodingDiff] = [:]
     var diffDisplayInfos: [String: CodingDiffDisplayInfo] = [:]
@@ -860,6 +862,7 @@ final class CodingState {
 
     // Paging & multi-dimensional filtering
     var statusFilter: CodingStatusFilter = .all
+    var statusGroupFilter: CodingStatusGroupFilter = .all
     var codingTypeFilter: CodingType? = nil
     var riskFilter: CodingRiskFilter = .all
     var socFilter: UInt32? = nil
@@ -871,6 +874,12 @@ final class CodingState {
     var totalFilteredRows: Int = 0
     var pagedRows: [CodingRowDisplayModel] = []
     var availableSOCCodes: [UInt32] = []
+    var domainScrollRowIDs: [CodingType?: String] = [:]
+    var pendingScrollRowID: String? = nil
+    var activeRowDetail: CodingRowDetail? = nil
+    var isLoadingRowDetail: Bool = false
+    var rowDetailGeneration: UInt64 = 0
+    var tableStructureToken: UInt64 = 0
 
     // Multi-selection & inline expansion
     var selectedTermID: String?
@@ -981,10 +990,123 @@ final class CodingState {
     func clearExtraFilters() {
         diffFilter = .all
         statusFilter = .all
+        statusGroupFilter = .all
         riskFilter = .all
         socFilter = nil
         tableSearch = ""
         currentPage = 0
+        tableStructureToken &+= 1
+    }
+
+    var presentDomains: [CodingType] {
+        var seen = Set<CodingType>()
+        var ordered: [CodingType] = []
+        for row in rowSummaries where !seen.contains(row.domain) {
+            seen.insert(row.domain)
+            ordered.append(row.domain)
+        }
+        return ordered
+    }
+
+    func domainSummaryCounts() -> [CodingType: (total: Int, attention: Int)] {
+        var result: [CodingType: (total: Int, attention: Int)] = [:]
+        for row in rowSummaries {
+            var cur = result[row.domain] ?? (0, 0)
+            cur.total += 1
+            if row.status == .attention { cur.attention += 1 }
+            result[row.domain] = cur
+        }
+        return result
+    }
+
+    func totalAttentionCount() -> Int {
+        rowSummaries.reduce(0) { $0 + ($1.status == .attention ? 1 : 0) }
+    }
+
+    func filteredRowSummaries() -> [CodingRowSummary] {
+        let q = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = rowSummaries.filter { row in
+            if let domain = codingTypeFilter, row.domain != domain { return false }
+            if !statusGroupFilter.matches(row.status) { return false }
+            if diffFilter != .all {
+                let diff = diffs[row.id]
+                if diffFilter == .changesOnly {
+                    if let diff, diff.category == .unchangedInherited && (row.status == .matched || row.status == .adjusted) { return false }
+                } else if diff?.category.rawValue != diffFilter.rawValue {
+                    return false
+                }
+            }
+            if !q.isEmpty {
+                let hitRaw = row.rawTerm.localizedCaseInsensitiveContains(q)
+                let hitDomain = row.domain.rawValue.localizedCaseInsensitiveContains(q)
+                let hitCode = [row.llt?.code, row.pt?.code, row.soc?.code].compactMap { $0 }.contains { String($0).contains(q) }
+                let hitName = [row.llt, row.pt, row.soc].compactMap { $0 }.contains {
+                    $0.primary.localizedCaseInsensitiveContains(q) || $0.secondary.localizedCaseInsensitiveContains(q)
+                }
+                let hitSource = row.source.localizedCaseInsensitiveContains(q)
+                if !(hitRaw || hitDomain || hitCode || hitName || hitSource) { return false }
+            }
+            return true
+        }
+        guard sortColumn != .source || !sortAscending else { return filtered }
+        return filtered.sorted { a, b in
+            let cmp: Int
+            switch sortColumn {
+            case .source:
+                cmp = 0
+            case .state:
+                cmp = a.status.rawValue.compare(b.status.rawValue).rawValue
+            case .rawTerm:
+                cmp = a.rawTerm.localizedStandardCompare(b.rawTerm).rawValue
+            case .codingType:
+                cmp = a.domain.rawValue.compare(b.domain.rawValue).rawValue
+            case .occurrenceCount:
+                cmp = a.occurrenceCount == b.occurrenceCount ? 0 : (a.occurrenceCount < b.occurrenceCount ? -1 : 1)
+            case .score:
+                cmp = a.risk.rawValue.compare(b.risk.rawValue).rawValue
+            case .primarySOC:
+                cmp = (a.soc?.primary ?? "").localizedStandardCompare(b.soc?.primary ?? "").rawValue
+            }
+            if cmp != 0 { return sortAscending ? (cmp < 0) : (cmp > 0) }
+            return a.id < b.id
+        }
+    }
+
+    func selectDomain(_ domain: CodingType?, currentTopRowID: String? = nil) {
+        if let anchor = currentTopRowID ?? selectedTermID {
+            domainScrollRowIDs[codingTypeFilter] = anchor
+        }
+        codingTypeFilter = domain
+        selectedRowIDs.removeAll()
+        pendingScrollRowID = domainScrollRowIDs[domain]
+        tableStructureToken &+= 1
+        currentPage = 0
+        Task { await refreshDomainStats() }
+    }
+
+    func refreshDomainStats() async {
+        guard let session else {
+            domainStats = [:]
+            return
+        }
+        let scope = exportScope
+        let stats = await session.statistics(scope: scope)
+        if self.session === session && self.exportScopeKey == scopeKey(scope) {
+            domainStats = stats
+        }
+    }
+
+    private var exportScopeKey: String { codingTypeFilter?.rawValue ?? "__ALL__" }
+    private func scopeKey(_ scope: CodingScope) -> String {
+        switch scope {
+        case .all: return "__ALL__"
+        case .domain(let d): return d.rawValue
+        case .ids(let s): return "ids:\(s.count)"
+        }
+    }
+
+    func displayModel(for termID: String) -> CodingRowDisplayModel? {
+        allRowModels.first(where: { $0.id == termID })
     }
 
     func toggleSort(column: CodingSortColumn) {
@@ -1005,6 +1127,9 @@ final class CodingState {
         refreshGeneration &+= 1
         session = nil
         rowSummaries = []; lastDelta = nil; codingTypeFilter = nil
+        domainStats = [:]; domainScrollRowIDs = [:]; pendingScrollRowID = nil
+        statusGroupFilter = .all; activeRowDetail = nil; isLoadingRowDetail = false
+        tableStructureToken &+= 1
         summary = nil
         diffFilter = .all
         diffs = [:]
@@ -1153,9 +1278,11 @@ final class CodingState {
         if let active = currentIdentity(), active != expectedIdentity { return }
 
         rowSummaries = rows; lastDelta = nil
+        tableStructureToken &+= 1
         allRowModels = computed.0
         availableSOCCodes = computed.1
         diffDisplayInfos = computeDiffInfos ? computed.2 : [:]
+        domainStats = await session.statistics(scope: exportScope)
         await loadCurrentPage()
     }
 
@@ -1166,6 +1293,11 @@ final class CodingState {
         rowSummaries[i] = row
         lastDelta = delta
         summary = delta.summary
+        if codingTypeFilter == row.domain {
+            domainStats = delta.counts
+        } else if codingTypeFilter == nil {
+            Task { await refreshDomainStats() }
+        }
         let old = allRowModels[i], d = delta.decision
         if old.decision != d { hasUnsavedHumanEdits = true }
         if old.decision.inheritedFromBaseline != d.inheritedFromBaseline { inheritedDecisionCount += d.inheritedFromBaseline ? 1 : -1 }
@@ -1570,16 +1702,110 @@ final class AppState {
 
     // Shell / UI state
     var activeTab: WorkspaceTab = .search
+    var lookupSubTab: LookupSubTab = .search
+    var trafficLightMidY: CGFloat = 26
+    var trafficLightTrailingX: CGFloat = 70
+    var isFullScreen: Bool = false
+    var highlightedReleaseSignature: String? = nil
     var appearance: AppAppearance = .system
     var language: TermLanguage = .bilingual
     var inspectorWidth: Double = 380
-    var codingInspectorWidth: Double = 360
+    var codingInspectorWidth: Double = 380
     var browseSidebarWidth: Double = 276
     var showBrowseSidebar: Bool = true
     var showInspector: Bool = true
     var inspectorSelection: InspectorSelection?
     var inspectorReloadToken: Int = 0
     var inspectorScrollRequest: ScrollRequest?
+
+    // Quick Coding UI state
+    var quickInputText: String = ""
+    var quickDomain: CodingType = .ae
+    var quickRows: [CodingRowSummary] = []
+    var isRunningQuick: Bool = false
+    var quickError: String? = nil
+    var quickRecodeTarget: RecodeTarget? = nil
+
+    // Audit Workbench UI state
+    var auditViewMode: AuditViewMode = .rowCheck
+    var auditRiskFilter: AuditRiskFilter = .all
+    var auditDomainFilter: CodingType? = nil
+    var auditSearch: String = ""
+    var auditSelectedRowID: ReviewRowID? = nil
+    var auditResolutions: [ReviewRowID: AuditResolution] = [:]
+    var auditConsistencyGroups: [ConsistencyGroup] = []
+    var auditRevision: UInt64 = 0
+    var isStartingAudit: Bool = false
+    var auditSourceFilename: String = ""
+    var auditPendingDocument: ListingDocument? = nil
+    var auditRecodeTarget: RecodeTarget? = nil
+    var auditError: String? = nil
+
+    // Decision Library revision trigger
+    var decisionRevision: UInt64 = 0
+
+    // AI fallback settings (API key lives strictly in memory, never persisted)
+    var aiEnabled: Bool = false
+    var aiPresetIndex: Int = 0 // 0=CMSSMK, 1=DGX, 2=Studio, 3=Custom
+    var aiCustomName: String = "自定义端点"
+    var aiCustomURL: String = ""
+    var aiCustomModel: String = ""
+    var aiApiKey: String = ""
+    var aiTestStatus: String? = nil
+    var aiAvailableModels: [String] = []
+    var aiTesting: Bool = false
+
+    var currentAIPreset: LLMPreset {
+        if aiPresetIndex >= 0 && aiPresetIndex < LLMPreset.builtins.count {
+            return LLMPreset.builtins[aiPresetIndex]
+        }
+        let parsed = URL(string: aiCustomURL.trimmingCharacters(in: .whitespacesAndNewlines))
+            ?? URL(string: "https://example.invalid/v1")!
+        let model = aiCustomModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return LLMPreset(name: aiCustomName.isEmpty ? "自定义端点" : aiCustomName, baseURL: parsed, model: model.isEmpty ? "custom" : model)
+    }
+
+    var aiStatusSummary: String {
+        guard aiEnabled else { return "仅本地词典" }
+        guard aiClient.enabled else { return "AI 未配密钥" }
+        switch aiPresetIndex {
+        case 0: return "AI · GLM 5.3"
+        case 1: return "AI · DGX 千问 4"
+        case 2: return "AI · Studio 千问 4"
+        default: return "AI · \(currentAIPreset.model)"
+        }
+    }
+
+    func rebuildAIClient() {
+        let trimmedKey = aiApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        aiClient = LLMClient(enabled: aiEnabled, preset: currentAIPreset, apiKey: trimmedKey)
+    }
+
+    func loadCMSKeyFromLocalEnvironment() {
+        let client = LLMClient.cmsFromLocalEnvironment(enabled: aiEnabled)
+        aiPresetIndex = 0
+        aiClient = client
+        let hasKey = client.enabled || (!aiEnabled && LLMClient.cmsFromLocalEnvironment(enabled: true).enabled)
+        if hasKey {
+            aiTestStatus = "已从本地环境读取 CMSSMK 密钥（仅驻留内存）"
+            showToast("已读取本地密钥", severity: .ok)
+        } else {
+            aiTestStatus = "未在本地环境配置中找到 ZAI_ROUTER_API_KEY"
+            showToast("未找到本地密钥", severity: .p2)
+        }
+    }
+
+    func notifyDecisionStoreChanged() {
+        decisionRevision &+= 1
+    }
+
+    func auditActionableCount() -> Int {
+        guard let audit else { return 0 }
+        return audit.rows.reduce(0) { acc, row in
+            if auditResolutions[row.id] != nil { return acc }
+            return acc + (row.risk == .ok ? 0 : 1)
+        }
+    }
 
     // Navigation history stack (⌘[ / ⌘] + cross-workspace return pill)
     var navigationBackStack: [NavigationContext] = []
@@ -1620,7 +1846,8 @@ final class AppState {
 
     var hasAnyOverlayOpen: Bool {
         activeRootSheet != nil || coding.showColumnMapper ||
-        coding.recodeTarget != nil || coding.showBatchAcceptSheet || coding.showBatchNoteSheet ||
+        coding.recodeTarget != nil || quickRecodeTarget != nil || auditRecodeTarget != nil ||
+        coding.showBatchAcceptSheet || coding.showBatchNoteSheet ||
         coding.showExportSummarySheet || coding.showTermMatchInheritSheet || coding.draftMismatch != nil
     }
 
@@ -1674,6 +1901,12 @@ final class AppState {
 
     // MARK: Root Sheet & Workspace Switching (single-entry .sheet(item:) + inspector sync)
     func openRootSheet(_ sheet: ActiveRootSheet, binTab: BinHistoryTab? = nil, settingsSection: SettingsSectionTab? = nil) {
+        if sheet == .settings, activeReader != nil {
+            if let settingsSection { self.settingsSection = settingsSection }
+            activeRootSheet = nil
+            switchWorkspace(to: .settings, animated: true)
+            return
+        }
         if sheet == .commandPalette && activeReader == nil { return }
         rootSheetTransitionTask?.cancel()
         if let binTab { binHistoryTab = binTab }
@@ -1696,12 +1929,34 @@ final class AppState {
         activeRootSheet = nil
         coding.cancelColumnMapper()
         coding.recodeTarget = nil
+        quickRecodeTarget = nil
+        auditRecodeTarget = nil
         coding.showBatchAcceptSheet = false
         coding.showBatchNoteSheet = false
         coding.showExportSummarySheet = false
         coding.showTermMatchInheritSheet = false
         coding.inheritConfirmScope = .allEligible
         coding.draftMismatch = nil
+    }
+
+    func setLookupSubTab(_ sub: LookupSubTab) {
+        lookupSubTab = sub
+        switch sub {
+        case .search:
+            break
+        case .tree:
+            browse.subMode = .tree
+        case .smq:
+            browse.subMode = .smq
+            if let reader = activeReader, browse.smqHits.isEmpty {
+                browse.reloadSMQList(reader: reader) { _ in
+                    if self.activeTab == .search && self.lookupSubTab == .smq {
+                        self.syncInspectorForActiveWorkspace()
+                    }
+                }
+            }
+        }
+        syncInspectorForActiveWorkspace()
     }
 
     func switchWorkspace(to tab: WorkspaceTab, animated: Bool = false) {
@@ -1719,45 +1974,50 @@ final class AppState {
     func syncInspectorForActiveWorkspace() {
         switch activeTab {
         case .search:
-            switch search.activeSelection {
-            case .hit(let termID):
-                if let term = search.displayedTerms.first(where: { $0.id == termID }) {
+            switch lookupSubTab {
+            case .search:
+                switch search.activeSelection {
+                case .hit(let termID):
+                    if let term = search.displayedTerms.first(where: { $0.id == termID }) {
+                        inspect(term: term, recordHistoryEntry: false)
+                    } else {
+                        inspectorSelection = nil
+                    }
+                case .compoundCandidate(let segIdx, let termID):
+                    if let segs = search.response?.compoundAlert?.segments,
+                       segs.indices.contains(segIdx),
+                       let cand = segs[segIdx].candidates.first(where: { $0.term.id == termID }) {
+                        inspect(term: cand.term, recordHistoryEntry: false)
+                    } else {
+                        inspectorSelection = nil
+                    }
+                case .smq(let code):
+                    if let smq = search.response?.smqs.first(where: { $0.code == code }) {
+                        inspect(smq: smq, recordHistoryEntry: false)
+                    } else {
+                        inspectorSelection = .smq(code)
+                        inspectorReloadToken += 1
+                    }
+                case nil:
+                    inspectorSelection = nil
+                }
+            case .tree:
+                if let term = browse.selectedTreeTerm {
                     inspect(term: term, recordHistoryEntry: false)
                 } else {
                     inspectorSelection = nil
                 }
-            case .compoundCandidate(let segIdx, let termID):
-                if let segs = search.response?.compoundAlert?.segments,
-                   segs.indices.contains(segIdx),
-                   let cand = segs[segIdx].candidates.first(where: { $0.term.id == termID }) {
-                    inspect(term: cand.term, recordHistoryEntry: false)
-                } else {
-                    inspectorSelection = nil
-                }
-            case .smq(let code):
-                if let smq = search.response?.smqs.first(where: { $0.code == code }) {
-                    inspect(smq: smq, recordHistoryEntry: false)
-                } else {
-                    inspectorSelection = .smq(code)
-                    inspectorReloadToken += 1
-                }
-            case nil:
-                inspectorSelection = nil
-            }
-        case .browse:
-            if browse.subMode == .smq {
+            case .smq:
                 if let smq = browse.selectedSMQ {
                     inspect(smq: smq, recordHistoryEntry: false)
                 } else {
                     inspectorSelection = nil
                 }
-            } else if let term = browse.selectedTreeTerm {
-                inspect(term: term, recordHistoryEntry: false)
-            } else {
-                inspectorSelection = nil
             }
         case .coding:
             syncCodingInspector()
+        case .quickCode, .audit, .decisions, .settings:
+            break
         }
     }
 
@@ -1787,8 +2047,46 @@ final class AppState {
             coding.inspectorIsExplicitCandidate = false
             inspect(term: llt)
             withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = true }
+            Task { await loadCodingRowDetail(id: model.id, lltCode: llt.code) }
         } else {
             syncCodingInspector()
+        }
+    }
+
+    func toggleCodingLLTInspector(rowID: String) {
+        if coding.showEmbeddedInspector && coding.inspectorOwnerTermID == rowID && !coding.inspectorIsExplicitCandidate {
+            withAnimation(.easeOut(duration: 0.14)) { coding.showEmbeddedInspector = false }
+            coding.inspectorOwnerTermID = nil
+            coding.activeRowDetail = nil
+            return
+        }
+        coding.selectedTermID = rowID
+        coding.inspectorOwnerTermID = rowID
+        coding.inspectorIsExplicitCandidate = false
+        let summaryRow = coding.rowSummaries.first(where: { $0.id == rowID })
+        if let lltCode = summaryRow?.llt?.code,
+           let llt = activeReader?.term(code: lltCode, level: .llt) {
+            inspect(term: llt)
+        } else {
+            inspectorSelection = nil
+        }
+        withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = true }
+        Task { await loadCodingRowDetail(id: rowID, lltCode: summaryRow?.llt?.code) }
+    }
+
+    func loadCodingRowDetail(id: String, lltCode: UInt32? = nil) async {
+        guard let session = coding.session, !isCodingLocked else { return }
+        coding.rowDetailGeneration &+= 1
+        let gen = coding.rowDetailGeneration
+        coding.isLoadingRowDetail = true
+        do {
+            let detail = try await session.detail(id: id, lltCode: lltCode)
+            guard coding.rowDetailGeneration == gen, coding.session === session else { return }
+            coding.activeRowDetail = detail
+            coding.isLoadingRowDetail = false
+        } catch {
+            guard coding.rowDetailGeneration == gen else { return }
+            coding.isLoadingRowDetail = false
         }
     }
 
@@ -2080,25 +2378,47 @@ final class AppState {
         let label: String
         switch activeTab {
         case .search:
-            let q = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
-            label = q.isEmpty ? "返回临床检索" : "返回临床检索（\(String(q.prefix(12)))）"
-        case .coding:
-            label = "返回批量编码"
-        case .browse:
-            if browse.subMode == .smq, let smq = browse.selectedSMQ {
-                label = "返回 SMQ \(smq.codeText)"
-            } else if let t = browse.selectedTreeTerm {
-                label = "返回 \(t.level.shortCode) \(t.codeText)"
-            } else {
-                label = "返回层级浏览"
+            switch lookupSubTab {
+            case .search:
+                let q = search.query.trimmingCharacters(in: .whitespacesAndNewlines)
+                label = q.isEmpty ? "返回查阅" : "返回检索（\(String(q.prefix(12)))）"
+            case .tree:
+                if let t = browse.selectedTreeTerm {
+                    label = "返回 \(t.level.shortCode) \(t.codeText)"
+                } else {
+                    label = "返回 5 级树"
+                }
+            case .smq:
+                if let smq = browse.selectedSMQ {
+                    label = "返回 SMQ \(smq.codeText)"
+                } else {
+                    label = "返回 SMQ"
+                }
             }
+        case .coding:
+            if let domain = coding.codingTypeFilter {
+                label = "返回批量编码（\(domain.shortBadge)）"
+            } else {
+                label = "返回批量编码"
+            }
+        case .quickCode:
+            label = "返回快捷编码"
+        case .audit:
+            label = "返回编码审核"
+        case .decisions:
+            label = "返回决策库"
+        case .settings:
+            label = "返回设置"
         }
         return NavigationContext(
             tab: activeTab,
+            lookupSubTab: lookupSubTab,
             labelZh: label,
             searchQuery: search.query,
             searchSelection: search.activeSelection,
             codingTermID: coding.selectedTermID,
+            codingDomainFilter: coding.codingTypeFilter,
+            codingScrollRowID: coding.selectedTermID,
             browseSubMode: browse.subMode,
             treePathKey: browse.selectedTreePathKey,
             selectedTreeTerm: browse.selectedTreeTerm,
@@ -2112,6 +2432,7 @@ final class AppState {
         let ctx = captureCurrentContext()
         if let last = navigationBackStack.last,
            last.tab == ctx.tab,
+           last.lookupSubTab == ctx.lookupSubTab,
            last.browseSubMode == ctx.browseSubMode,
            last.treePathKey == ctx.treePathKey,
            last.smqCode == ctx.smqCode,
@@ -2128,7 +2449,7 @@ final class AppState {
     func navigate(to target: NavigationTarget, from source: NavigationSource) {
         guard let reader = activeReader else { return }
         if case .smq(let code) = target,
-           activeTab == .browse && browse.subMode == .smq && browse.selectedSMQ?.code == code {
+           activeTab == .search && lookupSubTab == .smq && browse.selectedSMQ?.code == code {
             return
         }
         if source != .browseTree {
@@ -2136,7 +2457,8 @@ final class AppState {
         }
         switch target {
         case .term(let term, let preferredPath):
-            activeTab = .browse
+            activeTab = .search
+            lookupSubTab = .tree
             browse.subMode = .tree
             showInspector = true
             browse.revealInTree(term: term, preferredPath: preferredPath, reader: reader) { [weak self] msg in
@@ -2148,7 +2470,8 @@ final class AppState {
                 if case .term(let t) = inspectorSelection { return t }
                 return nil
             }()
-            activeTab = .browse
+            activeTab = .search
+            lookupSubTab = .smq
             browse.subMode = .smq
             showInspector = true
             browse.revealSMQ(code: code, reader: reader, originTerm: origin) { [weak self] msg in
@@ -2178,29 +2501,13 @@ final class AppState {
     private func restoreContext(_ ctx: NavigationContext) {
         guard let reader = activeReader else { return }
         activeTab = ctx.tab
+        lookupSubTab = ctx.lookupSubTab
         switch ctx.tab {
         case .search:
-            if let q = ctx.searchQuery, q != search.query {
-                search.query = q
-                Task { await performSearchImmediate(query: q) }
-            }
-            search.activeSelection = ctx.searchSelection
-            search.selectedTermID = ctx.searchSelection?.hitTermID
-            if let sel = ctx.inspectorSelection {
-                inspectorSelection = sel
-                inspectorReloadToken += 1
-            }
-        case .coding:
-            if let id = ctx.codingTermID {
-                coding.selectedTermID = id
-                coding.scrollRequest = ScrollRequest(targetID: "coding:\(id)")
-            }
-            syncCodingInspector()
-        case .browse:
             browse.subMode = ctx.browseSubMode
-            if ctx.browseSubMode == .smq, let code = ctx.smqCode {
+            if ctx.lookupSubTab == .smq, let code = ctx.smqCode {
                 browse.revealSMQ(code: code, reader: reader)
-            } else {
+            } else if ctx.lookupSubTab == .tree {
                 let parsedChain = Self.resolveTreeChain(from: ctx.treePathKey, reader: reader)
                 if let targetTerm = parsedChain.last ?? ctx.selectedTreeTerm {
                     let matchingPath: HierarchyPath? = {
@@ -2217,11 +2524,30 @@ final class AppState {
                 } else if case .term(let term)? = ctx.inspectorSelection {
                     browse.revealInTree(term: term, reader: reader)
                 }
+            } else {
+                if let q = ctx.searchQuery, q != search.query {
+                    search.query = q
+                    Task { await performSearchImmediate(query: q) }
+                }
+                search.activeSelection = ctx.searchSelection
+                search.selectedTermID = ctx.searchSelection?.hitTermID
             }
             if let sel = ctx.inspectorSelection {
                 inspectorSelection = sel
                 inspectorReloadToken += 1
             }
+        case .coding:
+            if ctx.codingDomainFilter != coding.codingTypeFilter {
+                coding.selectDomain(ctx.codingDomainFilter)
+            }
+            if let id = ctx.codingTermID {
+                coding.selectedTermID = id
+                coding.pendingScrollRowID = ctx.codingScrollRowID ?? id
+                coding.scrollRequest = ScrollRequest(targetID: "coding:\(id)")
+            }
+            syncCodingInspector()
+        case .quickCode, .audit, .decisions, .settings:
+            break
         }
     }
 
@@ -2257,7 +2583,7 @@ final class AppState {
 
     func bringTermIntoRecode(_ term: MedDRATerm) {
         guard !isCodingLocked else {
-            showToast("当前会话已锁版，请先切回绑定词典版本", severity: .p0)
+            showToast("词典版本与导入时不一致，请先切回原版本", severity: .p0)
             return
         }
         guard coding.hasActiveSession, let model = coding.selectedModel, term.level == .llt, term.current else {
@@ -2600,6 +2926,7 @@ final class AppState {
             await performSearchImmediate(query: search.query)
         }
         guard buildGeneration == generation else { return }
+        highlightedReleaseSignature = release.sourceSignature
         showToast("已载入 MedDRA \(release.version)（\(release.languageDisplayLabel)）", severity: .ok)
 
         if !pendingOpenURLs.isEmpty {
@@ -2833,16 +3160,15 @@ final class AppState {
         guard let reader = activeReader else { return }
         switch activeTab {
         case .search:
-            let list = search.displayedTerms
-            guard !list.isEmpty else { return }
-            let currentIdx = list.firstIndex(where: { $0.id == search.selectedTermID }) ?? (delta > 0 ? -1 : 0)
-            let nextIdx = min(max(0, currentIdx + delta), list.count - 1)
-            let term = list[nextIdx]
-            search.selectHit(termID: term.id, scroll: true)
-            inspect(term: term, recordHistoryEntry: false)
-
-        case .browse:
-            if browse.subMode == .tree {
+            if lookupSubTab == .search {
+                let list = search.displayedTerms
+                guard !list.isEmpty else { return }
+                let currentIdx = list.firstIndex(where: { $0.id == search.selectedTermID }) ?? (delta > 0 ? -1 : 0)
+                let nextIdx = min(max(0, currentIdx + delta), list.count - 1)
+                let term = list[nextIdx]
+                search.selectHit(termID: term.id, scroll: true)
+                inspect(term: term, recordHistoryEntry: false)
+            } else if lookupSubTab == .tree {
                 let selectable = browse.flattenedRows.filter { $0.term != nil }
                 guard !selectable.isEmpty else { return }
                 let currentIdx = selectable.firstIndex(where: { $0.id == browse.selectedTreePathKey }) ?? (delta > 0 ? -1 : 0)
@@ -2865,19 +3191,27 @@ final class AppState {
             }
 
         case .coding:
-            let list = coding.pagedRows
-            guard !list.isEmpty else { return }
-            let currentIdx = list.firstIndex(where: { $0.id == coding.selectedTermID }) ?? (delta > 0 ? -1 : 0)
-            let nextIdx = min(max(0, currentIdx + delta), list.count - 1)
-            let model = list[nextIdx]
-            coding.selectedTermID = model.id
-            coding.scrollRequest = ScrollRequest(targetID: "coding:\(model.id)")
+            let rows = coding.filteredRowSummaries()
+            guard !rows.isEmpty else { return }
+            let currentIdx = rows.firstIndex(where: { $0.id == coding.selectedTermID }) ?? (delta > 0 ? -1 : 0)
+            let nextIdx = min(max(0, currentIdx + delta), rows.count - 1)
+            let row = rows[nextIdx]
+            coding.selectedTermID = row.id
+            coding.pendingScrollRowID = row.id
+            coding.scrollRequest = ScrollRequest(targetID: "coding:\(row.id)")
+            if coding.showEmbeddedInspector {
+                coding.inspectorOwnerTermID = row.id
+                Task { await loadCodingRowDetail(id: row.id, lltCode: row.llt?.code) }
+            }
             syncCodingInspector()
+
+        case .quickCode, .audit, .decisions, .settings:
+            break
         }
     }
 
     func handleBrowseArrowHorizontal(expand: Bool) {
-        guard activeTab == .browse, browse.subMode == .tree, let reader = activeReader,
+        guard activeTab == .search, lookupSubTab == .tree, let reader = activeReader,
               let key = browse.selectedTreePathKey,
               let idx = browse.flattenedRows.firstIndex(where: { $0.id == key }) else { return }
         let row = browse.flattenedRows[idx]
@@ -3416,7 +3750,7 @@ final class AppState {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.commaSeparatedText, .json]
-        panel.title = "导入上轮已签核基线（正式 CSV 或受控草稿）"
+        panel.title = "选择上轮编码清单或草稿"
         panel.message = "与当前清单比对，保留已有人工决定。"
         panel.prompt = "导入基线"
         if panel.runModal() == .OK, let url = panel.url {
@@ -3473,7 +3807,7 @@ final class AppState {
             guard coding.session === session, coding.baselineDismissed else { return }
             if let reader = activeReader, !isCodingLocked { await coding.refreshFromSession(reader:reader,currentIdentity:{ self.activeIdentity }) }
         }
-        showToast("已清除基线比对视图，恢复常规审阅", severity: .p3)
+        showToast("已退出对比", severity: .p3)
     }
 
     func presentInheritConfirmation(scope: CodingState.InheritConfirmScope) {
@@ -3907,7 +4241,7 @@ final class AppState {
         guard activeTab == .coding, !hasAnyOverlayOpen, let model = coding.selectedModel else { return }
         let key = char.lowercased()
         if ["a", "e", "r", "u"].contains(key) && isCodingLocked {
-            showToast("当前会话已锁版，请先切回绑定词典版本", severity: .p0)
+            showToast("词典版本与导入时不一致，请先切回原版本", severity: .p0)
             return
         }
         switch key {

@@ -66,7 +66,7 @@ struct TermInspectorView: View {
                     case .term(let term):
                         termDetailBody(term)
                     case .smq(let code):
-                        if appState.activeTab == .browse && appState.browse.subMode == .smq && appState.browse.selectedSMQ?.code == code {
+                        if appState.activeTab == .search && appState.lookupSubTab == .smq && appState.browse.selectedSMQ?.code == code {
                             if let reader = appState.activeReader,
                                let smq = reader.smq(code: code, includeNonCurrent: appState.browse.includeNonCurrent) ?? reader.smq(code: code, includeNonCurrent: true) {
                                 SMQOverviewInspectorCard(appState: appState, smq: smq, showCloseButton: showCloseButton, onClose: onClose)
@@ -95,10 +95,10 @@ struct TermInspectorView: View {
                             } else if appState.coding.selectedModel == nil {
                                 emptyPlaceholder("当前筛选无匹配待编码记录\n请调整筛选条件或清空搜索")
                             } else {
-                                emptyPlaceholder("当前行暂无可检视的 LLT 术语\n请先生成建议或人工改码")
+                                emptyPlaceholder("当前行暂无可检视的 LLT 术语\n请先匹配或修改编码")
                             }
-                        } else if appState.activeTab == .browse &&
-                            appState.browse.subMode == .smq &&
+                        } else if appState.activeTab == .search &&
+                            appState.lookupSubTab == .smq &&
                             appState.browse.smqHits.isEmpty &&
                             !appState.browse.smqQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             emptyPlaceholder("当前筛选无匹配 SMQ\n请调整检索词或清空筛选条件")
@@ -502,7 +502,7 @@ struct TermInspectorView: View {
         let shape = RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
         let nodes = path.nodes()
         let isActiveBranch: Bool = {
-            guard appState.activeTab == .browse, let active = appState.browse.activePathContext else { return false }
+            guard appState.activeTab == .search && appState.lookupSubTab == .tree, let active = appState.browse.activePathContext else { return false }
             if inspectedTerm.level.rawValue >= TermLevel.pt.rawValue {
                 return active.chain(upTo: inspectedTerm.level).map(\.id) == path.chain(upTo: inspectedTerm.level).map(\.id)
             }
@@ -1293,22 +1293,7 @@ struct SMQDetailView: View {
     }
 
     private func filterPill(label: String) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(AppPalette.microFont(weight: .medium))
-                .foregroundStyle(palette.inkPrimary)
-                .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8.5, weight: .semibold))
-                .foregroundStyle(palette.inkMuted)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
-        )
+        ToolbarDropdownLabel(title: label)
     }
 
     private func memberRow(_ member: SMQMember, key: String, zebra: Bool, showFullCols: Bool) -> some View {

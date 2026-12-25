@@ -1,0 +1,784 @@
+import AppKit
+import MedDRACore
+import SwiftUI
+
+// MARK: - 120fps AppKit NSTableView wrapper for Batch Coding (fixed 54pt rows, O(1) delta updates)
+struct CodingTableRepresentable: NSViewRepresentable {
+    let rows: [CodingRowSummary]
+    let structureToken: UInt64
+    let delta: CodingRowDelta?
+    let selectedTermID: String?
+    let selectedRowIDs: Set<String>
+    let pendingScrollRowID: String?
+    let scrollRequestNonce: UUID?
+    let sortColumn: CodingSortColumn
+    let sortAscending: Bool
+    let language: TermLanguage
+    let palette: AppPalette
+    let isLocked: Bool
+
+    let onSelectRow: (String) -> Void
+    let onMultiSelectChange: (Set<String>) -> Void
+    let onClickLLT: (String) -> Void
+    let onDoubleClickLLT: (String) -> Void
+    let onCopyCode: (UInt32) -> Void
+    let onCopyRaw: (String) -> Void
+    let onRecode: (String) -> Void
+    let onQuery: (String) -> Void
+    let onIgnore: (String) -> Void
+    let onClearDecision: (String) -> Void
+    let onSaveDecision: (String) -> Void
+    let onLocateInTree: (String) -> Void
+    let onSortChange: (CodingSortColumn) -> Void
+    let onClearPendingScroll: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+
+        let table = CodingNSTableView()
+        table.style = .plain
+        table.rowHeight = 54
+        table.usesAutomaticRowHeights = false
+        table.intercellSpacing = .zero
+        table.gridStyleMask = []
+        table.allowsMultipleSelection = true
+        table.allowsEmptySelection = true
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.backgroundColor = palette.nsDataSurface
+        table.headerView = NSTableHeaderView()
+        table.focusRingType = .none
+
+        let specs: [(NSUserInterfaceItemIdentifier, String, CGFloat, CGFloat, CGFloat, String?)] = [
+            (.init("status"), "", 28, 28, 32, "state"),
+            (.init("verbatim"), "原话 / 域", 220, 150, 420, "rawTerm"),
+            (.init("llt"), "LLT / PT · 主 SOC", 340, 220, 680, "primarySOC"),
+            (.init("source"), "状态 / 来源", 136, 112, 210, "score"),
+            (.init("actions"), "", 108, 96, 120, nil)
+        ]
+
+        for (id, title, width, minW, maxW, sortKey) in specs {
+            let col = NSTableColumn(identifier: id)
+            col.title = title
+            col.width = width
+            col.minWidth = minW
+            col.maxWidth = maxW
+            col.isEditable = false
+            col.resizingMask = id.rawValue == "status" || id.rawValue == "actions" ? .autoresizingMask : [.userResizingMask, .autoresizingMask]
+            if let sortKey {
+                col.sortDescriptorPrototype = NSSortDescriptor(key: sortKey, ascending: true)
+            }
+            table.addTableColumn(col)
+        }
+
+        table.delegate = context.coordinator
+        table.dataSource = context.coordinator
+        table.coordinator = context.coordinator
+
+        scroll.documentView = table
+        context.coordinator.tableView = table
+        context.coordinator.applyAppearance(palette: palette)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let coord = context.coordinator
+        coord.parent = self
+        guard let table = coord.tableView else { return }
+
+        let paletteChanged = coord.lastIsDark != palette.isDark
+        let langChanged = coord.lastLanguage != language
+        let lockChanged = coord.lastIsLocked != isLocked
+
+        if paletteChanged {
+            coord.applyAppearance(palette: palette)
+        }
+
+        // O(1) single-row delta update path when structure/filter/sort haven't changed
+        let sameStructure = coord.lastStructureToken == structureToken
+            && coord.rows.count == rows.count
+            && !paletteChanged && !langChanged && !lockChanged
+
+        if sameStructure, let delta, delta.revision != coord.lastDeltaRevision {
+            coord.lastDeltaRevision = delta.revision
+            if let visibleIdx = coord.idToIndex[delta.row.id] {
+                coord.rows[visibleIdx] = delta.row
+                let allCols = IndexSet(integersIn: 0..<table.numberOfColumns)
+                table.reloadData(forRowIndexes: IndexSet(integer: visibleIdx), columnIndexes: allCols)
+            }
+        } else if !sameStructure || coord.lastRowsCount != rows.count || coord.needsFullReload(rows) {
+            coord.lastStructureToken = structureToken
+            coord.lastDeltaRevision = delta?.revision ?? 0
+            coord.lastLanguage = language
+            coord.lastIsLocked = isLocked
+            coord.rows = rows
+            coord.lastRowsCount = rows.count
+            coord.rebuildIndex()
+            table.reloadData()
+        }
+
+        // Sync selection without feedback loop
+        coord.syncSelection(selectedTermID: selectedTermID, selectedRowIDs: selectedRowIDs, in: table)
+
+        // Restore saved scroll row or jump to keyboard-selected row
+        if let targetID = pendingScrollRowID, let idx = coord.idToIndex[targetID] {
+            table.scrollRowToVisible(idx)
+            DispatchQueue.main.async {
+                onClearPendingScroll()
+            }
+        } else if let nonce = scrollRequestNonce, nonce != coord.lastScrollNonce {
+            coord.lastScrollNonce = nonce
+            if let targetID = selectedTermID, let idx = coord.idToIndex[targetID] {
+                table.scrollRowToVisible(idx)
+            }
+        }
+    }
+
+    // MARK: - Custom NSTableView (single NSTrackingArea for hover + dynamic context menu)
+    final class CodingNSTableView: NSTableView {
+        weak var coordinator: Coordinator?
+        private var trackingAreaRef: NSTrackingArea?
+        var hoveredRow: Int = -1 {
+            didSet {
+                guard oldValue != hoveredRow else { return }
+                var dirty = IndexSet()
+                if oldValue >= 0 && oldValue < numberOfRows { dirty.insert(oldValue) }
+                if hoveredRow >= 0 && hoveredRow < numberOfRows { dirty.insert(hoveredRow) }
+                if !dirty.isEmpty {
+                    let actionCol = column(withIdentifier: .init("actions"))
+                    if actionCol >= 0 {
+                        reloadData(forRowIndexes: dirty, columnIndexes: IndexSet(integer: actionCol))
+                    }
+                    for r in dirty {
+                        if let rv = rowView(atRow: r, makeIfNecessary: false) as? CodingTableRowView {
+                            rv.isHovered = (r == hoveredRow)
+                        }
+                    }
+                }
+            }
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let trackingAreaRef {
+                removeTrackingArea(trackingAreaRef)
+            }
+            let area = NSTrackingArea(
+                rect: bounds,
+                options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            addTrackingArea(area)
+            trackingAreaRef = area
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            let pt = convert(event.locationInWindow, from: nil)
+            hoveredRow = row(at: pt)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            hoveredRow = -1
+        }
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            let pt = convert(event.locationInWindow, from: nil)
+            let r = row(at: pt)
+            guard r >= 0, let coord = coordinator, r < coord.rows.count else { return nil }
+            if !selectedRowIndexes.contains(r) {
+                selectRowIndexes(IndexSet(integer: r), byExtendingSelection: false)
+            }
+            return coord.buildContextMenu(for: coord.rows[r])
+        }
+    }
+
+    // MARK: - Custom Row View (KV v1.1 amber tint selection, LG-02 ZERO left edge bar!)
+    final class CodingTableRowView: NSTableRowView {
+        var palette: AppPalette = AppPalette(scheme: .light) {
+            didSet { needsDisplay = true }
+        }
+        var isHovered: Bool = false {
+            didSet { if oldValue != isHovered { needsDisplay = true } }
+        }
+
+        override func drawBackground(in dirtyRect: NSRect) {
+            if isHovered && !isSelected {
+                palette.nsRowHover.setFill()
+            } else {
+                palette.nsDataSurface.setFill()
+            }
+            dirtyRect.fill()
+
+            palette.nsBorderSubtle.withAlphaComponent(0.75).setFill()
+            NSRect(x: 0, y: bounds.height - 0.5, width: bounds.width, height: 0.5).fill()
+        }
+
+        override func drawSelection(in dirtyRect: NSRect) {
+            palette.nsRowSelected.setFill()
+            bounds.fill()
+            palette.nsBorderSubtle.withAlphaComponent(0.85).setFill()
+            NSRect(x: 0, y: bounds.height - 0.5, width: bounds.width, height: 0.5).fill()
+        }
+    }
+
+    // MARK: - Clickable LLT Link Button (hover turns textAccent + underline; single/double click)
+    final class ClickableLLTButton: NSView {
+        var text: String = "" { didSet { needsDisplay = true } }
+        var baseColor: NSColor = .labelColor { didSet { needsDisplay = true } }
+        var hoverColor: NSColor = .linkColor { didSet { needsDisplay = true } }
+        var isInteractive: Bool = true
+        var onSingleClick: (() -> Void)?
+        var onDoubleClick: (() -> Void)?
+
+        private var hovering = false { didSet { if oldValue != hovering { needsDisplay = true } } }
+        private var trackingRef: NSTrackingArea?
+        private var pendingSingleWork: DispatchWorkItem?
+
+        override var intrinsicContentSize: NSSize {
+            let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            let w = (text as NSString).size(withAttributes: [.font: font]).width
+            return NSSize(width: min(ceil(w) + 2, 420), height: 20)
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let trackingRef { removeTrackingArea(trackingRef) }
+            let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .cursorUpdate], owner: self, userInfo: nil)
+            addTrackingArea(area)
+            trackingRef = area
+        }
+
+        override func cursorUpdate(with event: NSEvent) {
+            if isInteractive {
+                NSCursor.pointingHand.set()
+            } else {
+                NSCursor.arrow.set()
+            }
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            guard isInteractive else { return }
+            hovering = true
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            hovering = false
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard isInteractive else {
+                super.mouseDown(with: event)
+                return
+            }
+            if event.clickCount == 2 {
+                pendingSingleWork?.cancel()
+                pendingSingleWork = nil
+                onDoubleClick?()
+            } else if event.clickCount == 1 {
+                pendingSingleWork?.cancel()
+                // Fire single click immediately on nil doubleClick or with brief window for double-click
+                let work = DispatchWorkItem { [weak self] in
+                    self?.onSingleClick?()
+                }
+                pendingSingleWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.04, execute: work)
+            }
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let font = NSFont.systemFont(ofSize: 13, weight: .semibold)
+            let color = (hovering && isInteractive) ? hoverColor : baseColor
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingTail
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: style
+            ]
+            if hovering && isInteractive {
+                attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+            }
+            let attr = NSAttributedString(string: text, attributes: attrs)
+            let rect = NSRect(x: 0, y: (bounds.height - attr.size().height) * 0.5, width: bounds.width, height: attr.size().height)
+            attr.draw(in: rect)
+        }
+    }
+
+    // MARK: - Reusable Cells
+    private final class StatusCellView: NSTableCellView {
+        let dot = NSView()
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = 3.5
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(dot)
+            NSLayoutConstraint.activate([
+                dot.centerXAnchor.constraint(equalTo: centerXAnchor),
+                dot.centerYAnchor.constraint(equalTo: centerYAnchor),
+                dot.widthAnchor.constraint(equalToConstant: 7),
+                dot.heightAnchor.constraint(equalToConstant: 7)
+            ])
+        }
+        required init?(coder: NSCoder) { fatalError() }
+    }
+
+    private final class VerbatimCellView: NSTableCellView {
+        let titleLabel = NSTextField(labelWithString: "")
+        let subLabel = NSTextField(labelWithString: "")
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+            titleLabel.lineBreakMode = .byTruncatingTail
+            titleLabel.translatesAutoresizingMaskIntoConstraints = false
+            subLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+            subLabel.lineBreakMode = .byTruncatingTail
+            subLabel.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(titleLabel)
+            addSubview(subLabel)
+            NSLayoutConstraint.activate([
+                titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+                titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+                titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+                subLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+                subLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+                subLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2)
+            ])
+        }
+        required init?(coder: NSCoder) { fatalError() }
+    }
+
+    private final class LLTCellView: NSTableCellView {
+        let lltButton = ClickableLLTButton()
+        let codeButton = NSButton()
+        let subLabel = NSTextField(labelWithString: "")
+        var onCopyCode: (() -> Void)?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            lltButton.translatesAutoresizingMaskIntoConstraints = false
+            lltButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            lltButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+
+            codeButton.isBordered = false
+            codeButton.wantsLayer = true
+            codeButton.layer?.cornerRadius = 4
+            codeButton.layer?.borderWidth = 0.75
+            codeButton.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+            codeButton.translatesAutoresizingMaskIntoConstraints = false
+            codeButton.target = self
+            codeButton.action = #selector(copyClicked)
+            codeButton.setContentHuggingPriority(.required, for: .horizontal)
+            codeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+            subLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
+            subLabel.lineBreakMode = .byTruncatingTail
+            subLabel.translatesAutoresizingMaskIntoConstraints = false
+
+            let topStack = NSStackView(views: [lltButton, codeButton])
+            topStack.orientation = .horizontal
+            topStack.spacing = 6
+            topStack.alignment = .centerY
+            topStack.translatesAutoresizingMaskIntoConstraints = false
+
+            addSubview(topStack)
+            addSubview(subLabel)
+            NSLayoutConstraint.activate([
+                topStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+                topStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+                topStack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+                topStack.heightAnchor.constraint(equalToConstant: 20),
+                codeButton.heightAnchor.constraint(equalToConstant: 18),
+                subLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+                subLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+                subLabel.topAnchor.constraint(equalTo: topStack.bottomAnchor, constant: 2)
+            ])
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        @objc private func copyClicked() {
+            onCopyCode?()
+        }
+    }
+
+    private final class SourceBadgeCellView: NSTableCellView {
+        let badge = NSTextField(labelWithString: "")
+        let badgeBox = NSView()
+        let subLabel = NSTextField(labelWithString: "")
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            badgeBox.wantsLayer = true
+            badgeBox.layer?.cornerRadius = 4
+            badgeBox.layer?.borderWidth = 0.75
+            badgeBox.translatesAutoresizingMaskIntoConstraints = false
+
+            badge.font = .systemFont(ofSize: 10.5, weight: .semibold)
+            badge.lineBreakMode = .byTruncatingTail
+            badge.translatesAutoresizingMaskIntoConstraints = false
+            badgeBox.addSubview(badge)
+
+            subLabel.font = .systemFont(ofSize: 10.5, weight: .regular)
+            subLabel.lineBreakMode = .byTruncatingTail
+            subLabel.translatesAutoresizingMaskIntoConstraints = false
+
+            addSubview(badgeBox)
+            addSubview(subLabel)
+            NSLayoutConstraint.activate([
+                badgeBox.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+                badgeBox.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
+                badgeBox.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -4),
+                badge.leadingAnchor.constraint(equalTo: badgeBox.leadingAnchor, constant: 6),
+                badge.trailingAnchor.constraint(equalTo: badgeBox.trailingAnchor, constant: -6),
+                badge.topAnchor.constraint(equalTo: badgeBox.topAnchor, constant: 2),
+                badge.bottomAnchor.constraint(equalTo: badgeBox.bottomAnchor, constant: -2),
+                subLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+                subLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+                subLabel.topAnchor.constraint(equalTo: badgeBox.bottomAnchor, constant: 2)
+            ])
+        }
+        required init?(coder: NSCoder) { fatalError() }
+    }
+
+    private final class ActionsCellView: NSTableCellView {
+        let recodeBtn = NSButton()
+        let queryBtn = NSButton()
+        var onRecode: (() -> Void)?
+        var onQuery: (() -> Void)?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            for (btn, title, action) in [(recodeBtn, "改码", #selector(recodeClicked)), (queryBtn, "质疑", #selector(queryClicked))] {
+                btn.title = title
+                btn.isBordered = false
+                btn.wantsLayer = true
+                btn.layer?.cornerRadius = 5
+                btn.layer?.borderWidth = 0.75
+                btn.font = .systemFont(ofSize: 11, weight: .medium)
+                btn.translatesAutoresizingMaskIntoConstraints = false
+                btn.target = self
+                btn.action = action
+                addSubview(btn)
+            }
+            NSLayoutConstraint.activate([
+                queryBtn.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+                queryBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
+                queryBtn.widthAnchor.constraint(equalToConstant: 42),
+                queryBtn.heightAnchor.constraint(equalToConstant: 24),
+                recodeBtn.trailingAnchor.constraint(equalTo: queryBtn.leadingAnchor, constant: -6),
+                recodeBtn.centerYAnchor.constraint(equalTo: centerYAnchor),
+                recodeBtn.widthAnchor.constraint(equalToConstant: 42),
+                recodeBtn.heightAnchor.constraint(equalToConstant: 24)
+            ])
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        @objc private func recodeClicked() { onRecode?() }
+        @objc private func queryClicked() { onQuery?() }
+    }
+
+    // MARK: - Coordinator
+    final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+        var parent: CodingTableRepresentable
+        weak var tableView: CodingNSTableView?
+        var rows: [CodingRowSummary] = []
+        var idToIndex: [String: Int] = [:]
+        var lastStructureToken: UInt64 = .max
+        var lastDeltaRevision: UInt64 = 0
+        var lastRowsCount: Int = -1
+        var lastIsDark: Bool = false
+        var lastLanguage: TermLanguage = .bilingual
+        var lastIsLocked: Bool = false
+        var lastScrollNonce: UUID?
+        private var isSyncingSelection = false
+
+        init(parent: CodingTableRepresentable) {
+            self.parent = parent
+            self.lastIsDark = parent.palette.isDark
+            self.lastLanguage = parent.language
+            self.lastIsLocked = parent.isLocked
+        }
+
+        func rebuildIndex() {
+            var map = [String: Int](minimumCapacity: rows.count)
+            for (i, r) in rows.enumerated() { map[r.id] = i }
+            idToIndex = map
+        }
+
+        func needsFullReload(_ incoming: [CodingRowSummary]) -> Bool {
+            guard incoming.count == rows.count else { return true }
+            if incoming.first?.id != rows.first?.id || incoming.last?.id != rows.last?.id { return true }
+            return false
+        }
+
+        func applyAppearance(palette: AppPalette) {
+            lastIsDark = palette.isDark
+            guard let table = tableView else { return }
+            table.backgroundColor = palette.nsDataSurface
+            table.enumerateAvailableRowViews { rowView, _ in
+                if let rv = rowView as? CodingTableRowView {
+                    rv.palette = palette
+                }
+            }
+            table.reloadData()
+        }
+
+        func syncSelection(selectedTermID: String?, selectedRowIDs: Set<String>, in table: NSTableView) {
+            var target = IndexSet()
+            if !selectedRowIDs.isEmpty {
+                for id in selectedRowIDs {
+                    if let idx = idToIndex[id] { target.insert(idx) }
+                }
+            } else if let id = selectedTermID, let idx = idToIndex[id] {
+                target.insert(idx)
+            }
+            guard table.selectedRowIndexes != target else { return }
+            isSyncingSelection = true
+            table.selectRowIndexes(target, byExtendingSelection: false)
+            isSyncingSelection = false
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let rv = CodingTableRowView()
+            rv.palette = parent.palette
+            rv.isHovered = (tableView as? CodingNSTableView)?.hoveredRow == row
+            return rv
+        }
+
+        func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
+            guard let key = tableView.sortDescriptors.first?.key,
+                  let col = CodingSortColumn(rawValue: key) else { return }
+            parent.onSortChange(col)
+        }
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard !isSyncingSelection, let table = tableView else { return }
+            let idxs = table.selectedRowIndexes
+            if idxs.count == 1, let r = idxs.first, r < rows.count {
+                parent.onMultiSelectChange([])
+                parent.onSelectRow(rows[r].id)
+            } else if idxs.count >= 2 {
+                let ids = Set(idxs.compactMap { $0 < rows.count ? rows[$0].id : nil })
+                parent.onMultiSelectChange(ids)
+                if let r = table.selectedRow >= 0 ? table.selectedRow : idxs.first, r < rows.count {
+                    parent.onSelectRow(rows[r].id)
+                }
+            } else {
+                parent.onMultiSelectChange([])
+            }
+            let actionCol = table.column(withIdentifier: .init("actions"))
+            if actionCol >= 0 {
+                table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<table.numberOfRows), columnIndexes: IndexSet(integer: actionCol))
+            }
+        }
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            guard row < rows.count, let id = tableColumn?.identifier else { return nil }
+            let item = rows[row]
+            let pal = parent.palette
+
+            switch id.rawValue {
+            case "status":
+                let v = (tableView.makeView(withIdentifier: id, owner: self) as? StatusCellView) ?? StatusCellView()
+                v.identifier = id
+                switch item.status {
+                case .matched:
+                    v.dot.layer?.backgroundColor = pal.nsInkTertiary.withAlphaComponent(0.28).cgColor
+                case .adjusted:
+                    v.dot.layer?.backgroundColor = pal.nsPrimary.cgColor
+                case .query:
+                    v.dot.layer?.backgroundColor = pal.nsSemantic(.p1).fg.cgColor
+                case .ignored:
+                    v.dot.layer?.backgroundColor = pal.nsInkTertiary.withAlphaComponent(0.45).cgColor
+                case .attention:
+                    v.dot.layer?.backgroundColor = (item.risk == .p2 ? pal.nsPrimary : pal.nsSemantic(item.risk.severity).fg).cgColor
+                }
+                return v
+
+            case "verbatim":
+                let v = (tableView.makeView(withIdentifier: id, owner: self) as? VerbatimCellView) ?? VerbatimCellView()
+                v.identifier = id
+                v.titleLabel.stringValue = item.rawTerm
+                v.titleLabel.textColor = pal.nsInkPrimary
+                var parts = [item.domain.shortBadge]
+                if item.occurrenceCount > 1 {
+                    parts.append("\(item.occurrenceCount) 处")
+                }
+                if let change = item.change {
+                    parts.append(change.compactBadgeZh)
+                }
+                v.subLabel.stringValue = parts.joined(separator: " · ")
+                v.subLabel.textColor = item.change == .dictionaryConflict ? pal.nsSemantic(.p0).fg : pal.nsInkMuted
+                return v
+
+            case "llt":
+                let v = (tableView.makeView(withIdentifier: id, owner: self) as? LLTCellView) ?? LLTCellView()
+                v.identifier = id
+                if let llt = item.llt {
+                    let display = (parent.language == .en && !llt.secondary.isEmpty) ? llt.secondary : llt.primary
+                    v.lltButton.text = display
+                    v.lltButton.baseColor = pal.nsInkPrimary
+                    v.lltButton.hoverColor = pal.nsTextAccent
+                    v.lltButton.isInteractive = true
+                    let rowID = item.id
+                    v.lltButton.onSingleClick = { [weak self] in self?.parent.onClickLLT(rowID) }
+                    v.lltButton.onDoubleClick = { [weak self] in self?.parent.onDoubleClickLLT(rowID) }
+                    v.lltButton.invalidateIntrinsicContentSize()
+
+                    v.codeButton.isHidden = false
+                    v.codeButton.title = " \(llt.code) "
+                    v.codeButton.contentTintColor = pal.nsInkBody
+                    v.codeButton.layer?.backgroundColor = pal.nsDataSubtle.cgColor
+                    v.codeButton.layer?.borderColor = pal.nsBorderSubtle.cgColor
+                    let codeVal = llt.code
+                    v.onCopyCode = { [weak self] in self?.parent.onCopyCode(codeVal) }
+                } else {
+                    v.lltButton.isInteractive = false
+                    v.lltButton.text = item.source == "复合原话" ? "复合事件 · 请拆分或选定主编码" : (item.source.isEmpty ? "未命中" : item.source)
+                    v.lltButton.baseColor = item.risk == .p0 ? pal.nsSemantic(.p0).fg : pal.nsSemantic(.p1).fg
+                    v.lltButton.invalidateIntrinsicContentSize()
+                    v.codeButton.isHidden = true
+                    v.onCopyCode = nil
+                }
+
+                if let pt = item.pt {
+                    let ptName = (parent.language == .en && !pt.secondary.isEmpty) ? pt.secondary : pt.primary
+                    let socShort = item.soc.map { MedDRASOCShortNames.shortName(code: $0.code, zh: $0.primary, en: $0.secondary, language: parent.language) } ?? ""
+                    v.subLabel.stringValue = socShort.isEmpty ? "PT \(ptName)" : "PT \(ptName) · \(socShort)"
+                    v.subLabel.textColor = pal.nsInkMuted
+                } else {
+                    v.subLabel.stringValue = item.sameNameCount > 1 ? "\(item.sameNameCount) 个同名 LLT" : ""
+                    v.subLabel.textColor = pal.nsInkTertiary
+                }
+                return v
+
+            case "source":
+                let v = (tableView.makeView(withIdentifier: id, owner: self) as? SourceBadgeCellView) ?? SourceBadgeCellView()
+                v.identifier = id
+                var badgeText: String? = nil
+                var fg = pal.nsInkMuted
+                var bg = NSColor.clear
+                var border = NSColor.clear
+                var subText = ""
+
+                switch item.status {
+                case .matched:
+                    // Silent by default! Only lightly tag non-rule origin.
+                    if item.source == "AI 建议" {
+                        let s = pal.nsSemantic(.p3)
+                        badgeText = "AI 建议"; fg = s.fg; bg = s.bg; border = s.border
+                    } else if item.source == "决策库" || item.source == "沿用" {
+                        badgeText = item.source; fg = pal.nsInkBody; bg = pal.nsDataSubtle; border = pal.nsBorderSubtle
+                    }
+                case .adjusted:
+                    let s = pal.nsSemantic(.p2)
+                    badgeText = "已调整"; fg = s.fg; bg = s.bg; border = s.border
+                case .query:
+                    let s = pal.nsSemantic(.p1)
+                    badgeText = "待质疑"; fg = s.fg; bg = s.bg; border = s.border
+                case .ignored:
+                    badgeText = "已忽略"; fg = pal.nsInkTertiary; bg = pal.nsDataSubtle; border = pal.nsBorderSubtle
+                case .attention:
+                    let sev = item.risk.severity
+                    let s = pal.nsSemantic(sev)
+                    if item.risk == .p0 {
+                        badgeText = item.source == "非现行 LLT" ? "P0 非现行" : "P0 冲突"
+                    } else if item.source == "复合原话" {
+                        badgeText = "P1 复合"
+                    } else if item.sameNameCount > 1 {
+                        badgeText = "P2 同名(\(item.sameNameCount))"
+                    } else if item.llt == nil {
+                        badgeText = "P1 未命中"
+                    } else {
+                        badgeText = "\(item.risk.rawValue) 需关注"
+                    }
+                    fg = s.fg; bg = s.bg; border = s.border
+                    if item.llt != nil && !item.source.isEmpty && item.source != "需关注" {
+                        subText = CodingSourceDisplay.label(item.source)
+                    }
+                }
+
+                if let badgeText {
+                    v.badgeBox.isHidden = false
+                    v.badge.stringValue = badgeText
+                    v.badge.textColor = fg
+                    v.badgeBox.layer?.backgroundColor = bg.cgColor
+                    v.badgeBox.layer?.borderColor = border.cgColor
+                } else {
+                    v.badgeBox.isHidden = true
+                }
+                v.subLabel.stringValue = subText
+                v.subLabel.textColor = pal.nsInkMuted
+                return v
+
+            case "actions":
+                let v = (tableView.makeView(withIdentifier: id, owner: self) as? ActionsCellView) ?? ActionsCellView()
+                v.identifier = id
+                let isHovered = (tableView as? CodingNSTableView)?.hoveredRow == row
+                let isSelected = tableView.selectedRowIndexes.contains(row)
+                let visible = isHovered || isSelected
+                v.recodeBtn.isHidden = !visible
+                v.queryBtn.isHidden = !visible
+                for btn in [v.recodeBtn, v.queryBtn] {
+                    btn.isEnabled = !parent.isLocked
+                    btn.contentTintColor = pal.nsInkBody
+                    btn.layer?.backgroundColor = pal.nsDataSurface.cgColor
+                    btn.layer?.borderColor = pal.nsBorderStrong.cgColor
+                }
+                let rowID = item.id
+                v.onRecode = { [weak self] in self?.parent.onRecode(rowID) }
+                v.onQuery = { [weak self] in self?.parent.onQuery(rowID) }
+                return v
+
+            default:
+                return nil
+            }
+        }
+
+        func buildContextMenu(for item: CodingRowSummary) -> NSMenu {
+            let menu = NSMenu()
+            let locked = parent.isLocked
+            func add(_ title: String, enabled: Bool = true, _ action: @escaping () -> Void) {
+                let mi = ClosureMenuItem(title: title, handler: action)
+                mi.isEnabled = enabled
+                menu.addItem(mi)
+            }
+            add("修改编码…   E", enabled: !locked) { [weak self] in self?.parent.onRecode(item.id) }
+            add("标记待质疑", enabled: !locked) { [weak self] in self?.parent.onQuery(item.id) }
+            add("忽略   R", enabled: !locked) { [weak self] in self?.parent.onIgnore(item.id) }
+            add("清除人工决定   U", enabled: !locked && (item.status == .adjusted || item.status == .query || item.status == .ignored)) { [weak self] in
+                self?.parent.onClearDecision(item.id)
+            }
+            menu.addItem(.separator())
+            add("存入决策库", enabled: !locked && item.llt != nil) { [weak self] in self?.parent.onSaveDecision(item.id) }
+            add("查看详情   D", enabled: true) { [weak self] in self?.parent.onClickLLT(item.id) }
+            add("在 5 级树中定位", enabled: item.llt != nil) { [weak self] in self?.parent.onLocateInTree(item.id) }
+            menu.addItem(.separator())
+            add("复制原话") { [weak self] in self?.parent.onCopyRaw(item.rawTerm) }
+            if let code = item.llt?.code {
+                add("复制 8 位代码 (\(String(code)))") { [weak self] in self?.parent.onCopyCode(code) }
+            }
+            return menu
+        }
+    }
+}
+
+private final class ClosureMenuItem: NSMenuItem {
+    private let handler: () -> Void
+    init(title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(invoke), keyEquivalent: "")
+        target = self
+    }
+    required init(coder: NSCoder) { fatalError() }
+    @objc private func invoke() { handler() }
+}

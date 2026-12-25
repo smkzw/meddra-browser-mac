@@ -1,62 +1,37 @@
 import MedDRACore
 import SwiftUI
 
+/// Streamlined Column Mapper Sheet (60-sheet EDC understandable in 2 seconds, 1-click "开始编码").
 struct ColumnMapperSheet: View {
     @Environment(\.palette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Bindable var appState: AppState
 
-    @State private var selectedSheetName: String = ""
-    @State private var sheetSearch: String = ""
-    @State private var onlyCandidateSheets: Bool = false
-    @State private var codingMap: [ColumnReference: CodingType] = [:]
+    @State private var enabledSheets: Set<String> = []
+    @State private var primaryColumnBySheet: [String: ColumnReference] = [:]
+    @State private var domainBySheet: [String: CodingType] = [:]
     @State private var metaSet: Set<ColumnReference> = []
+    @State private var expandedColumnsSheets: Set<String> = []
+    @State private var showCollapsedSheets = false
+    @State private var collapsedSearch = ""
+    @State private var manuallyAddedSheets: Set<String> = []
 
-    private var selectedSheetNames: Set<String> {
-        Set(codingMap.keys.map(\.sheetName))
-    }
-
-    private var effectiveMetaSet: Set<ColumnReference> {
-        let activeSheets = selectedSheetNames
-        return metaSet.filter { activeSheets.contains($0.sheetName) }
-    }
-
-    private func setCodingType(_ type: CodingType?, for ref: ColumnReference, in doc: ListingDocument) {
-        let wasActive = selectedSheetNames.contains(ref.sheetName)
-        if let type {
-            codingMap[ref] = type
-        } else {
-            codingMap.removeValue(forKey: ref)
-        }
-        let isActive = selectedSheetNames.contains(ref.sheetName)
-        if !isActive {
-            metaSet = metaSet.filter { $0.sheetName != ref.sheetName }
-        } else if !wasActive, let sheet = doc.summaries.first(where: { $0.name == ref.sheetName }) {
-            for col in sheet.columns where col.suggestedMetadata && !col.isSensitive {
-                metaSet.insert(ColumnReference(sheetName: sheet.name, columnIndex: col.index))
-            }
-        }
-    }
-
-    private var unverifiedSelectedSheets: Set<String> {
-        guard let doc = appState.coding.document else { return [] }
-        let selected = selectedSheetNames
-        return Set(doc.summaries.filter { selected.contains($0.name) && !$0.headersVerified }.map(\.name))
+    private var isAuditMode: Bool {
+        appState.coding.mapperMode == .auditImport
     }
 
     var body: some View {
         let doc = appState.coding.document
-        let needsPrepare = !unverifiedSelectedSheets.isEmpty
 
         VStack(spacing: 0) {
             // Header
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("列映射与溯源字段配置")
+                    Text(isAuditMode ? "选择审核表单" : "确认待编码列")
                         .font(AppPalette.titleFont(weight: .semibold))
                         .foregroundStyle(palette.inkPrimary)
                     if let doc {
-                        Text("源文件：\(doc.sourceFilename) · 共 \(doc.summaries.count) 个工作表 · 隐私列（姓名/出生日期/证件/电话/邮箱/地址等）已锁定")
+                        Text("\(doc.sourceFilename) · 共 \(doc.summaries.count) 张工作表")
                             .font(AppPalette.compactFont())
                             .foregroundStyle(palette.inkMuted)
                     }
@@ -71,253 +46,121 @@ struct ColumnMapperSheet: View {
 
             Divider().overlay(palette.borderSubtle)
 
-            if let doc, !doc.summaries.isEmpty {
-                let filteredSummaries = doc.summaries.filter { sheet in
-                    let hasCandidate = sheet.columns.contains { $0.role == .recommendedTerm || $0.role == .requiresExplicitSelection } || codingMap.keys.contains { $0.sheetName == sheet.name }
-                    if onlyCandidateSheets && !hasCandidate { return false }
-                    let q = sheetSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    guard !q.isEmpty else { return true }
-                    return sheet.name.lowercased().contains(q)
+            if let doc {
+                let focus = doc.focusGroup
+                let visibleCore = focus.coreSheets + focus.collapsedSheets.filter { manuallyAddedSheets.contains($0.name) }
+                let remainingCollapsed = focus.collapsedSheets.filter { !manuallyAddedSheets.contains($0.name) }
+                let filteredCollapsed = remainingCollapsed.filter { sheet in
+                    let q = collapsedSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    return q.isEmpty || sheet.name.lowercased().contains(q)
                 }
 
-                // Multi-sheet filter bar (handles up to 256 sheets cleanly)
-                if doc.summaries.count > 6 {
-                    HStack(spacing: 8) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 11))
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if visibleCore.isEmpty {
+                            Text("未自动识别到待编码列，请在下方展开工作表手动勾选。")
+                                .font(AppPalette.bodyFont())
                                 .foregroundStyle(palette.inkMuted)
-                            TextField("筛选工作表名（共 \(doc.summaries.count) 个）…", text: $sheetSearch)
-                                .textFieldStyle(.plain)
-                                .font(AppPalette.compactFont())
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(width: 240, height: 26)
-                        .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
-                        )
-
-                        Toggle("仅看含候选编码列的工作表", isOn: $onlyCandidateSheets)
-                            .toggleStyle(.checkbox)
-                            .font(AppPalette.microFont())
-                            .controlSize(.small)
-
-                        Spacer()
-                        Text("已筛选 \(filteredSummaries.count) / \(doc.summaries.count)")
-                            .font(AppPalette.codeFont(size: 10.5))
-                            .foregroundStyle(palette.inkMuted)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                }
-
-                // Sheet Tabs
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(filteredSummaries, id: \.name) { sheet in
-                            let active = selectedSheetName == sheet.name
-                            let codingCount = codingMap.keys.filter { $0.sheetName == sheet.name }.count
-                            Button {
-                                selectedSheetName = sheet.name
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Text(sheet.name)
-                                        .font(AppPalette.compactFont(weight: active ? .semibold : .medium))
-                                    Text(sheet.rowCountIsComplete ? "\(sheet.dataRowCount) 行" : "预览 \(sheet.dataRowCount) 行")
-                                        .font(AppPalette.codeFont(size: 10.5))
-                                        .foregroundStyle(palette.inkMuted)
-                                    if codingCount > 0 {
-                                        Text("\(codingCount) 列")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(palette.primary)
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
-                                            .background(palette.primaryTint, in: Capsule())
-                                    }
-                                    if sheet.requiresHeaderConfirmation {
-                                        SeverityBadge(severity: .p2, text: "待校验")
-                                    } else if sheet.headersVerified {
-                                        SeverityBadge(severity: .ok, text: "已校验")
-                                    }
-                                    if sheet.headerRows.count > 1 {
-                                        SeverityBadge(severity: .p3, text: "双行表头")
-                                    }
-                                }
-                                .foregroundStyle(active ? palette.primary : palette.inkPrimary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(active ? palette.rowSelected : palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                                        .strokeBorder(active ? palette.primary.opacity(0.4) : palette.borderSubtle, lineWidth: 0.85)
-                                )
+                                .padding(14)
+                        } else {
+                            ForEach(visibleCore, id: \.name) { sheet in
+                                coreSheetCard(sheet: sheet, doc: doc, samplesMap: focus.samples)
                             }
-                            .buttonStyle(.plain)
                         }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                }
 
-                Divider().overlay(palette.borderSubtle)
+                        // Collapsible footer row for the remaining 50+ irrelevant sheets (bidirectional toggle!)
+                        if !remainingCollapsed.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.16)) {
+                                        showCollapsedSheets.toggle()
+                                    }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: showCollapsedSheets ? "chevron.down" : "chevron.right")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundStyle(palette.inkMuted)
+                                        Text(showCollapsedSheets
+                                             ? "收起其余 \(remainingCollapsed.count) 张工作表"
+                                             : "其余 \(remainingCollapsed.count) 张未识别到编码列的工作表（点击展开）")
+                                            .font(AppPalette.compactFont(weight: .medium))
+                                            .foregroundStyle(palette.inkBody)
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .frame(height: 34)
+                                    .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous)
+                                            .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("mapper.collapsedToggle")
 
-                if let sheet = doc.summaries.first(where: { $0.name == selectedSheetName }) {
-                    if !sheet.headersVerified {
-                        HStack(spacing: 6) {
-                            Image(systemName: "info.circle.fill")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(palette.semantic(.p2).fg)
-                            Text("当前为快速预览窗口（前 32 行）。选中所需编码列后点击右下角「校验所选表头」，将读取合并单元格并重新执行隐私核查。")
-                                .font(AppPalette.microFont())
-                                .foregroundStyle(palette.inkBody)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 7)
-                        .background(palette.semantic(.p2).bg.opacity(palette.isDark ? 0.55 : 0.75))
-                        Divider().overlay(palette.borderSubtle)
-                    }
-
-                    HStack(spacing: 10) {
-                        Text("列号").frame(width: 44, alignment: .leading)
-                        Text("表头名称 / OID / 字段角色").frame(maxWidth: .infinity, alignment: .leading)
-                        Text("设为待编码列及类型").frame(width: 200, alignment: .leading)
-                        Text("溯源字段").frame(width: 82, alignment: .center)
-                    }
-                    .font(AppPalette.compactFont(weight: .semibold))
-                    .foregroundStyle(palette.inkMuted)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(palette.dataSubtle)
-
-                    Divider().overlay(palette.borderSubtle)
-
-                    let sheetHasCodingTarget = selectedSheetNames.contains(sheet.name)
-
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(sheet.columns.enumerated()), id: \.element.index) { colIdx, col in
-                                let ref = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
-                                let selectedType = codingMap[ref]
-                                let isMeta = sheetHasCodingTarget && metaSet.contains(ref)
-
-                                HStack(spacing: 10) {
-                                    Text("\(col.index + 1)")
-                                        .font(AppPalette.codeFont(size: 11.5))
-                                        .foregroundStyle(palette.inkMuted)
-                                        .frame(width: 44, alignment: .leading)
-
-                                    VStack(alignment: .leading, spacing: 2) {
+                                if showCollapsedSheets {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        let shape = RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
                                         HStack(spacing: 6) {
-                                            Text(col.displayName)
-                                                .font(AppPalette.bodyFont(weight: .medium))
-                                                .foregroundStyle(col.isSensitive ? palette.inkTertiary : palette.inkPrimary)
-                                                .lineLimit(1)
-                                            if let sev = col.role.severity {
-                                                SeverityBadge(
-                                                    severity: sev,
-                                                    text: col.role.labelZh,
-                                                    icon: col.isSensitive ? "lock.fill" : nil
-                                                )
-                                            }
-                                        }
-                                        if let oid = col.oid, oid != col.name {
-                                            Text("OID：\(oid)")
-                                                .font(AppPalette.codeFont(size: 10.5))
+                                            Image(systemName: "magnifyingglass")
+                                                .font(.system(size: 11))
                                                 .foregroundStyle(palette.inkMuted)
+                                            TextField("筛选工作表名…", text: $collapsedSearch)
+                                                .textFieldStyle(.plain)
+                                                .font(AppPalette.compactFont())
                                         }
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, 9)
+                                        .frame(height: AppPalette.toolbarControlHeight)
+                                        .background(palette.dataSurface, in: shape)
+                                        .overlay(shape.strokeBorder(palette.borderStrong, lineWidth: 0.85))
 
-                                    if col.isSensitive {
-                                        Text("不可用于编码")
-                                            .font(AppPalette.microFont())
-                                            .foregroundStyle(palette.inkTertiary)
-                                            .frame(width: 200, alignment: .leading)
-                                    } else {
-                                        CleanDropdownButton {
-                                            Button {
-                                                setCodingType(nil, for: ref, in: doc)
-                                            } label: {
-                                                HStack {
-                                                    Text(col.role == .existingCoding ? "不编码（参考列）" : "不编码")
-                                                    if selectedType == nil {
-                                                        Image(systemName: "checkmark")
-                                                    }
-                                                }
-                                            }
-                                            Divider()
-                                            ForEach(CodingType.allCases, id: \.self) { t in
+                                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 6)], spacing: 6) {
+                                            ForEach(filteredCollapsed, id: \.name) { sheet in
                                                 Button {
-                                                    setCodingType(t, for: ref, in: doc)
-                                                } label: {
-                                                    HStack {
-                                                        Text(t.labelZh)
-                                                        if selectedType == t {
-                                                            Image(systemName: "checkmark")
-                                                        }
+                                                    manuallyAddedSheets.insert(sheet.name)
+                                                    enabledSheets.insert(sheet.name)
+                                                    if domainBySheet[sheet.name] == nil {
+                                                        domainBySheet[sheet.name] = .other
                                                     }
+                                                    if primaryColumnBySheet[sheet.name] == nil,
+                                                       let first = sheet.columns.first(where: { !$0.isSensitive }) {
+                                                        primaryColumnBySheet[sheet.name] = ColumnReference(sheetName: sheet.name, columnIndex: first.index)
+                                                    }
+                                                } label: {
+                                                    HStack(spacing: 4) {
+                                                        Image(systemName: "plus.circle")
+                                                            .font(.system(size: 10.5))
+                                                            .foregroundStyle(palette.textAccent)
+                                                        Text(sheet.name)
+                                                            .font(AppPalette.microFont(weight: .medium))
+                                                            .foregroundStyle(palette.inkPrimary)
+                                                            .lineLimit(1)
+                                                        Spacer()
+                                                    }
+                                                    .padding(.horizontal, 8)
+                                                    .frame(height: 28)
+                                                    .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                                            .strokeBorder(palette.borderSubtle, lineWidth: 0.75)
+                                                    )
                                                 }
+                                                .buttonStyle(.plain)
                                             }
-                                        } label: {
-                                            HStack(spacing: 6) {
-                                                Text(selectedType.map { $0.labelZh } ?? (col.role == .existingCoding ? "不编码（参考）" : "不编码"))
-                                                    .font(AppPalette.compactFont(weight: selectedType != nil ? .medium : .regular))
-                                                    .foregroundStyle(selectedType != nil ? palette.inkPrimary : palette.inkTertiary)
-                                                    .lineLimit(1)
-                                                Spacer(minLength: 4)
-                                                Image(systemName: "chevron.down")
-                                                    .font(.system(size: 9, weight: .semibold))
-                                                    .foregroundStyle(selectedType != nil ? palette.primary : palette.inkTertiary)
-                                            }
-                                            .padding(.horizontal, 10)
-                                            .frame(width: 176, height: 27)
-                                            .background(selectedType != nil ? palette.primaryTint.opacity(palette.isDark ? 0.42 : 0.55) : palette.dataSubtle.opacity(0.6), in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                                                    .strokeBorder(selectedType != nil ? palette.primary.opacity(0.35) : palette.borderSubtle, lineWidth: 0.85)
-                                            )
-                                        }
-                                        .accessibilityLabel("设置 \(col.displayName) 的编码类型")
-                                        .frame(width: 200, alignment: .leading)
-                                    }
-
-                                    Group {
-                                        if col.isSensitive {
-                                            Image(systemName: "lock.slash")
-                                                .foregroundStyle(palette.inkTertiary)
-                                        } else {
-                                            Toggle("", isOn: Binding(
-                                                get: { isMeta },
-                                                set: { enabled in
-                                                    guard sheetHasCodingTarget else { return }
-                                                    if enabled { metaSet.insert(ref) } else { metaSet.remove(ref) }
-                                                }
-                                            ))
-                                            .labelsHidden()
-                                            .accessibilityLabel("将 \(col.displayName) 设为溯源字段")
-                                            .help(sheetHasCodingTarget ? "将 \(col.displayName) 设为溯源字段" : "请先在本工作表至少选择 1 个待编码列，再勾选溯源字段")
-                                            .toggleStyle(.checkbox)
-                                            .disabled(!sheetHasCodingTarget)
                                         }
                                     }
-                                    .frame(width: 82, alignment: .center)
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                                .background(col.isSensitive ? palette.dataSubtle.opacity(0.45) : palette.dataSurface)
-                                if colIdx < sheet.columns.count - 1 {
-                                    Divider().overlay(palette.borderSubtle)
+                                    .padding(10)
+                                    .background(palette.dataSubtle.opacity(0.6), in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
                                 }
                             }
+                            .padding(.top, 4)
                         }
                     }
+                    .padding(16)
                 }
             } else {
                 Spacer()
-                Text("当前会话从草稿恢复，未持有原始表格；若需重配列映射，请重新导入 Data Listing。")
+                Text("未持有原始表格，请重新导入清单。")
                     .font(AppPalette.bodyFont())
                     .foregroundStyle(palette.inkMuted)
                 Spacer()
@@ -325,71 +168,268 @@ struct ColumnMapperSheet: View {
 
             Divider().overlay(palette.borderSubtle)
 
-            // Footer: Stage 1 (prepareSelection) -> Stage 2 (extract); CSV with headersVerified=true extracts directly!
-            let activeMetas = effectiveMetaSet
-            let sheetCodingCount = codingMap.keys.filter { $0.sheetName == selectedSheetName }.count
-            let sheetMetaCount = activeMetas.filter { $0.sheetName == selectedSheetName }.count
+            // Footer: Single amber primary CTA
+            let selectedCount = enabledSheets.count
             HStack {
-                Text("已选 \(codingMap.count) 个编码列（当前表 \(sheetCodingCount)） · 已选 \(activeMetas.count) 个溯源列（当前表 \(sheetMetaCount)）")
+                Text("已启用 \(selectedCount) 张工作表 · 隐私字段自动跳过")
                     .font(AppPalette.compactFont())
                     .foregroundStyle(palette.inkMuted)
                 Spacer()
-                SecondaryActionButton(title: "取消") {
+                SecondaryActionButton(title: "取消", form: true) {
                     appState.coding.cancelColumnMapper()
                     dismiss()
                 }
-                if needsPrepare {
-                    PrimaryActionButton(
-                        title: appState.coding.isPreparingSelection ? "正在校验表头…" : "校验所选表头 (\(unverifiedSelectedSheets.count))",
-                        icon: "checkmark.shield"
-                    ) {
-                        let sheetsToPrepare = unverifiedSelectedSheets
-                        Task {
-                            if let prepared = await appState.prepareSelectedSheets(sheetsToPrepare) {
-                                // Drop any column that became sensitive after merge propagation.
-                                let colLookup = Dictionary(uniqueKeysWithValues: prepared.summaries.flatMap { s in
-                                    s.columns.map { (ColumnReference(sheetName: s.name, columnIndex: $0.index), $0) }
-                                })
-                                codingMap = codingMap.filter { ref, _ in !(colLookup[ref]?.isSensitive ?? false) }
-                                let remainingSheets = Set(codingMap.keys.map(\.sheetName))
-                                metaSet = metaSet.filter { ref in
-                                    remainingSheets.contains(ref.sheetName) && !(colLookup[ref]?.isSensitive ?? false)
-                                }
-                            }
-                        }
-                    }
-                    .disabled(codingMap.isEmpty || appState.coding.isPreparingSelection)
-                    .accessibilityIdentifier("mapper.prepareButton")
-                } else {
-                    PrimaryActionButton(
-                        title: appState.coding.isImporting ? "提取中…" : "开始提取并创建会话",
-                        icon: "checkmark"
-                    ) {
-                        let overrides = codingMap.map { ColumnOverride(sheetName: $0.key.sheetName, columnIndex: $0.key.columnIndex, codingType: $0.value) }
-                            .sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
-                        let metas = effectiveMetaSet.sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
-                        Task { await appState.applyColumnMapping(overrides: overrides, metaColumns: metas) }
-                    }
-                    .disabled(codingMap.isEmpty || appState.coding.isImporting)
-                    .accessibilityIdentifier("mapper.extractButton")
+                PrimaryActionButton(
+                    title: primaryCTATitle(selectedCount: selectedCount),
+                    icon: isAuditMode ? "checkmark.shield" : "bolt.fill",
+                    form: true
+                ) {
+                    submitMapping()
                 }
+                .disabled(selectedCount == 0 || appState.coding.isImporting || appState.isStartingAudit)
+                .accessibilityIdentifier("mapper.startButton")
             }
             .padding(14)
             .background(palette.dataSubtle)
         }
-        .frame(width: 880, height: 590)
+        .frame(width: 780, height: 560)
         .background(palette.canvas)
-        .onAppear {
-            if let doc = appState.coding.document {
-                let suggested = doc.suggestedColumns
-                let isReconfigure = appState.coding.mapperMode == .reconfigureCurrentFile && appState.coding.hasActiveSession
-                let currentOverrides = isReconfigure ? appState.coding.columnOverrides : suggested
-                let currentMetas = isReconfigure ? appState.coding.selectedMetaColumns : doc.suggestedMetaColumns
-                selectedSheetName = currentOverrides.first?.sheetName ?? suggested.first?.sheetName ?? doc.summaries.first?.name ?? ""
-                codingMap = Dictionary(uniqueKeysWithValues: currentOverrides.map { ($0.reference, $0.codingType) })
-                let activeSheets = Set(codingMap.keys.map(\.sheetName))
-                metaSet = Set(currentMetas.filter { activeSheets.contains($0.sheetName) })
+        .onAppear { seedFromDocument() }
+    }
+
+    private func primaryCTATitle(selectedCount: Int) -> String {
+        if isAuditMode {
+            return appState.isStartingAudit ? "正在核查…" : "开始审核（\(selectedCount) 张表）"
+        }
+        return appState.coding.isImporting ? "正在编码…" : "开始编码（\(selectedCount) 张表）"
+    }
+
+    private func coreSheetCard(sheet: SheetSummary, doc: ListingDocument, samplesMap: [ColumnReference: [String]]) -> some View {
+        let isEnabled = enabledSheets.contains(sheet.name)
+        let domain = domainBySheet[sheet.name] ?? .other
+        let selectedRef = primaryColumnBySheet[sheet.name]
+        let nonSensitiveCols = sheet.columns.filter { !$0.isSensitive }
+        let selectedCol = nonSensitiveCols.first(where: { $0.index == selectedRef?.columnIndex })
+        let samples = selectedRef.flatMap { samplesMap[$0] } ?? []
+        let sheetMetas = nonSensitiveCols.filter { metaSet.contains(ColumnReference(sheetName: sheet.name, columnIndex: $0.index)) }
+        let isExpanded = expandedColumnsSheets.contains(sheet.name)
+        let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            // Row 1: Checkbox + Sheet Name + Row Count + Domain picker
+            HStack(spacing: 10) {
+                Toggle(isOn: Binding(
+                    get: { isEnabled },
+                    set: { on in
+                        if on { enabledSheets.insert(sheet.name) } else { enabledSheets.remove(sheet.name) }
+                    }
+                )) {
+                    HStack(spacing: 6) {
+                        Text(sheet.name)
+                            .font(AppPalette.sectionFont(weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                        Text("约 \(sheet.dataRowCount) 行")
+                            .font(AppPalette.codeFont(size: 11))
+                            .foregroundStyle(palette.inkMuted)
+                    }
+                }
+                .toggleStyle(.checkbox)
+
+                Spacer()
+
+                CleanDropdownButton {
+                    ForEach([CodingType.ae, .mh, .sh, .pr, .allergy, .ds, .other], id: \.self) { t in
+                        Button {
+                            domainBySheet[sheet.name] = t
+                        } label: {
+                            HStack {
+                                Text(t.labelZh)
+                                if domain == t { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    ToolbarDropdownLabel(title: domain.labelZh, active: isEnabled)
+                }
             }
+
+            // Row 2: Verbatim column picker + up to 3 samples
+            HStack(spacing: 8) {
+                Text("原话列")
+                    .font(AppPalette.compactFont())
+                    .foregroundStyle(palette.inkMuted)
+                    .frame(width: 44, alignment: .leading)
+
+                CleanDropdownButton {
+                    ForEach(nonSensitiveCols, id: \.index) { col in
+                        Button {
+                            primaryColumnBySheet[sheet.name] = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
+                        } label: {
+                            HStack {
+                                Text(cleanColumnTitle(col.name))
+                                if selectedRef?.columnIndex == col.index { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } label: {
+                    ToolbarDropdownLabel(
+                        title: selectedCol.map { cleanColumnTitle($0.name) } ?? "选择列",
+                        minWidth: 160
+                    )
+                }
+
+                if !samples.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(Array(samples.prefix(3).enumerated()), id: \.offset) { _, s in
+                            Text(s)
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkBody)
+                                .lineLimit(1)
+                                .padding(.horizontal, 7)
+                                .frame(height: 24)
+                                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .opacity(isEnabled ? 1 : 0.45)
+
+            // Row 3: Compact metadata chips + bidirectional expand/collapse button
+            HStack(spacing: 6) {
+                Text("附带列")
+                    .font(AppPalette.compactFont())
+                    .foregroundStyle(palette.inkMuted)
+                    .frame(width: 44, alignment: .leading)
+
+                if sheetMetas.isEmpty {
+                    Text("无")
+                        .font(AppPalette.microFont())
+                        .foregroundStyle(palette.inkTertiary)
+                } else {
+                    Text(sheetMetas.prefix(5).map { cleanColumnTitle($0.name) }.joined(separator: " · ") + (sheetMetas.count > 5 ? " 等 \(sheetMetas.count) 列" : ""))
+                        .font(AppPalette.microFont())
+                        .foregroundStyle(palette.inkBody)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        if isExpanded {
+                            expandedColumnsSheets.remove(sheet.name)
+                        } else {
+                            expandedColumnsSheets.insert(sheet.name)
+                        }
+                    }
+                } label: {
+                    Text(isExpanded ? "收起" : "调整列")
+                        .font(AppPalette.microFont(weight: .medium))
+                        .foregroundStyle(palette.textAccent)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background(palette.primaryTint.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            .opacity(isEnabled ? 1 : 0.45)
+
+            if isExpanded {
+                Divider().overlay(palette.borderSubtle)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 6)], spacing: 6) {
+                    ForEach(nonSensitiveCols, id: \.index) { col in
+                        let ref = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
+                        let checked = metaSet.contains(ref)
+                        Toggle(isOn: Binding(
+                            get: { checked },
+                            set: { on in
+                                if on { metaSet.insert(ref) } else { metaSet.remove(ref) }
+                            }
+                        )) {
+                            Text(cleanColumnTitle(col.name))
+                                .font(AppPalette.microFont())
+                                .lineLimit(1)
+                        }
+                        .toggleStyle(.checkbox)
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(palette.dataSurface, in: shape)
+        .overlay(
+            shape.strokeBorder(isEnabled ? palette.borderStrong : palette.borderSubtle, lineWidth: isEnabled ? 0.95 : 0.75)
+        )
+    }
+
+    private func cleanColumnTitle(_ raw: String) -> String {
+        if let paren = raw.range(of: " (") {
+            return String(raw[..<paren.lowerBound])
+        }
+        if let full = raw.range(of: "（") {
+            return String(raw[..<full.lowerBound])
+        }
+        return raw
+    }
+
+    private func seedFromDocument() {
+        guard let doc = appState.coding.document else { return }
+        let suggested = doc.suggestedColumns
+        var enabled = Set<String>()
+        for sheet in doc.focusGroup.coreSheets {
+            enabled.insert(sheet.name)
+            if let hit = suggested.first(where: { $0.sheetName == sheet.name }) {
+                primaryColumnBySheet[sheet.name] = hit.reference
+                domainBySheet[sheet.name] = hit.codingType
+            } else if let first = sheet.columns.first(where: { !$0.isSensitive }) {
+                primaryColumnBySheet[sheet.name] = ColumnReference(sheetName: sheet.name, columnIndex: first.index)
+                domainBySheet[sheet.name] = .other
+            }
+        }
+        enabledSheets = enabled
+        metaSet = Set(doc.suggestedMetaColumns.filter { enabled.contains($0.sheetName) })
+    }
+
+    private func submitMapping() {
+        guard let doc = appState.coding.document else { return }
+        if isAuditMode {
+            let sheets = enabledSheets
+            Task {
+                appState.isStartingAudit = true
+                appState.auditSourceFilename = doc.sourceFilename
+                do {
+                    try await appState.startAudit(document: doc, sheets: sheets)
+                    if let audit = appState.audit {
+                        appState.auditResolutions = await audit.resolutions
+                        appState.auditConsistencyGroups = await audit.consistency()
+                        appState.auditSelectedRowID = audit.rows.first(where: { $0.risk != .ok })?.id ?? audit.rows.first?.id
+                        appState.auditRevision &+= 1
+                    }
+                    appState.coding.showColumnMapper = false
+                    appState.coding.document = nil
+                    appState.activeTab = .audit
+                    appState.showToast("审核完成", severity: .ok)
+                } catch {
+                    appState.auditError = error.localizedDescription
+                    appState.showToast(error.localizedDescription, severity: .p0)
+                }
+                appState.isStartingAudit = false
+            }
+            return
+        }
+
+        let overrides = enabledSheets.sorted().compactMap { name -> ColumnOverride? in
+            guard let ref = primaryColumnBySheet[name], let domain = domainBySheet[name] else { return nil }
+            return ColumnOverride(sheetName: name, columnIndex: ref.columnIndex, codingType: domain)
+        }
+        let metas = metaSet.filter { enabledSheets.contains($0.sheetName) }.sorted {
+            ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex)
+        }
+        Task {
+            await appState.applyColumnMapping(overrides: overrides, metaColumns: metas)
+            dismiss()
         }
     }
 }

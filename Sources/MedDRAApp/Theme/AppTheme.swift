@@ -123,9 +123,15 @@ struct AppPalette {
         Color.fromToken(isDark ? ThemeTokens.themes.dark.ink.tertiary : ThemeTokens.themes.light.ink.tertiary)
     }
 
-    // MARK: Interactive (Deep Cobalt Blue)
+    // MARK: Interactive (Kangzhe Luminous Amber KV v1.1)
     var primary: Color {
         Color.fromToken(isDark ? ThemeTokens.themes.dark.interactive.primary : ThemeTokens.themes.light.interactive.primary)
+    }
+    var primaryGradientStart: Color {
+        Color.fromToken(isDark ? ThemeTokens.themes.dark.interactive.primaryGradientStart : ThemeTokens.themes.light.interactive.primaryGradientStart)
+    }
+    var primaryGradientEnd: Color {
+        Color.fromToken(isDark ? ThemeTokens.themes.dark.interactive.primaryGradientEnd : ThemeTokens.themes.light.interactive.primaryGradientEnd)
     }
     var primaryHover: Color {
         Color.fromToken(isDark ? ThemeTokens.themes.dark.interactive.primaryHover : ThemeTokens.themes.light.interactive.primaryHover)
@@ -135,6 +141,12 @@ struct AppPalette {
     }
     var onPrimary: Color {
         Color.fromToken(isDark ? ThemeTokens.themes.dark.interactive.onPrimary : ThemeTokens.themes.light.interactive.onPrimary)
+    }
+    var textAccent: Color {
+        Color.fromToken(isDark ? ThemeTokens.themes.dark.interactive.textAccent : ThemeTokens.themes.light.interactive.textAccent)
+    }
+    var textAccentHover: Color {
+        Color.fromToken(isDark ? ThemeTokens.themes.dark.interactive.textAccentHover : ThemeTokens.themes.light.interactive.textAccentHover)
     }
     var primaryTint: Color {
         Color.fromToken(isDark ? ThemeTokens.themes.dark.interactive.tint : ThemeTokens.themes.light.interactive.tint)
@@ -147,6 +159,73 @@ struct AppPalette {
     }
     var rowSelected: Color {
         Color.fromToken(isDark ? ThemeTokens.themes.dark.interactive.rowSelected : ThemeTokens.themes.light.interactive.rowSelected)
+    }
+
+    // MARK: AppKit NSColor helpers (zero color drift for NSTableView)
+    var nsCanvas: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.bg.canvas : ThemeTokens.themes.light.bg.canvas)
+    }
+    var nsDataSurface: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.bg.dataSurface : ThemeTokens.themes.light.bg.dataSurface)
+    }
+    var nsDataSubtle: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.bg.dataSubtle : ThemeTokens.themes.light.bg.dataSubtle)
+    }
+    var nsBorderSubtle: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.border.subtle : ThemeTokens.themes.light.border.subtle)
+    }
+    var nsBorderStrong: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.border.strong : ThemeTokens.themes.light.border.strong)
+    }
+    var nsInkPrimary: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.ink.primary : ThemeTokens.themes.light.ink.primary)
+    }
+    var nsInkBody: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.ink.body : ThemeTokens.themes.light.ink.body)
+    }
+    var nsInkMuted: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.ink.muted : ThemeTokens.themes.light.ink.muted)
+    }
+    var nsInkTertiary: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.ink.tertiary : ThemeTokens.themes.light.ink.tertiary)
+    }
+    var nsPrimary: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.interactive.primary : ThemeTokens.themes.light.interactive.primary)
+    }
+    var nsTextAccent: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.interactive.textAccent : ThemeTokens.themes.light.interactive.textAccent)
+    }
+    var nsTextAccentHover: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.interactive.textAccentHover : ThemeTokens.themes.light.interactive.textAccentHover)
+    }
+    var nsRowHover: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.interactive.rowHover : ThemeTokens.themes.light.interactive.rowHover)
+    }
+    var nsRowSelected: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.interactive.rowSelected : ThemeTokens.themes.light.interactive.rowSelected)
+    }
+    var nsPrimaryTint: NSColor {
+        NSColor.fromToken(isDark ? ThemeTokens.themes.dark.interactive.tint : ThemeTokens.themes.light.interactive.tint)
+    }
+
+    func nsSemantic(_ level: SeverityLevel) -> (fg: NSColor, bg: NSColor, border: NSColor) {
+        if isDark {
+            switch level {
+            case .p0: return (NSColor.fromToken(ThemeTokens.themes.dark.semantic.p0.fg), NSColor.fromToken(ThemeTokens.themes.dark.semantic.p0.bg), NSColor.fromToken(ThemeTokens.themes.dark.semantic.p0.border))
+            case .p1: return (NSColor.fromToken(ThemeTokens.themes.dark.semantic.p1.fg), NSColor.fromToken(ThemeTokens.themes.dark.semantic.p1.bg), NSColor.fromToken(ThemeTokens.themes.dark.semantic.p1.border))
+            case .p2: return (NSColor.fromToken(ThemeTokens.themes.dark.semantic.p2.fg), NSColor.fromToken(ThemeTokens.themes.dark.semantic.p2.bg), NSColor.fromToken(ThemeTokens.themes.dark.semantic.p2.border))
+            case .p3: return (NSColor.fromToken(ThemeTokens.themes.dark.semantic.p3.fg), NSColor.fromToken(ThemeTokens.themes.dark.semantic.p3.bg), NSColor.fromToken(ThemeTokens.themes.dark.semantic.p3.border))
+            case .ok: return (NSColor.fromToken(ThemeTokens.themes.dark.semantic.ok.fg), NSColor.fromToken(ThemeTokens.themes.dark.semantic.ok.bg), NSColor.fromToken(ThemeTokens.themes.dark.semantic.ok.border))
+            }
+        } else {
+            switch level {
+            case .p0: return (NSColor.fromToken(ThemeTokens.themes.light.semantic.p0.fg), NSColor.fromToken(ThemeTokens.themes.light.semantic.p0.bg), NSColor.fromToken(ThemeTokens.themes.light.semantic.p0.border))
+            case .p1: return (NSColor.fromToken(ThemeTokens.themes.light.semantic.p1.fg), NSColor.fromToken(ThemeTokens.themes.light.semantic.p1.bg), NSColor.fromToken(ThemeTokens.themes.light.semantic.p1.border))
+            case .p2: return (NSColor.fromToken(ThemeTokens.themes.light.semantic.p2.fg), NSColor.fromToken(ThemeTokens.themes.light.semantic.p2.bg), NSColor.fromToken(ThemeTokens.themes.light.semantic.p2.border))
+            case .p3: return (NSColor.fromToken(ThemeTokens.themes.light.semantic.p3.fg), NSColor.fromToken(ThemeTokens.themes.light.semantic.p3.bg), NSColor.fromToken(ThemeTokens.themes.light.semantic.p3.border))
+            case .ok: return (NSColor.fromToken(ThemeTokens.themes.light.semantic.ok.fg), NSColor.fromToken(ThemeTokens.themes.light.semantic.ok.bg), NSColor.fromToken(ThemeTokens.themes.light.semantic.ok.border))
+            }
+        }
     }
 
     // MARK: Brand Icon Family (ultra-low frequency)
@@ -283,16 +362,22 @@ struct AppPalette {
         }
     }
 
-    // MARK: Radii & Chrome Metrics (single source)
+    // MARK: Radii & Chrome Metrics (single source, GEOM-01/02)
     static let radiusXS = CGFloat(ThemeTokens.radiusPx.xs)
     static let radiusSM = CGFloat(ThemeTokens.radiusPx.sm)
     static let radiusMD = CGFloat(ThemeTokens.radiusPx.md)
     static let radiusLG = CGFloat(ThemeTokens.radiusPx.lg)
     static let radiusPill = CGFloat(ThemeTokens.radiusPx.pill)
 
-    static let toolbarHeight = CGFloat(ThemeTokens.chrome.toolbarHeightPx + 2) // 54pt within 52–56pt
+    static let toolbarControlHeight = CGFloat(ThemeTokens.geometry.toolbarControlHeightPx)
+    static let toolbarControlRadius = CGFloat(ThemeTokens.geometry.toolbarControlRadiusPx)
+    static let formControlHeight = CGFloat(ThemeTokens.geometry.formControlHeightPx)
+    static let formControlRadius = CGFloat(ThemeTokens.geometry.formControlRadiusPx)
+
+    static let toolbarHeight = CGFloat(ThemeTokens.chrome.toolbarHeightPx)
     static let outerPadding = CGFloat(ThemeTokens.chrome.outerPaddingPx)
     static let buttonHeight = CGFloat(ThemeTokens.chrome.buttonHeightPx)
+    static let sidebarWidth: CGFloat = 208
 
     // MARK: Typography (modern system sans + SF Mono tabular-nums)
     static func titleFont(weight: Font.Weight = .semibold) -> Font {

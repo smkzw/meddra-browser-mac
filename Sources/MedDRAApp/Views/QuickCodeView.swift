@@ -1,0 +1,429 @@
+import AppKit
+import MedDRACore
+import SwiftUI
+
+/// ⌘2 快捷编码: paste multi-line verbatims (optional `\tDOMAIN`), instantly get LLT / PT / primary SOC.
+struct QuickCodeView: View {
+    @Environment(\.palette) private var palette
+    @Bindable var appState: AppState
+    @FocusState private var inputFocused: Bool
+    @State private var selectedRowID: String? = nil
+    @State private var showInspector = false
+    @State private var inspectorDragStart: Double? = nil
+
+    private var lineCount: Int {
+        appState.quickInputText.split(whereSeparator: \.isNewline).filter {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+        }.count
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PageHeader {
+                HStack(spacing: 10) {
+                    Text("快捷编码")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(palette.inkPrimary)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    CleanDropdownButton {
+                        ForEach([CodingType.ae, .mh, .sh, .pr, .allergy, .ds, .other], id: \.self) { domain in
+                            Button {
+                                appState.quickDomain = domain
+                            } label: {
+                                HStack {
+                                    Text(domain.labelZh)
+                                    if appState.quickDomain == domain { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    } label: {
+                        ToolbarDropdownLabel(title: "默认域：\(appState.quickDomain.shortBadge)")
+                    }
+                    .accessibilityIdentifier("quick.domainPicker")
+                }
+            } trailing: {
+                HStack(spacing: 8) {
+                    SecondaryActionButton(title: "读取剪贴板", icon: "doc.on.clipboard") {
+                        if let text = NSPasteboard.general.string(forType: .string) {
+                            appState.quickInputText = text
+                        }
+                    }
+                    .accessibilityIdentifier("quick.paste")
+
+                    SecondaryActionButton(title: "复制 TSV", icon: "doc.on.doc") {
+                        Task {
+                            guard let quick = appState.quick else { return }
+                            let tsv = await quick.tsv()
+                            appState.copyToPasteboard(tsv, toastMessage: "已复制 \(appState.quickRows.count) 行 TSV")
+                        }
+                    }
+                    .disabled(appState.quickRows.isEmpty || appState.quick == nil)
+                    .accessibilityIdentifier("quick.copyTSV")
+
+                    PrimaryActionButton(
+                        title: appState.isRunningQuick ? "编码中…" : "开始编码",
+                        icon: "bolt.fill"
+                    ) {
+                        runQuickCoding()
+                    }
+                    .disabled(lineCount == 0 || appState.isRunningQuick || appState.isSwitchingRelease)
+                    .accessibilityIdentifier("quick.run")
+                }
+            }
+
+            GeometryReader { outerGeo in
+                let maxInspW = min(460.0, max(300.0, Double(outerGeo.size.width) - 640.0))
+                let effInspW = min(max(300.0, appState.codingInspectorWidth), maxInspW)
+
+                HStack(spacing: 0) {
+                    inputPane
+                        .frame(width: 280)
+                        .padding(.leading, AppPalette.outerPadding)
+                        .padding(.bottom, AppPalette.outerPadding)
+
+                    resultPane
+                        .padding(.leading, 10)
+                        .padding(.trailing, showInspector ? 0 : AppPalette.outerPadding)
+                        .padding(.bottom, AppPalette.outerPadding)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if showInspector {
+                        SplitResizeHandle(
+                            onDrag: { delta in
+                                if inspectorDragStart == nil { inspectorDragStart = effInspW }
+                                if let start = inspectorDragStart {
+                                    appState.codingInspectorWidth = min(max(300, start - Double(delta)), maxInspW)
+                                }
+                            },
+                            onEnd: {
+                                inspectorDragStart = nil
+                                appState.savePreferences()
+                            }
+                        )
+                        .padding(.bottom, AppPalette.outerPadding)
+
+                        TermInspectorView(
+                            appState: appState,
+                            showCloseButton: true,
+                            onClose: {
+                                withAnimation(.easeOut(duration: 0.14)) { showInspector = false }
+                                selectedRowID = nil
+                            }
+                        )
+                        .frame(width: effInspW)
+                        .padding(.trailing, AppPalette.outerPadding)
+                        .padding(.bottom, AppPalette.outerPadding)
+                    }
+                }
+            }
+        }
+        .sheet(item: $appState.quickRecodeTarget) { target in
+            RecodeSheet(appState: appState, target: target)
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
+        }
+    }
+
+    private var inputPane: some View {
+        DataReadingSurface(cornerRadius: AppPalette.radiusLG) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Text("粘贴原话")
+                        .font(AppPalette.compactFont(weight: .semibold))
+                        .foregroundStyle(palette.inkPrimary)
+                    if lineCount > 0 {
+                        Text("\(lineCount) 行")
+                            .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
+                            .foregroundStyle(palette.textAccent)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(palette.primaryTint, in: Capsule())
+                    }
+                    Spacer()
+                    if appState.quickInputText.isEmpty {
+                        GhostActionButton("填入示例", tint: palette.textAccent) {
+                            appState.quickInputText = "头痛\n血小板升高\n恶心呕吐\n白细胞升高\n阑尾切除术\tSH\n高血压\tMH"
+                            inputFocused = true
+                        }
+                    } else {
+                        GhostActionButton("清空", tint: palette.inkMuted) {
+                            appState.quickInputText = ""
+                            appState.quickRows = []
+                            appState.quick = nil
+                            appState.quickError = nil
+                            selectedRowID = nil
+                            showInspector = false
+                        }
+                    }
+                }
+
+                let editorShape = RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous)
+                TextEditor(text: $appState.quickInputText)
+                    .font(AppPalette.bodyFont())
+                    .lineSpacing(4)
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .background(palette.dataSubtle, in: editorShape)
+                    .overlay(
+                        editorShape.strokeBorder(inputFocused ? palette.textAccent : palette.borderSubtle, lineWidth: inputFocused ? 1 : 0.85)
+                    )
+                    .overlay(alignment: .topLeading) {
+                        if appState.quickInputText.isEmpty {
+                            Text("每行一条原话\nTab 第二列可指定域，如：\n阑尾切除术\tSH\n高血压\tMH")
+                                .font(AppPalette.compactFont())
+                                .lineSpacing(4)
+                                .foregroundStyle(palette.inkTertiary)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 12)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .focused($inputFocused)
+
+                if let err = appState.quickError {
+                    Text(err)
+                        .font(AppPalette.microFont())
+                        .foregroundStyle(palette.semantic(.p0).fg)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Text("支持按原序复制 TSV 直接贴回 Excel。")
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(palette.inkTertiary)
+            }
+            .padding(12)
+        }
+    }
+
+    private var resultPane: some View {
+        DataReadingSurface(cornerRadius: AppPalette.radiusLG) {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Text("#").frame(width: 28, alignment: .trailing)
+                    Text("原话 / 域").frame(minWidth: 160, maxWidth: 230, alignment: .leading)
+                    Text("LLT / PT · 主 SOC").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("状态 / 来源").frame(width: 112, alignment: .leading)
+                    Text("操作").frame(width: 108, alignment: .trailing)
+                }
+                .font(AppPalette.compactFont(weight: .semibold))
+                .foregroundStyle(palette.inkMuted)
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(palette.dataSubtle)
+
+                Divider().overlay(palette.borderSubtle)
+
+                if appState.isRunningQuick && appState.quickRows.isEmpty {
+                    SkeletonRowsPlaceholder(rowCount: 6, compact: false)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                } else if appState.quickRows.isEmpty {
+                    VStack(spacing: 10) {
+                        Spacer()
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 30))
+                            .foregroundStyle(palette.inkTertiary)
+                        Text("粘贴多行原话，秒出 LLT / PT / 主 SOC")
+                            .font(AppPalette.sectionFont(weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(appState.quickRows.enumerated()), id: \.offset) { idx, row in
+                                quickRowView(index: idx, row: row)
+                                if idx < appState.quickRows.count - 1 {
+                                    Divider().overlay(palette.borderSubtle)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func quickRowView(index: Int, row: CodingRowSummary) -> some View {
+        let isSelected = selectedRowID == row.id && showInspector
+        let lltText = row.llt.map { name -> String in
+            if appState.language == .en && !name.secondary.isEmpty { return name.secondary }
+            return name.primary
+        }
+
+        return HStack(spacing: 10) {
+            Text("\(index + 1)")
+                .font(AppPalette.codeFont(size: 11))
+                .foregroundStyle(palette.inkTertiary)
+                .frame(width: 28, alignment: .trailing)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.rawTerm)
+                    .font(AppPalette.bodyFont(weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                    .lineLimit(1)
+                Text(row.domain.shortBadge)
+                    .font(AppPalette.codeFont(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.inkMuted)
+            }
+            .frame(minWidth: 160, maxWidth: 230, alignment: .leading)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    if let llt = row.llt, let title = lltText {
+                        Button {
+                            if selectedRowID == row.id && showInspector {
+                                withAnimation(.easeOut(duration: 0.14)) { showInspector = false }
+                                selectedRowID = nil
+                            } else if let term = appState.activeReader?.term(code: llt.code, level: .llt) {
+                                selectedRowID = row.id
+                                appState.inspect(term: term)
+                                withAnimation(.easeOut(duration: 0.16)) { showInspector = true }
+                            }
+                        } label: {
+                            Text(title)
+                                .font(AppPalette.bodyFont(weight: .medium))
+                                .foregroundStyle(palette.textAccent)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+
+                        CodeChip(code: llt.code) {
+                            appState.copyToPasteboard(String(llt.code), toastMessage: "已复制代码 \(String(llt.code))")
+                        }
+                    } else {
+                        Text(row.source.isEmpty ? "未命中" : row.source)
+                            .font(AppPalette.compactFont())
+                            .foregroundStyle(row.risk == .p0 ? palette.semantic(.p0).fg : palette.semantic(.p1).fg)
+                            .lineLimit(1)
+                    }
+                }
+                if let pt = row.pt {
+                    let ptName = (appState.language == .en && !pt.secondary.isEmpty) ? pt.secondary : pt.primary
+                    let socName = row.soc.map { MedDRASOCShortNames.shortName(code: $0.code, zh: $0.primary, en: $0.secondary, language: appState.language) } ?? ""
+                    Text("PT \(ptName)\(socName.isEmpty ? "" : " · \(socName)")")
+                        .font(AppPalette.microFont())
+                        .foregroundStyle(palette.inkMuted)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Group {
+                if row.status == .matched {
+                    if row.source == "AI 建议" {
+                        SeverityBadge(severity: .p3, text: "AI 建议")
+                    } else if row.source == "决策库" || row.source == "沿用" {
+                        SeverityBadge(severity: .ok, text: row.source)
+                    } else {
+                        Text("")
+                    }
+                } else if row.status == .adjusted {
+                    SeverityBadge(severity: .p2, text: "已调整")
+                } else if row.status == .query {
+                    SeverityBadge(severity: .p1, text: "待质疑")
+                } else if row.status == .ignored {
+                    Text("已忽略").font(AppPalette.microFont()).foregroundStyle(palette.inkTertiary)
+                } else {
+                    let cleanSource = CodingSourceDisplay.label(row.source)
+                    SeverityBadge(severity: row.risk.severity, text: cleanSource.isEmpty ? "需关注" : cleanSource)
+                }
+            }
+            .frame(width: 112, alignment: .leading)
+
+            HStack(spacing: 4) {
+                GhostActionButton("改码") {
+                    openQuickRecode(for: row)
+                }
+                GhostActionButton("存决策") {
+                    saveQuickDecision(for: row)
+                }
+                .disabled(row.llt == nil)
+            }
+            .frame(width: 108, alignment: .trailing)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 54)
+        .background(isSelected ? palette.rowSelected : (index % 2 == 1 ? palette.dataSubtle.opacity(0.35) : palette.dataSurface))
+    }
+
+    private func runQuickCoding() {
+        appState.quickError = nil
+        appState.isRunningQuick = true
+        let text = appState.quickInputText
+        let domain = appState.quickDomain
+        Task {
+            do {
+                let rows = try await appState.runQuick(text, domain: domain)
+                appState.quickRows = rows
+            } catch is CancellationError {
+                // ignore
+            } catch {
+                appState.quickError = error.localizedDescription
+            }
+            appState.isRunningQuick = false
+        }
+    }
+
+    private func openQuickRecode(for row: CodingRowSummary) {
+        guard let quick = appState.quick else { return }
+        Task {
+            let detail = try? await quick.session.detail(id: row.id)
+            await MainActor.run {
+                appState.quickRecodeTarget = RecodeTarget(
+                    termID: row.id,
+                    rawTerm: row.rawTerm,
+                    codingType: row.domain,
+                    decision: detail?.item.decision,
+                    suggestion: detail?.item.suggestion,
+                    initialLLTCode: row.llt?.code,
+                    titleOverride: "修改编码",
+                    onSaveOverride: { lltCode, ptCode, note in
+                        do {
+                            _ = try await quick.session.applyDecision(
+                                termID: row.id,
+                                input: DecisionInput(state: .modified, lltCode: lltCode, ptCode: ptCode, note: note)
+                            )
+                            let updated = await quick.rows()
+                            await MainActor.run {
+                                appState.quickRows = updated
+                                appState.showToast("已修改为 LLT \(String(lltCode))", severity: .ok)
+                            }
+                            return true
+                        } catch {
+                            await MainActor.run {
+                                appState.showToast(error.localizedDescription, severity: .p0)
+                            }
+                            return false
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private func saveQuickDecision(for row: CodingRowSummary) {
+        guard let reader = appState.activeReader, let llt = row.llt else { return }
+        Task {
+            do {
+                _ = try await appState.decisionStore.save(
+                    domain: row.domain,
+                    rawTerm: row.rawTerm,
+                    lltCode: llt.code,
+                    rationale: "快捷编码确认",
+                    reader: reader
+                )
+                await MainActor.run {
+                    appState.notifyDecisionStoreChanged()
+                    appState.showToast("已存入决策库：\(row.rawTerm)", severity: .ok)
+                }
+            } catch {
+                await MainActor.run {
+                    appState.showToast(error.localizedDescription, severity: .p0)
+                }
+            }
+        }
+    }
+}

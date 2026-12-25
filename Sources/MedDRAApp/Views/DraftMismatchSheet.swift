@@ -100,21 +100,22 @@ struct DraftMismatchSheet: View {
             Divider().overlay(palette.borderSubtle)
 
             HStack(spacing: 10) {
-                SecondaryActionButton(title: "取消") {
+                SecondaryActionButton(title: "取消", form: true) {
                     appState.coding.draftMismatch = nil
                     dismiss()
                 }
                 Spacer()
                 if isVersionMismatch {
-                    SecondaryActionButton(title: "保留原话重新审阅（重置待审）", tint: palette.semantic(.p1).fg) {
+                    SecondaryActionButton(title: "保留原话重新编码", form: true, tint: palette.semantic(.p1).fg) {
                         Task {
                             await appState.restartFromMismatchDraft(mismatch.pack)
                             dismiss()
                         }
                     }
                     PrimaryActionButton(
-                        title: isSwitching ? "切换并重载中…" : "切回 MedDRA \(mismatch.pack.dictionaryVersion)",
-                        icon: "arrow.uturn.backward"
+                        title: isSwitching ? "切换中…" : "切回 MedDRA \(mismatch.pack.dictionaryVersion)",
+                        icon: "arrow.uturn.backward",
+                        form: true
                     ) {
                         isSwitching = true
                         Task {
@@ -128,8 +129,9 @@ struct DraftMismatchSheet: View {
                     .disabled(isSwitching)
                 } else {
                     PrimaryActionButton(
-                        title: "保留原话重新审阅（重置待审）",
-                        icon: "arrow.clockwise"
+                        title: "保留原话重新编码",
+                        icon: "arrow.clockwise",
+                        form: true
                     ) {
                         Task {
                             await appState.restartFromMismatchDraft(mismatch.pack)

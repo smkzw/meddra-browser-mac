@@ -5,6 +5,8 @@ struct RootWindowView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var appState: AppState
     @State private var isDropTargeted = false
+    @State private var showSwitchBanner = false
+    @State private var switchDebounceTask: Task<Void, Never>?
 
     private var palette: AppPalette {
         AppPalette(scheme: appState.preferredColorScheme ?? colorScheme)
@@ -12,75 +14,88 @@ struct RootWindowView: View {
 
     var body: some View {
         ZStack {
-            // Layer 0: Clean cool canvas (#FBFCFD Light / #0F1115 Cold Obsidian Dark)
             palette.canvas
                 .ignoresSafeArea()
 
-            // Subtle ambient top-edge tint for Liquid Glass depth without yellowing
+            // Subtle ambient top tint for Liquid Glass depth
             LinearGradient(
                 colors: palette.isDark
-                    ? [Color.fromToken(ThemeTokens.themes.dark.interactive.primary).opacity(0.06), .clear]
-                    : [Color.fromToken(ThemeTokens.themes.light.interactive.primary).opacity(0.035), .clear],
+                    ? [Color.fromToken(ThemeTokens.themes.dark.interactive.primary).opacity(0.055), .clear]
+                    : [Color.fromToken(ThemeTokens.themes.light.interactive.primary).opacity(0.03), .clear],
                 startPoint: .top,
                 endPoint: .center
             )
-            .frame(height: 220)
+            .frame(height: 200)
             .frame(maxHeight: .infinity, alignment: .top)
             .ignoresSafeArea()
             .allowsHitTesting(false)
 
-            VStack(spacing: 0) {
-                MergedToolbarView(appState: appState)
-
-                if appState.activeReader == nil || appState.isBuildingIndex {
-                    EmptyLibraryView(appState: appState)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    Group {
-                        switch appState.activeTab {
-                        case .search:
-                            SearchWorkspaceView(appState: appState)
-                        case .browse:
-                            BrowseWorkspaceView(appState: appState)
-                        case .coding:
-                            CodingWorkspaceView(appState: appState)
-                        }
-                    }
+            // Only show welcome/empty library when activeReader == nil.
+            // Switching dictionaries keeps the workspace mounted (zero flash!).
+            if appState.activeReader == nil {
+                EmptyLibraryView(appState: appState)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea(.container, edges: .top)
+            } else {
+                HStack(spacing: 0) {
+                    SidebarView(appState: appState)
+                    mainWorkspace
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .ignoresSafeArea(.container, edges: .top)
             }
-            .ignoresSafeArea(.container, edges: .top)
-            .sheet(item: $appState.activeRootSheet) { sheet in
-                Group {
-                    switch sheet {
-                    case .commandPalette:
-                        CommandPaletteSheet(appState: appState)
-                    case .binAndHistory:
-                        BinAndHistorySheet(appState: appState)
-                    case .settings:
-                        SettingsSheet(appState: appState)
+
+            // Debounced (>150ms) lightweight release-switch indicator overlay
+            if showSwitchBanner, appState.isSwitchingRelease, let target = appState.pendingRelease {
+                VStack {
+                    GlassSurface(.card, cornerRadius: AppPalette.radiusMD, shadowEnabled: true) {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.small)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("正在切换至 MedDRA \(target.version)")
+                                    .font(AppPalette.compactFont(weight: .semibold))
+                                    .foregroundStyle(palette.inkPrimary)
+                                if let prog = appState.buildProgress {
+                                    Text(prog.stage)
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.inkMuted)
+                                }
+                            }
+                            if let frac = appState.buildProgress?.fraction {
+                                ProgressView(value: min(1, max(0, frac)))
+                                    .progressViewStyle(.linear)
+                                    .tint(palette.primary)
+                                    .frame(width: 80)
+                            }
+                            GhostActionButton("取消", tint: palette.semantic(.p1).fg) {
+                                appState.cancelBuild()
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
                     }
+                    .padding(.top, 14)
+                    Spacer()
                 }
-                .environment(\.palette, palette)
-                .preferredColorScheme(appState.preferredColorScheme)
-                .sheetToastOverlay(appState: appState)
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: AppPalette.radiusLG, style: .continuous)
                     .strokeBorder(palette.primary, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                    .background(palette.primaryTint.opacity(0.35), in: RoundedRectangle(cornerRadius: AppPalette.radiusLG, style: .continuous))
+                    .background(palette.primaryTint.opacity(0.32), in: RoundedRectangle(cornerRadius: AppPalette.radiusLG, style: .continuous))
                     .padding(AppPalette.outerPadding)
                     .overlay {
                         GlassSurface(.card, cornerRadius: AppPalette.radiusLG) {
                             VStack(spacing: 8) {
                                 Image(systemName: "arrow.down.doc.fill")
                                     .font(.system(size: 32))
-                                    .foregroundStyle(palette.primary)
-                                Text("松开以导入 Data Listing 或审阅草稿包")
+                                    .foregroundStyle(palette.textAccent)
+                                Text("松开以导入清单或草稿")
                                     .font(AppPalette.sectionFont(weight: .semibold))
                                     .foregroundStyle(palette.inkPrimary)
-                                Text("支持 .xlsx / .xlsm / .csv / .tsv / .meddra-draft.json，仅本地只读解析")
+                                Text("支持 .xlsx / .xlsm / .csv / .tsv / .meddra-draft.json")
                                     .font(AppPalette.compactFont())
                                     .foregroundStyle(palette.inkMuted)
                             }
@@ -102,6 +117,33 @@ struct RootWindowView: View {
         .background(WindowConfigurator(appState: appState))
         .environment(\.palette, palette)
         .preferredColorScheme(appState.preferredColorScheme)
+        .sheet(item: $appState.activeRootSheet) { sheet in
+            Group {
+                switch sheet {
+                case .commandPalette:
+                    CommandPaletteSheet(appState: appState)
+                case .binAndHistory:
+                    BinAndHistorySheet(appState: appState)
+                case .settings:
+                    SettingsSheet(appState: appState)
+                }
+            }
+            .environment(\.palette, palette)
+            .preferredColorScheme(appState.preferredColorScheme)
+            .sheetToastOverlay(appState: appState)
+        }
+        .onChange(of: appState.isSwitchingRelease, initial: true) { _, switching in
+            switchDebounceTask?.cancel()
+            if switching {
+                switchDebounceTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    guard !Task.isCancelled, appState.isSwitchingRelease else { return }
+                    withAnimation(.easeOut(duration: 0.16)) { showSwitchBanner = true }
+                }
+            } else {
+                withAnimation(.easeOut(duration: 0.12)) { showSwitchBanner = false }
+            }
+        }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             guard !providers.isEmpty else { return false }
             let group = DispatchGroup()
@@ -127,6 +169,24 @@ struct RootWindowView: View {
         }
         .task {
             appState.bootstrapIfNeeded()
+        }
+    }
+
+    @ViewBuilder
+    private var mainWorkspace: some View {
+        switch appState.activeTab {
+        case .search:
+            LookupWorkspaceView(appState: appState)
+        case .quickCode:
+            QuickCodeView(appState: appState)
+        case .coding:
+            CodingWorkspaceView(appState: appState)
+        case .audit:
+            AuditWorkbenchView(appState: appState)
+        case .decisions:
+            DecisionLibraryView(appState: appState)
+        case .settings:
+            SettingsView(appState: appState)
         }
     }
 }

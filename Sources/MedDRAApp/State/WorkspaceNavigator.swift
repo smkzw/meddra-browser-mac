@@ -94,10 +94,13 @@ enum NavigationSource {
 struct NavigationContext: Equatable, Identifiable {
     let id = UUID()
     let tab: WorkspaceTab
+    let lookupSubTab: LookupSubTab
     let labelZh: String
     let searchQuery: String?
     let searchSelection: SearchSelection?
     let codingTermID: String?
+    let codingDomainFilter: CodingType?
+    let codingScrollRowID: String?
     let browseSubMode: BrowseSubMode
     let treePathKey: String?
     let selectedTreeTerm: MedDRATerm?
@@ -129,28 +132,40 @@ struct RecodeTarget: Identifiable {
     let termID: String
     let rawTerm: String
     let codingType: CodingType
-    let decision: CodingDecision
+    let decision: CodingDecision?
+    let initialLLTCode: UInt32?
+    let initialNote: String
     let suggestion: SearchResponse?
     let preselectedLLT: MedDRATerm?
     let defaultNotePrefix: String?
+    var titleOverride: String? = nil
+    var onSaveOverride: ((UInt32, UInt32, String) async -> Bool)? = nil
 
     init(
         termID: String,
         rawTerm: String,
         codingType: CodingType,
-        decision: CodingDecision,
+        decision: CodingDecision?,
         suggestion: SearchResponse?,
         preselectedLLT: MedDRATerm? = nil,
-        defaultNotePrefix: String? = nil
+        defaultNotePrefix: String? = nil,
+        initialLLTCode: UInt32? = nil,
+        initialNote: String = "",
+        titleOverride: String? = nil,
+        onSaveOverride: ((UInt32, UInt32, String) async -> Bool)? = nil
     ) {
         self.id = preselectedLLT.map { "\(termID)#\($0.code)" } ?? termID
         self.termID = termID
         self.rawTerm = rawTerm
         self.codingType = codingType
         self.decision = decision
+        self.initialLLTCode = initialLLTCode ?? decision?.lltCode
+        self.initialNote = decision?.note ?? initialNote
         self.suggestion = suggestion
         self.preselectedLLT = preselectedLLT
         self.defaultNotePrefix = defaultNotePrefix
+        self.titleOverride = titleOverride
+        self.onSaveOverride = onSaveOverride
     }
 }
 

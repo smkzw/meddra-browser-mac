@@ -9,12 +9,6 @@ struct BrowseWorkspaceView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !appState.navigationBackStack.isEmpty || !appState.navigationForwardStack.isEmpty {
-                navigationHistoryBar
-                    .padding(.horizontal, AppPalette.outerPadding)
-                    .padding(.top, 8)
-            }
-
             GeometryReader { outerGeo in
                 let isNarrowLayout = outerGeo.size.width < 1180
                 let effectiveSidebarWidth = appState.showBrowseSidebar
@@ -133,46 +127,15 @@ struct BrowseWorkspaceView: View {
             VStack(spacing: 0) {
                 VStack(spacing: 8) {
                     HStack(spacing: 6) {
-                        HStack(spacing: 2) {
-                            ForEach(BrowseSubMode.allCases) { mode in
-                                let selected = appState.browse.subMode == mode
-                                Button {
-                                    appState.browse.subMode = mode
-                                    if mode == .smq, let reader = appState.activeReader, appState.browse.smqHits.isEmpty {
-                                        appState.browse.reloadSMQList(reader: reader) { _ in
-                                            if appState.activeTab == .browse && appState.browse.subMode == .smq {
-                                                appState.syncInspectorForActiveWorkspace()
-                                            }
-                                        }
-                                    }
-                                    appState.syncInspectorForActiveWorkspace()
-                                } label: {
-                                    Text(mode.labelZh)
-                                        .font(AppPalette.compactFont(weight: selected ? .semibold : .medium))
-                                        .foregroundStyle(selected ? palette.primary : palette.inkBody)
-                                        .frame(maxWidth: .infinity)
-                                        .frame(height: 26)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                                                .fill(selected ? palette.rowSelected : Color.clear)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("browse.submode.\(mode.rawValue)")
-                            }
-                        }
-                        .padding(2)
-                        .background(palette.dataSubtle.opacity(0.85), in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
-                                .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
-                        )
-
+                        Text(appState.browse.subMode == .tree ? "5 级树" : "SMQ 列表")
+                            .font(AppPalette.compactFont(weight: .semibold))
+                            .foregroundStyle(palette.inkPrimary)
+                        Spacer()
                         GhostActionButton(
                             icon: "sidebar.left",
-                            tint: palette.primary,
+                            tint: palette.textAccent,
                             compact: true,
-                            help: "折叠左侧边栏 (⌥⌘S)"
+                            help: "折叠树边栏 (⌥⌘S)"
                         ) {
                             withAnimation(.easeOut(duration: 0.16)) {
                                 appState.showBrowseSidebar.toggle()
@@ -187,7 +150,7 @@ struct BrowseWorkspaceView: View {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 11))
                                 .foregroundStyle(palette.inkMuted)
-                            TextField("检索 SMQ 名称/代码/成员/描述…", text: $appState.browse.smqQuery)
+                            TextField("检索 SMQ 名称/代码/成员…", text: $appState.browse.smqQuery)
                                 .textFieldStyle(.plain)
                                 .font(AppPalette.compactFont())
                                 .foregroundStyle(palette.inkPrimary)
@@ -195,7 +158,7 @@ struct BrowseWorkspaceView: View {
                                 .onChange(of: appState.browse.smqQuery) { _, _ in
                                     if let reader = appState.activeReader {
                                         appState.browse.reloadSMQList(reader: reader) { _ in
-                                            if appState.activeTab == .browse && appState.browse.subMode == .smq {
+                                            if appState.activeTab == .search && appState.lookupSubTab == .smq {
                                                 appState.syncInspectorForActiveWorkspace()
                                             }
                                         }
@@ -208,10 +171,10 @@ struct BrowseWorkspaceView: View {
                             }
                         }
                         .padding(.horizontal, 8)
-                        .frame(height: 28)
-                        .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                        .frame(height: AppPalette.toolbarControlHeight)
+                        .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                            RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
                                 .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
                         )
                     }
@@ -676,8 +639,8 @@ struct BrowseWorkspaceView: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
 
-                // [Grid | List] switcher
-                HStack(spacing: 1) {
+                // [Grid | List] switcher (GEOM-01/02: 30pt height, concentric radius)
+                HStack(spacing: 2) {
                     ForEach(BrowseGridViewMode.allCases) { mode in
                         let active = appState.browse.gridViewMode == mode
                         Button {
@@ -685,11 +648,11 @@ struct BrowseWorkspaceView: View {
                             appState.savePreferences()
                         } label: {
                             Image(systemName: mode.iconName)
-                                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                                .foregroundStyle(active ? palette.primary : palette.inkMuted)
-                                .frame(width: 24, height: 22)
+                                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? palette.textAccent : palette.inkMuted)
+                                .frame(width: 26, height: 25)
                                 .background(
-                                    RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
                                         .fill(active ? palette.rowSelected : Color.clear)
                                 )
                         }
@@ -698,10 +661,11 @@ struct BrowseWorkspaceView: View {
                         .accessibilityIdentifier("browse.viewMode.\(mode.rawValue)")
                     }
                 }
-                .padding(2)
-                .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                .padding(2.5)
+                .frame(height: AppPalette.toolbarControlHeight)
+                .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                    RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
                         .strokeBorder(palette.borderSubtle, lineWidth: 0.8)
                 )
 

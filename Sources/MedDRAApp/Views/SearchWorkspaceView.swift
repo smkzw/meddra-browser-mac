@@ -63,45 +63,26 @@ struct SearchWorkspaceView: View {
     private var searchControlsCard: some View {
         GlassSurface(.thin, cornerRadius: AppPalette.radiusLG, shadowEnabled: false) {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    HStack(spacing: 2) {
-                        ForEach(SearchMode.allCases) { mode in
-                            let selected = appState.search.mode == mode
-                            Button {
-                                appState.switchSearchMode(to: mode)
-                            } label: {
-                                Text(mode.labelZh)
-                                    .font(AppPalette.compactFont(weight: selected ? .semibold : .medium))
-                                    .foregroundStyle(selected ? palette.primary : palette.inkBody)
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 26)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                                            .fill(selected ? palette.rowSelected : Color.clear)
-                                    )
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .buttonStyle(.plain)
+                    HStack(spacing: 10) {
+                        RefinedSegmentedControl(
+                            items: SearchMode.allCases.map { SegmentedItem(value: $0, title: $0.labelZh) },
+                            selection: Binding(
+                                get: { appState.search.mode },
+                                set: { appState.switchSearchMode(to: $0) }
+                            )
+                        )
+
+                        Spacer()
+
+                        if appState.search.isSearching {
+                            ProgressView().controlSize(.small)
+                        } else if appState.search.elapsedMs > 0 {
+                            let count = appState.search.mode == .clinical ? (appState.search.response?.hits.count ?? 0) : appState.search.advancedHits.count
+                            Text("\(count) 条 · \(String(format: "%.1f", appState.search.elapsedMs)) ms")
+                                .font(AppPalette.codeFont(size: 11))
+                                .foregroundStyle(palette.inkMuted)
                         }
                     }
-                    .padding(2)
-                    .background(palette.dataSubtle.opacity(0.9), in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
-                            .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
-                    )
-
-                    Spacer()
-
-                    if appState.search.isSearching {
-                        ProgressView().controlSize(.small)
-                    } else if appState.search.elapsedMs > 0 {
-                        let count = appState.search.mode == .clinical ? (appState.search.response?.hits.count ?? 0) : appState.search.advancedHits.count
-                        Text("\(count) 条 · \(String(format: "%.1f", appState.search.elapsedMs)) ms")
-                            .font(AppPalette.codeFont(size: 11))
-                            .foregroundStyle(palette.inkMuted)
-                    }
-                }
 
                 if appState.search.mode == .clinical {
                     clinicalSearchInput
@@ -117,7 +98,7 @@ struct SearchWorkspaceView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "line.3.horizontal.decrease.circle.fill")
                             .font(.system(size: 12))
-                            .foregroundStyle(palette.primary)
+                            .foregroundStyle(palette.textAccent)
                         Text("已剥离修饰语：\(plan.removedModifiers.joined(separator: "、"))")
                             .font(AppPalette.compactFont(weight: .medium))
                             .foregroundStyle(palette.inkPrimary)
@@ -126,11 +107,8 @@ struct SearchWorkspaceView: View {
                             .foregroundStyle(palette.inkMuted)
                         Text("核心词：\(plan.core.isEmpty ? "（无）" : plan.core)")
                             .font(AppPalette.compactFont(weight: .semibold))
-                            .foregroundStyle(palette.primary)
+                            .foregroundStyle(palette.textAccent)
                         Spacer()
-                        Text("原始输入仍同步参与精确匹配")
-                            .font(AppPalette.microFont())
-                            .foregroundStyle(palette.inkMuted)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
@@ -142,12 +120,12 @@ struct SearchWorkspaceView: View {
     }
 
     private var clinicalSearchInput: some View {
-        let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous)
         return HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(searchFocused ? palette.primary : palette.inkMuted)
-            TextField("输入中文 / 英文术语、拼音、缩写、8 位代码或复合原话（按 / 聚焦，↓ 选结果）", text: $appState.search.query)
+                .foregroundStyle(searchFocused ? palette.textAccent : palette.inkMuted)
+            TextField("输入中英文术语、拼音、缩写、8 位代码或复合原话（/ 聚焦）", text: $appState.search.query)
                 .textFieldStyle(.plain)
                 .font(AppPalette.bodyFont())
                 .foregroundStyle(palette.inkPrimary)
@@ -160,16 +138,16 @@ struct SearchWorkspaceView: View {
                     Task { await appState.performSearchImmediate(query: appState.search.query, explicitSubmit: true) }
                 }
             if !appState.search.query.isEmpty {
-                GhostActionButton(icon: "xmark.circle.fill", tint: palette.inkMuted, help: "清空检索词 (Esc)") {
+                GhostActionButton(icon: "xmark.circle.fill", tint: palette.inkMuted, help: "清空 (Esc)") {
                     appState.clearClinicalSearch()
                 }
             }
         }
         .padding(.horizontal, 11)
-        .frame(height: 36)
+        .frame(height: AppPalette.formControlHeight)
         .background(palette.dataSurface, in: shape)
         .overlay(
-            shape.strokeBorder(searchFocused ? palette.primary : palette.borderStrong, lineWidth: searchFocused ? 1 : 0.85)
+            shape.strokeBorder(searchFocused ? palette.textAccent : palette.borderStrong, lineWidth: searchFocused ? 1 : 0.85)
         )
         .shadow(color: searchFocused ? palette.focusRing : .clear, radius: searchFocused ? 3.5 : 0)
         .animation(.easeOut(duration: 0.14), value: searchFocused)
@@ -184,27 +162,13 @@ struct SearchWorkspaceView: View {
                     Button(op.labelZh) { appState.search.advBoolOp = op }
                 }
             } label: {
-                HStack(spacing: 4) {
-                    Text(appState.search.advBoolOp.labelZh)
-                        .font(AppPalette.compactFont(weight: .semibold))
-                        .foregroundStyle(palette.primary)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9))
-                        .foregroundStyle(palette.primary)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(palette.primaryTint, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                        .strokeBorder(palette.primary.opacity(0.3), lineWidth: 0.85)
-                )
+                FormDropdownLabel(title: appState.search.advBoolOp.labelZh, active: true)
             }
             .accessibilityIdentifier("search.advanced.boolOp")
 
             conditionInput(text: $appState.search.advSecondText, op: $appState.search.advSecondOp, placeholder: "条件 2（留空可单条件）")
 
-            PrimaryActionButton(title: "执行检索", icon: "magnifyingglass") {
+            PrimaryActionButton(title: "执行检索", icon: "magnifyingglass", form: true) {
                 appState.runAdvancedSearch()
             }
         }
@@ -225,9 +189,9 @@ struct SearchWorkspaceView: View {
                         .font(.system(size: 8))
                         .foregroundStyle(palette.inkMuted)
                 }
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous))
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: max(4, AppPalette.formControlRadius - 4), style: .continuous))
             }
 
             TextField(placeholder, text: text)
@@ -236,11 +200,11 @@ struct SearchWorkspaceView: View {
                 .foregroundStyle(palette.inkPrimary)
                 .onSubmit { appState.runAdvancedSearch() }
         }
-        .padding(.horizontal, 8)
-        .frame(height: 30)
-        .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
+        .padding(.horizontal, 6)
+        .frame(height: AppPalette.formControlHeight)
+        .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+            RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous)
                 .strokeBorder(palette.borderStrong, lineWidth: 0.85)
         )
     }
@@ -263,13 +227,13 @@ struct SearchWorkspaceView: View {
                     appState.rerunActiveSearch()
                 } label: {
                     Text(level.shortCode)
-                        .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
+                        .font(AppPalette.codeFont(size: 11, weight: .semibold))
                         .foregroundStyle(active ? lStyle.fg : palette.inkTertiary)
-                        .padding(.horizontal, 6.5)
-                        .padding(.vertical, 3)
-                        .background(active ? lStyle.bg : palette.dataSubtle.opacity(0.6), in: RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous))
+                        .padding(.horizontal, 8)
+                        .frame(height: AppPalette.toolbarControlHeight)
+                        .background(active ? lStyle.bg : palette.dataSubtle.opacity(0.6), in: RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: AppPalette.radiusXS, style: .continuous)
+                            RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
                                 .strokeBorder(active ? (lStyle.border ?? lStyle.bg.opacity(0.6)) : palette.borderSubtle, lineWidth: 0.8)
                         )
                 }
@@ -307,22 +271,10 @@ struct SearchWorkspaceView: View {
                 }
             } label: {
                 let count = appState.search.options.socCodes.count
-                HStack(spacing: 4) {
-                    Image(systemName: "building.columns")
-                        .font(.system(size: 10))
-                    Text(count == 0 ? "SOC：全部" : "SOC：已选 \(count)")
-                        .font(AppPalette.microFont(weight: .medium))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8))
-                }
-                .foregroundStyle(count == 0 ? palette.inkBody : palette.primary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background(count == 0 ? palette.dataSurface : palette.primaryTint, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                        .strokeBorder(count == 0 ? palette.borderSubtle : palette.primary.opacity(0.35), lineWidth: 0.85)
+                ToolbarDropdownLabel(
+                    title: count == 0 ? "SOC：全部" : "SOC：已选 \(count)",
+                    icon: "building.columns",
+                    active: count > 0
                 )
             }
             .accessibilityIdentifier("search.socFilter")
@@ -428,9 +380,9 @@ struct SearchWorkspaceView: View {
                                         title: "关联 SMQ",
                                         count: response.smqs.count,
                                         accent: palette.smqBadgeStyle.fg,
-                                        trailing: "不可作为单一 LLT 接受编码",
+                                        trailing: nil,
                                         isSMQ: true,
-                                        helpText: "检索通道 C7 · SMQ 与复合事件"
+                                        helpText: "关联标准 MedDRA 查询"
                                     )
                                 }
                             }
@@ -447,8 +399,8 @@ struct SearchWorkspaceView: View {
             }
         } else {
             emptyResultsView(
-                title: "临床多维术语检索",
-                subtitle: "支持 8 位代码直达、英美拼写归一、L1/L2/L3 临床口语与检验缩写、修饰语透明剥离、拼音/模糊音纠错，以及复合不良事件自动预警。"
+                title: "智能检索",
+                subtitle: "输入中英文、拼音、缩写或 8 位代码"
             )
         }
     }
@@ -494,7 +446,7 @@ struct SearchWorkspaceView: View {
                     .font(AppPalette.compactFont(weight: .semibold))
                     .foregroundStyle(p0.fg)
                 Spacer()
-                Text("按 MedDRA PTC 建议核查拆分")
+                Text("建议拆分编码")
                     .font(AppPalette.microFont(weight: .medium))
                     .foregroundStyle(palette.inkMuted)
             }
@@ -642,7 +594,7 @@ struct SearchWorkspaceView: View {
 
             if showClinicalSamples {
                 HStack(spacing: 8) {
-                    ForEach(["恶心呕吐", "右侧轻度膝关节疼痛", "ALT升高", "headache"], id: \.self) { sample in
+                    ForEach(["血小板升高", "恶心呕吐", "ALT升高", "headache"], id: \.self) { sample in
                         Button {
                             appState.search.mode = .clinical
                             appState.search.query = sample
@@ -650,9 +602,9 @@ struct SearchWorkspaceView: View {
                         } label: {
                             Text(sample)
                                 .font(AppPalette.microFont(weight: .medium))
-                                .foregroundStyle(palette.primary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
+                                .foregroundStyle(palette.textAccent)
+                                .padding(.horizontal, 10)
+                                .frame(height: 26)
                                 .background(palette.primaryTint, in: Capsule())
                         }
                         .buttonStyle(.plain)
@@ -693,7 +645,6 @@ private struct SearchHitRowView: View {
     @State private var hovering = false
 
     private var needsExplanationLine: Bool {
-        hit.isEligibleForExactBatchAccept ||
         hit.clinicalWarning != nil ||
         hit.matchChannel == .c2 ||
         hit.matchChannel == .c3 ||
@@ -723,7 +674,7 @@ private struct SearchHitRowView: View {
                     }
                     Text("\(hit.score) 分")
                         .font(AppPalette.codeFont(size: 11, weight: .semibold))
-                        .foregroundStyle(hit.isEligibleForExactBatchAccept ? palette.semantic(.ok).fg : palette.inkMuted)
+                        .foregroundStyle(hit.score >= 95 ? palette.textAccent : palette.inkMuted)
                         .fixedSize(horizontal: true, vertical: false)
                 }
 
@@ -737,9 +688,6 @@ private struct SearchHitRowView: View {
                                 font: AppPalette.compactFont(),
                                 color: palette.inkMuted
                             )
-                        }
-                        if hit.isEligibleForExactBatchAccept {
-                            SeverityBadge(severity: .ok, text: "精确可接受")
                         }
                         if let warning = hit.clinicalWarning {
                             SeverityBadge(severity: warning.type.severity, text: warning.type.labelZh, icon: warning.type.iconName)

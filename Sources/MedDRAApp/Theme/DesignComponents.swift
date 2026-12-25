@@ -581,7 +581,7 @@ struct SeverityBadge: View {
     }
 }
 
-// MARK: - Single-CTA Button Hierarchy (Primary / Secondary / Ghost)
+// MARK: - Single-CTA Button Hierarchy (Primary / Secondary / Ghost — KV v1.1 + GEOM-01/02)
 struct PrimaryActionButton: View {
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var isEnabled
@@ -590,9 +590,13 @@ struct PrimaryActionButton: View {
     let title: String
     var icon: String? = nil
     var compact: Bool = false
+    var form: Bool = false
     let action: () -> Void
 
     var body: some View {
+        let height = form ? AppPalette.formControlHeight : AppPalette.toolbarControlHeight
+        let radius = form ? AppPalette.formControlRadius : AppPalette.toolbarControlRadius
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         Button(action: action) {
             HStack(spacing: 5) {
                 if let icon {
@@ -603,12 +607,34 @@ struct PrimaryActionButton: View {
                     .font(compact ? AppPalette.compactFont(weight: .semibold) : AppPalette.bodyFont(weight: .semibold))
                     .lineLimit(1)
             }
-            .foregroundStyle(palette.onPrimary.opacity(isEnabled ? 1.0 : 0.65))
+            .foregroundStyle(palette.onPrimary.opacity(isEnabled ? 1.0 : 0.62))
             .padding(.horizontal, compact ? 10 : 13)
-            .frame(height: compact ? 26 : AppPalette.buttonHeight)
-            .background(
-                RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
-                    .fill(isEnabled ? (hovering ? palette.primaryHover : palette.primary) : palette.primary.opacity(0.42))
+            .frame(height: height)
+            .background {
+                if isEnabled {
+                    if hovering {
+                        shape.fill(palette.primaryHover)
+                    } else {
+                        shape.fill(
+                            LinearGradient(
+                                colors: [palette.primaryGradientStart, palette.primaryGradientEnd],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    }
+                } else {
+                    shape.fill(palette.primary.opacity(0.36))
+                }
+            }
+            .overlay(
+                shape.strokeBorder(Color.white.opacity(isEnabled ? (palette.isDark ? 0.20 : 0.24) : 0.08), lineWidth: 0.75)
+            )
+            .shadow(
+                color: isEnabled ? palette.primary.opacity(hovering ? 0.28 : 0.16) : .clear,
+                radius: hovering ? 6 : 3,
+                x: 0,
+                y: 1.5
             )
             .fixedSize(horizontal: true, vertical: false)
         }
@@ -625,11 +651,14 @@ struct SecondaryActionButton: View {
     let title: String
     var icon: String? = nil
     var compact: Bool = false
+    var form: Bool = false
     var tint: Color? = nil
     let action: () -> Void
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+        let height = form ? AppPalette.formControlHeight : AppPalette.toolbarControlHeight
+        let radius = form ? AppPalette.formControlRadius : AppPalette.toolbarControlRadius
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         let fg = tint ?? palette.inkPrimary
         Button(action: action) {
             HStack(spacing: 4.5) {
@@ -643,7 +672,7 @@ struct SecondaryActionButton: View {
             }
             .foregroundStyle(fg.opacity(isEnabled ? 1.0 : 0.42))
             .padding(.horizontal, compact ? 9 : 11)
-            .frame(height: compact ? 26 : AppPalette.buttonHeight)
+            .frame(height: height)
             .background(hovering && isEnabled ? palette.rowHover : palette.dataSurface, in: shape)
             .overlay(shape.strokeBorder(isEnabled ? palette.borderStrong : palette.borderSubtle, lineWidth: 0.85))
             .fixedSize(horizontal: true, vertical: false)
@@ -682,13 +711,13 @@ struct GhostActionButton: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
         let baseColor = tint ?? palette.inkBody
         Button(action: action) {
             HStack(spacing: 3.5) {
                 if let icon {
                     Image(systemName: icon)
-                        .font(.system(size: compact ? 11 : 12, weight: .medium))
+                        .font(.system(size: compact ? 11 : 12.5, weight: .medium))
                 }
                 if let title, !title.isEmpty {
                     Text(title)
@@ -697,8 +726,8 @@ struct GhostActionButton: View {
                 }
             }
             .foregroundStyle(baseColor.opacity(isEnabled ? 1.0 : 0.36))
-            .padding(.horizontal, title == nil ? 6 : (compact ? 6.5 : 8))
-            .frame(height: compact ? 23 : 28)
+            .padding(.horizontal, title == nil ? (compact ? 6 : 8) : (compact ? 7 : 10))
+            .frame(height: compact ? 24 : AppPalette.toolbarControlHeight)
             .background(hovering && isEnabled ? palette.rowHover : Color.clear, in: shape)
             .fixedSize(horizontal: true, vertical: false)
         }
@@ -797,5 +826,242 @@ struct SheetToastModifier: ViewModifier {
 extension View {
     func sheetToastOverlay(appState: AppState) -> some View {
         modifier(SheetToastModifier(appState: appState))
+    }
+}
+
+// MARK: - GEOM-01/02 Shared Dropdown Labels (zero square-corner native Pickers)
+struct ToolbarDropdownLabel: View {
+    @Environment(\.palette) private var palette
+    let title: String
+    var icon: String? = nil
+    var active: Bool = false
+    var minWidth: CGFloat? = nil
+    var showsChevron: Bool = true
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
+        HStack(spacing: 5) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(active ? palette.textAccent : palette.inkMuted)
+            }
+            Text(title)
+                .font(AppPalette.compactFont(weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? palette.textAccent : palette.inkPrimary)
+                .lineLimit(1)
+            if showsChevron {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(active ? palette.textAccent : palette.inkMuted)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(minWidth: minWidth, alignment: .leading)
+        .frame(height: AppPalette.toolbarControlHeight)
+        .background(active ? palette.rowSelected : palette.dataSurface, in: shape)
+        .overlay(
+            shape.strokeBorder(active ? palette.primary.opacity(0.45) : palette.borderStrong, lineWidth: 0.85)
+        )
+        .fixedSize(horizontal: minWidth == nil, vertical: false)
+    }
+}
+
+struct FormDropdownLabel: View {
+    @Environment(\.palette) private var palette
+    let title: String
+    var icon: String? = nil
+    var active: Bool = false
+    var expand: Bool = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous)
+        HStack(spacing: 6) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(active ? palette.textAccent : palette.inkMuted)
+            }
+            Text(title)
+                .font(AppPalette.bodyFont(weight: active ? .medium : .regular))
+                .foregroundStyle(palette.inkPrimary)
+                .lineLimit(1)
+            if expand { Spacer(minLength: 4) }
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(active ? palette.textAccent : palette.inkMuted)
+        }
+        .padding(.horizontal, 11)
+        .frame(maxWidth: expand ? .infinity : nil, alignment: .leading)
+        .frame(height: AppPalette.formControlHeight)
+        .background(active ? palette.primaryTint.opacity(palette.isDark ? 0.35 : 0.45) : palette.dataSurface, in: shape)
+        .overlay(
+            shape.strokeBorder(active ? palette.primary.opacity(0.45) : palette.borderStrong, lineWidth: 0.85)
+        )
+    }
+}
+
+// MARK: - Single-Row 52pt PageHeader (transparent drag surface, zero horizontal seam)
+struct PageHeader<Leading: View, Trailing: View>: View {
+    @ViewBuilder let leading: () -> Leading
+    @ViewBuilder let trailing: () -> Trailing
+
+    var body: some View {
+        ZStack {
+            WindowDragView()
+            HStack(spacing: 10) {
+                leading()
+                Spacer(minLength: 8)
+                trailing()
+            }
+            .padding(.horizontal, AppPalette.outerPadding + 4)
+            .frame(height: AppPalette.toolbarHeight)
+        }
+        .frame(height: AppPalette.toolbarHeight)
+    }
+}
+
+// MARK: - Refined Segmented Control (GEOM-01: 30pt height, GEOM-02 concentric inner radius)
+struct SegmentedItem<Option: Hashable>: Identifiable {
+    let value: Option
+    let title: String
+    var count: Int? = nil
+    var hasDot: Bool = false
+    var id: Option { value }
+}
+
+struct RefinedSegmentedControl<Option: Hashable>: View {
+    @Environment(\.palette) private var palette
+    let items: [SegmentedItem<Option>]
+    @Binding var selection: Option
+    var height: CGFloat = AppPalette.toolbarControlHeight
+    var outerRadius: CGFloat = AppPalette.toolbarControlRadius
+    @Namespace private var namespace
+
+    var body: some View {
+        let padding: CGFloat = 2.5
+        let innerRadius = max(4, outerRadius - 2)
+        let trackShape = RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
+        let thumbShape = RoundedRectangle(cornerRadius: innerRadius, style: .continuous)
+        let trackFill = palette.isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.048)
+
+        HStack(spacing: 2) {
+            ForEach(items) { item in
+                let isSelected = selection == item.value
+                Button {
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.84)) {
+                        selection = item.value
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if item.hasDot {
+                            Circle()
+                                .fill(palette.semantic(.p1).fg)
+                                .frame(width: 5, height: 5)
+                        }
+                        Text(item.title)
+                            .font(AppPalette.compactFont(weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? palette.inkPrimary : palette.inkMuted)
+                            .lineLimit(1)
+                        if let count = item.count {
+                            Text("\(count)")
+                                .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
+                                .foregroundStyle(isSelected ? palette.textAccent : palette.inkTertiary)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: max(20, height - padding * 2))
+                    .background {
+                        if isSelected {
+                            thumbShape
+                                .fill(palette.isDark ? palette.elevated : Color.white)
+                                .overlay(
+                                    thumbShape.strokeBorder(
+                                        palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06),
+                                        lineWidth: 0.75
+                                    )
+                                )
+                                .shadow(
+                                    color: Color.black.opacity(palette.isDark ? 0.34 : 0.07),
+                                    radius: 2.5,
+                                    x: 0,
+                                    y: 1
+                                )
+                                .matchedGeometryEffect(id: "segThumb", in: namespace)
+                        }
+                    }
+                    .contentShape(thumbShape)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(padding)
+        .frame(height: height)
+        .background(trackFill, in: trackShape)
+        .overlay(trackShape.strokeBorder(palette.borderSubtle, lineWidth: 0.75))
+        .fixedSize(horizontal: true, vertical: true)
+    }
+}
+
+// MARK: - Persistent 3-state Appearance Control (System / Light / Dark — 30pt, concentric radius)
+struct AppearanceSegmentedControl: View {
+    @Environment(\.palette) private var palette
+    let appearance: AppAppearance
+    let onSelect: (AppAppearance) -> Void
+    @Namespace private var namespace
+
+    var body: some View {
+        let padding: CGFloat = 2.5
+        let outerRadius = AppPalette.toolbarControlRadius
+        let innerRadius = max(4, outerRadius - 2)
+        let trackShape = RoundedRectangle(cornerRadius: outerRadius, style: .continuous)
+        let thumbShape = RoundedRectangle(cornerRadius: innerRadius, style: .continuous)
+        let trackFill = palette.isDark ? Color.white.opacity(0.055) : Color.black.opacity(0.045)
+
+        HStack(spacing: 2) {
+            ForEach(AppAppearance.allCases) { mode in
+                let isSelected = appearance == mode
+                Button {
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.84)) {
+                        onSelect(mode)
+                    }
+                } label: {
+                    Image(systemName: mode.iconName)
+                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? palette.textAccent : palette.inkMuted)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: AppPalette.toolbarControlHeight - padding * 2)
+                        .background {
+                            if isSelected {
+                                thumbShape
+                                    .fill(palette.isDark ? palette.elevated : Color.white)
+                                    .overlay(
+                                        thumbShape.strokeBorder(
+                                            palette.isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.06),
+                                            lineWidth: 0.75
+                                        )
+                                    )
+                                    .shadow(
+                                        color: Color.black.opacity(palette.isDark ? 0.32 : 0.06),
+                                        radius: 2,
+                                        x: 0,
+                                        y: 1
+                                    )
+                                    .matchedGeometryEffect(id: "appThumb", in: namespace)
+                            }
+                        }
+                        .contentShape(thumbShape)
+                }
+                .buttonStyle(.plain)
+                .help("外观：\(mode.labelZh) (⌘⇧L 切换浅色/深色)")
+                .accessibilityLabel("外观：\(mode.labelZh)")
+                .accessibilityIdentifier("appearance.\(mode.rawValue)")
+            }
+        }
+        .padding(padding)
+        .frame(height: AppPalette.toolbarControlHeight)
+        .background(trackFill, in: trackShape)
+        .overlay(trackShape.strokeBorder(palette.borderSubtle, lineWidth: 0.75))
     }
 }

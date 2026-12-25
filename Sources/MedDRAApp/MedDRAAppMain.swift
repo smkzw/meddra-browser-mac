@@ -20,7 +20,11 @@ struct MedDRAAppMain: App {
         .commands {
             CommandGroup(replacing: .appSettings) {
                 Button("设置…") {
-                    appState.openRootSheet(.settings)
+                    if appState.activeReader != nil {
+                        appState.switchWorkspace(to: .settings)
+                    } else {
+                        appState.openRootSheet(.settings)
+                    }
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
@@ -46,14 +50,14 @@ struct MedDRAAppMain: App {
 
                 Divider()
 
-                Button(appState.showBrowseSidebar ? "折叠左侧边栏" : "展开左侧边栏") {
+                Button(appState.showBrowseSidebar ? "折叠树边栏" : "展开树边栏") {
                     withAnimation(.easeOut(duration: 0.16)) {
                         appState.showBrowseSidebar.toggle()
                         appState.savePreferences()
                     }
                 }
                 .keyboardShortcut("s", modifiers: [.option, .command])
-                .disabled(appState.activeReader == nil || appState.activeTab != .browse)
+                .disabled(appState.activeReader == nil || appState.activeTab != .search || appState.lookupSubTab == .search)
 
                 Button(isInspectorShown ? "折叠右侧检查器" : "展开右侧检查器") {
                     if appState.activeTab == .coding {
@@ -85,6 +89,7 @@ struct MedDRAAppMain: App {
 
                 Button("聚焦临床检索") {
                     appState.switchWorkspace(to: .search)
+                    appState.setLookupSubTab(.search)
                     appState.focusSearchToken += 1
                 }
                 .keyboardShortcut("f", modifiers: .command)
@@ -98,26 +103,40 @@ struct MedDRAAppMain: App {
 
                 Divider()
 
-                Button("临床检索") { appState.switchWorkspace(to: .search) }
+                Button("查阅") { appState.switchWorkspace(to: .search) }
                     .keyboardShortcut("1", modifiers: .command)
                     .disabled(appState.activeReader == nil)
-                Button("层级与 SMQ") { appState.switchWorkspace(to: .browse) }
+                Button("快捷编码") { appState.switchWorkspace(to: .quickCode) }
                     .keyboardShortcut("2", modifiers: .command)
                     .disabled(appState.activeReader == nil)
                 Button("批量编码") { appState.switchWorkspace(to: .coding) }
                     .keyboardShortcut("3", modifiers: .command)
                     .disabled(appState.activeReader == nil)
+                Button("编码审核") { appState.switchWorkspace(to: .audit) }
+                    .keyboardShortcut("4", modifiers: .command)
+                    .disabled(appState.activeReader == nil)
+                Button("决策库") { appState.switchWorkspace(to: .decisions) }
+                    .keyboardShortcut("5", modifiers: .command)
+                    .disabled(appState.activeReader == nil)
+                Button("设置") {
+                    if appState.activeReader != nil {
+                        appState.switchWorkspace(to: .settings)
+                    } else {
+                        appState.openRootSheet(.settings)
+                    }
+                }
+                .keyboardShortcut("6", modifiers: .command)
 
                 Divider()
 
                 Button("收藏夹") {
                     appState.openRootSheet(.binAndHistory, binTab: .bin)
                 }
-                .keyboardShortcut("4", modifiers: .command)
+                .keyboardShortcut("b", modifiers: .command)
                 Button("操作历史") {
                     appState.openRootSheet(.binAndHistory, binTab: .history)
                 }
-                .keyboardShortcut("5", modifiers: .command)
+                .keyboardShortcut("h", modifiers: [.command, .shift])
             }
         }
     }

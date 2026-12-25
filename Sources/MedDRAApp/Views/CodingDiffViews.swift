@@ -92,7 +92,7 @@ struct CodingBaselineSummaryBar: View {
                 HStack(spacing: 4) {
                     Image(systemName: isChangesOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .font(.system(size: 11, weight: .semibold))
-                    Text("仅看变更与待审")
+                    Text("仅看变动与冲突")
                         .font(AppPalette.microFont(weight: isChangesOnly ? .semibold : .medium))
                         .lineLimit(1)
                 }
@@ -107,7 +107,7 @@ struct CodingBaselineSummaryBar: View {
                 .fixedSize(horizontal: true, vertical: false)
             }
             .buttonStyle(.plain)
-            .help("一键跳过已沿用项，仅保留变更、冲突、新增与待审行")
+            .help("跳过未变更沿用项，仅保留变动、冲突与新增行")
             .accessibilityIdentifier("coding.diff.changesOnlyToggle")
 
             SecondaryActionButton(
@@ -258,7 +258,7 @@ struct CodingDraftInheritedNoticeBar: View {
                     HStack(spacing: 4) {
                         Image(systemName: isChangesOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                             .font(.system(size: 11))
-                        Text("仅看变更与待审")
+                        Text("仅看变动与冲突")
                             .font(AppPalette.microFont(weight: isChangesOnly ? .semibold : .medium))
                     }
                     .foregroundStyle(isChangesOnly ? palette.primary : palette.inkBody)
@@ -505,10 +505,10 @@ struct BaselineInheritConfirmSheet: View {
             : "当前上轮基线已按受试者编号、编码域与事件锚点逐条对齐核验，请确认本次沿用范围及核验口径。"
         let scopeLine: String = {
             if !isSelectedScope {
-                return "· 本次范围：全量沿用未变更且仍为「待人工确认」的 \(allEligibleCount) 条记录（当前基线共 \(totalBaseline) 条）；"
+                return "· 本次范围：沿用未变更且未调整的 \(allEligibleCount) 条记录（当前基线共 \(totalBaseline) 条）；"
             }
             if ineligibleSelectedCount == 0 {
-                return "· 本次范围：已勾选的 \(selectedIDs.count) 条选中记录（均未变更且仍为「待人工确认」）；"
+                return "· 本次范围：已勾选的 \(selectedIDs.count) 条选中记录（均未变更且未调整）；"
             }
             return "· 本次范围：已勾选 \(selectedIDs.count) 条选中记录（其中 \(eligibleSelectedCount) 条符合沿用条件，\(ineligibleSelectedCount) 条不符合沿用条件）；"
         }()

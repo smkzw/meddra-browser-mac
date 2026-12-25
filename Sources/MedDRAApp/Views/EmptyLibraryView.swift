@@ -1,3 +1,4 @@
+import MedDRACore
 import SwiftUI
 
 struct EmptyLibraryView: View {
@@ -5,17 +6,33 @@ struct EmptyLibraryView: View {
     @Bindable var appState: AppState
 
     var body: some View {
-        VStack {
+        VStack(spacing: 0) {
+            // Persistent transparent header with always-visible light/dark toggle
+            PageHeader {
+                Color.clear.frame(width: 1, height: 1)
+            } trailing: {
+                HStack(spacing: 8) {
+                    AppearanceSegmentedControl(appearance: appState.appearance) { next in
+                        appState.setAppearance(next)
+                    }
+                    .frame(width: 108)
+                    GhostActionButton(icon: "gearshape", compact: false, help: "设置 (⌘,)") {
+                        appState.openRootSheet(.settings)
+                    }
+                }
+            }
+
             Spacer()
+
             GlassSurface(.card, cornerRadius: AppPalette.radiusLG, shadowEnabled: true) {
                 VStack(spacing: 18) {
                     BrandIconMark(size: 56)
 
                     VStack(spacing: 6) {
-                        Text("MedDRA 原生智能编码工作站")
+                        Text("MedDRA 智能编码")
                             .font(AppPalette.titleFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
-                        Text("本地只读解析 · 离线毫秒级检索 · 人工审阅确认机制")
+                        Text("本地词典离线检索与医学编码")
                             .font(AppPalette.bodyFont())
                             .foregroundStyle(palette.inkMuted)
                     }
@@ -29,17 +46,17 @@ struct EmptyLibraryView: View {
                                 Spacer()
                                 Text("\(Int(min(1, max(0, prog.fraction)) * 100))%")
                                     .font(AppPalette.codeFont(size: 12, weight: .semibold))
-                                    .foregroundStyle(palette.primary)
+                                    .foregroundStyle(palette.textAccent)
                             }
                             ProgressView(value: min(1, max(0, prog.fraction)))
                                 .progressViewStyle(.linear)
                                 .tint(palette.primary)
                             HStack {
-                                Text((appState.pendingRelease ?? appState.selectedRelease).map { "正在构建 MedDRA \($0.version) 映射索引，原词典目录保持只读。" } ?? "")
+                                Text((appState.pendingRelease ?? appState.selectedRelease).map { "正在准备 MedDRA \($0.version) 索引" } ?? "")
                                     .font(AppPalette.microFont())
                                     .foregroundStyle(palette.inkMuted)
                                 Spacer()
-                                SecondaryActionButton(title: "取消构建", compact: true) {
+                                SecondaryActionButton(title: "取消", compact: true) {
                                     appState.cancelBuild()
                                 }
                             }
@@ -52,9 +69,8 @@ struct EmptyLibraryView: View {
                         )
                     } else if appState.isScanning {
                         HStack(spacing: 10) {
-                            ProgressView()
-                                .controlSize(.small)
-                            Text("正在只读扫描本地 MedDRA 词典目录…")
+                            ProgressView().controlSize(.small)
+                            Text("正在扫描本地 MedDRA 词典目录…")
                                 .font(AppPalette.bodyFont())
                                 .foregroundStyle(palette.inkBody)
                         }
@@ -80,30 +96,30 @@ struct EmptyLibraryView: View {
 
                         if !appState.releases.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("已发现本地版本（点击载入）：")
+                                Text("已发现本地版本")
                                     .font(AppPalette.compactFont(weight: .medium))
                                     .foregroundStyle(palette.inkMuted)
                                 ForEach(appState.releases, id: \.sourceSignature) { rel in
                                     Button {
                                         appState.selectRelease(rel)
                                     } label: {
-                                        HStack {
+                                        HStack(spacing: 8) {
                                             Image(systemName: "books.vertical.fill")
-                                                .foregroundStyle(palette.primary)
+                                                .foregroundStyle(palette.textAccent)
                                             Text("MedDRA \(rel.version)")
                                                 .font(AppPalette.bodyFont(weight: .semibold))
                                                 .foregroundStyle(palette.inkPrimary)
                                             SeverityBadge(
                                                 severity: rel.isBilingual ? .ok : .p3,
-                                                text: rel.isBilingual ? "中英双语" : "单语"
+                                                text: rel.languageDisplayLabel
                                             )
                                             Spacer()
                                             Text("载入")
                                                 .font(AppPalette.compactFont(weight: .medium))
-                                                .foregroundStyle(palette.primary)
+                                                .foregroundStyle(palette.textAccent)
                                         }
                                         .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
+                                        .padding(.vertical, 9)
                                         .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
@@ -115,28 +131,28 @@ struct EmptyLibraryView: View {
                             }
                         }
 
-                        // Single primary CTA per view
                         PrimaryActionButton(
-                            title: "选择本地 MedDRA 词典文件夹",
-                            icon: "folder.badge.plus"
+                            title: "选择本地词典文件夹",
+                            icon: "folder.badge.plus",
+                            form: true
                         ) {
                             appState.chooseDictionaryFolders()
                         }
                         .padding(.top, 4)
+                        .accessibilityIdentifier("welcome.chooseDictionary")
 
-                        Text("应用不自带 MedDRA 数据，运行时零联网；索引缓存独立保存在系统缓存目录，不会向词典原目录写入任何文件。")
+                        Text("不修改原始词典目录")
                             .font(AppPalette.microFont())
                             .foregroundStyle(palette.inkTertiary)
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: 460)
                     }
                 }
                 .padding(.horizontal, 36)
                 .padding(.vertical, 32)
-                .frame(width: 540)
+                .frame(width: 500)
             }
+
             Spacer()
         }
-        .padding(AppPalette.outerPadding)
+        .padding(.bottom, AppPalette.outerPadding)
     }
 }

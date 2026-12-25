@@ -19,6 +19,13 @@ enum AppAppearance: String, CaseIterable, Codable, Identifiable {
         case .dark: return .dark
         }
     }
+    var iconName: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.stars.fill"
+        }
+    }
 }
 
 enum TermLanguage: String, CaseIterable, Codable, Identifiable {
@@ -27,27 +34,106 @@ enum TermLanguage: String, CaseIterable, Codable, Identifiable {
     var labelZh: String {
         switch self {
         case .bilingual: return "双语"
-        case .zh: return "中"
-        case .en: return "英"
+        case .zh: return "中文"
+        case .en: return "英文"
         }
     }
 }
 
 enum WorkspaceTab: String, CaseIterable, Identifiable {
-    case search, browse, coding
+    case search, quickCode, coding, audit, decisions, settings
     var id: String { rawValue }
+    static var primaryTabs: [WorkspaceTab] { [.search, .quickCode, .coding, .audit, .decisions] }
     var labelZh: String {
         switch self {
-        case .search: return "临床检索"
-        case .browse: return "层级与 SMQ"
+        case .search: return "查阅"
+        case .quickCode: return "快捷编码"
         case .coding: return "批量编码"
+        case .audit: return "编码审核"
+        case .decisions: return "决策库"
+        case .settings: return "设置"
         }
     }
     var iconName: String {
         switch self {
         case .search: return "magnifyingglass"
-        case .browse: return "list.bullet.indent"
-        case .coding: return "tablecells.badge.ellipsis"
+        case .quickCode: return "bolt.fill"
+        case .coding: return "tablecells"
+        case .audit: return "checkmark.shield"
+        case .decisions: return "bookmark.square"
+        case .settings: return "gearshape"
+        }
+    }
+    var shortcutLabel: String {
+        switch self {
+        case .search: return "⌘1"
+        case .quickCode: return "⌘2"
+        case .coding: return "⌘3"
+        case .audit: return "⌘4"
+        case .decisions: return "⌘5"
+        case .settings: return "⌘6"
+        }
+    }
+}
+
+enum LookupSubTab: String, CaseIterable, Identifiable {
+    case search, tree, smq
+    var id: String { rawValue }
+    var labelZh: String {
+        switch self {
+        case .search: return "智能检索"
+        case .tree: return "5 级树"
+        case .smq: return "SMQ"
+        }
+    }
+}
+
+enum CodingStatusGroupFilter: String, CaseIterable, Identifiable {
+    case all, attention, matched, adjusted, queryOrIgnored
+    var id: String { rawValue }
+    var labelZh: String {
+        switch self {
+        case .all: return "全部"
+        case .attention: return "需关注"
+        case .matched: return "已匹配"
+        case .adjusted: return "已调整"
+        case .queryOrIgnored: return "待质疑·忽略"
+        }
+    }
+    func matches(_ status: CodingStatus) -> Bool {
+        switch self {
+        case .all: return true
+        case .attention: return status == .attention
+        case .matched: return status == .matched
+        case .adjusted: return status == .adjusted
+        case .queryOrIgnored: return status == .query || status == .ignored
+        }
+    }
+}
+
+enum AuditViewMode: String, CaseIterable, Identifiable {
+    case rowCheck, consistency, cutoffDiff
+    var id: String { rawValue }
+    var labelZh: String {
+        switch self {
+        case .rowCheck: return "逐行核查"
+        case .consistency: return "一致性核查"
+        case .cutoffDiff: return "切库对比"
+        }
+    }
+}
+
+enum AuditRiskFilter: String, CaseIterable, Identifiable {
+    case all, actionable, p0, p1, p2, ok
+    var id: String { rawValue }
+    var labelZh: String {
+        switch self {
+        case .all: return "全部"
+        case .actionable: return "需处理"
+        case .p0: return "P0 错码·非现行"
+        case .p1: return "P1 语义·漏拆"
+        case .p2: return "P2 歧义·仅PT"
+        case .ok: return "通过"
         }
     }
 }
@@ -91,19 +177,21 @@ enum ActiveRootSheet: String, Identifiable {
 }
 
 enum SettingsSectionTab: String, CaseIterable, Identifiable {
-    case dictionary, appearance, rules, privacy
+    case dictionary, ai, appearance, rules, privacy
     var id: String { rawValue }
     var labelZh: String {
         switch self {
-        case .dictionary: return "词典与缓存"
+        case .dictionary: return "词典目录"
+        case .ai: return "AI 兜底"
         case .appearance: return "外观与快捷键"
-        case .rules: return "临床规则检视"
-        case .privacy: return "隐私与关于"
+        case .rules: return "临床规则"
+        case .privacy: return "关于与隐私"
         }
     }
     var icon: String {
         switch self {
         case .dictionary: return "books.vertical"
+        case .ai: return "sparkles"
         case .appearance: return "paintbrush"
         case .rules: return "checklist"
         case .privacy: return "lock.shield"
@@ -134,7 +222,7 @@ enum CodingStatusFilter: String, CaseIterable, Identifiable {
     var labelZh: String {
         switch self {
         case .all: return "全部"
-        case .pending: return "待人工确认"
+        case .pending: return "需关注"
         case .accepted: return "人工接受"
         case .modified: return "人工改码"
         case .rejected: return "人工拒绝"
@@ -164,7 +252,7 @@ enum CodingRiskFilter: String, CaseIterable, Identifiable {
         case .crossSOC: return "跨 SOC 警示"
         case .nonCurrent: return "非当前 LLT"
         case .ambiguous: return "歧义 / 过度编码"
-        case .eligibleExact: return "可批量精确接受"
+        case .eligibleExact: return "可精确匹配"
         }
     }
 }

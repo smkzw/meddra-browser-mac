@@ -89,6 +89,10 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
         if let window = notification.object as? NSWindow { onLayoutChange?(window) }
     }
 
+    func windowDidEnterFullScreen(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { onLayoutChange?(window) }
+    }
+
     func windowDidExitFullScreen(_ notification: Notification) {
         if let window = notification.object as? NSWindow { onLayoutChange?(window) }
     }
@@ -198,6 +202,14 @@ struct WindowConfigurator: NSViewRepresentable {
         }
 
         func centerTrafficLights(in window: NSWindow) {
+            if !isAdjustingTrafficLights {
+                let isFS = window.styleMask.contains(.fullScreen)
+                MainActor.assumeIsolated {
+                    if self.appState.isFullScreen != isFS {
+                        self.appState.isFullScreen = isFS
+                    }
+                }
+            }
             guard !isAdjustingTrafficLights,
                   !window.styleMask.contains(.fullScreen),
                   let closeBtn = window.standardWindowButton(.closeButton),
@@ -228,6 +240,19 @@ struct WindowConfigurator: NSViewRepresentable {
                     btn.setFrameOrigin(newOrigin)
                 }
                 x += btn.frame.width + spacing
+            }
+
+            let closeFrame = titlebarView.convert(closeBtn.frame, to: nil)
+            let zoomFrame = titlebarView.convert(zoomBtn.frame, to: nil)
+            let midY = window.frame.height - closeFrame.midY
+            let trailingX = zoomFrame.maxX
+            MainActor.assumeIsolated {
+                if abs(self.appState.trafficLightMidY - midY) > 0.5 {
+                    self.appState.trafficLightMidY = midY
+                }
+                if abs(self.appState.trafficLightTrailingX - trailingX) > 0.5 {
+                    self.appState.trafficLightTrailingX = trailingX
+                }
             }
         }
 
@@ -301,16 +326,69 @@ struct WindowConfigurator: NSViewRepresentable {
             Self.didStartGUIVerifyRunner = true
 
             let state = appState
+            let allowNoDict = ProcessInfo.processInfo.environment["MEDDRA_GUI_ALLOW_NO_DICT"] == "1"
             Task { @MainActor in
                 // Wait until dictionary reader is active and initial layout renders
-                for _ in 0..<240 {
-                    if state.activeReader != nil && !state.isBuildingIndex { break }
-                    try? await Task.sleep(for: .milliseconds(250))
+                if !allowNoDict {
+                    for _ in 0..<240 {
+                        if state.activeReader != nil && !state.isBuildingIndex { break }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
                 }
                 try? await Task.sleep(for: .milliseconds(600))
 
                 @MainActor
                 func capture(to path: String, captureSheet: Bool = false) {
+                    if captureSheet, let sheet = window.attachedSheet, let frameView = window.contentView?.superview, let sheetView = sheet.contentView?.superview {
+                        frameView.layoutSubtreeIfNeeded()
+                        sheetView.layoutSubtreeIfNeeded()
+                        let bounds = frameView.bounds
+                        let sBounds = sheetView.bounds
+                        if let winRep = frameView.bitmapImageRepForCachingDisplay(in: bounds),
+                           let sheetRep = sheetView.bitmapImageRepForCachingDisplay(in: sBounds) {
+                            frameView.cacheDisplay(in: bounds, to: winRep)
+                            sheetView.cacheDisplay(in: sBounds, to: sheetRep)
+                            let scale = max(1, window.backingScaleFactor)
+                            if let composed = NSBitmapImageRep(
+                                bitmapDataPlanes: nil,
+                                pixelsWide: Int(round(bounds.width * scale)),
+                                pixelsHigh: Int(round(bounds.height * scale)),
+                                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+                            ) {
+                                composed.size = bounds.size
+                                NSGraphicsContext.saveGraphicsState()
+                                if let ctx = NSGraphicsContext(bitmapImageRep: composed) {
+                                    NSGraphicsContext.current = ctx
+                                    winRep.draw(in: bounds)
+                                    NSColor.black.withAlphaComponent(0.24).setFill()
+                                    bounds.fill()
+                                    let rect = NSRect(
+                                        x: sheet.frame.origin.x - window.frame.origin.x,
+                                        y: sheet.frame.origin.y - window.frame.origin.y,
+                                        width: sheet.frame.size.width,
+                                        height: sheet.frame.size.height
+                                    )
+                                    let pathShape = NSBezierPath(roundedRect: rect, xRadius: 12, yRadius: 12)
+                                    NSColor.windowBackgroundColor.setFill()
+                                    pathShape.fill()
+                                    NSGraphicsContext.saveGraphicsState()
+                                    pathShape.addClip()
+                                    sheetRep.draw(in: rect)
+                                    NSGraphicsContext.restoreGraphicsState()
+                                }
+                                NSGraphicsContext.restoreGraphicsState()
+                                if let data = composed.representation(using: .png, properties: [:]) {
+                                    let url = URL(fileURLWithPath: path)
+                                    try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                    try? data.write(to: url, options: .atomic)
+                                    print("VERIFY_CAPTURE status=0 mode=composite path=\(path)")
+                                    fflush(stdout)
+                                    return
+                                }
+                            }
+                        }
+                    }
                     let targetWin: NSWindow = (captureSheet ? (window.attachedSheet ?? window) : window)
                     let proc = Process()
                     proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -455,6 +533,88 @@ struct WindowConfigurator: NSViewRepresentable {
                             state.switchWorkspace(to: t)
                         }
                         try? await Task.sleep(for: .milliseconds(400))
+                        logState(label)
+                    case "set_lookup_subtab":
+                        if let raw = step["subtab"] as? String, let sub = LookupSubTab(rawValue: raw) {
+                            state.activeTab = .search
+                            state.setLookupSubTab(sub)
+                        }
+                        try? await Task.sleep(for: .milliseconds(450))
+                        logState(label)
+                    case "set_settings_section":
+                        if let raw = step["section"] as? String, let sec = SettingsSectionTab(rawValue: raw) {
+                            state.activeTab = .settings
+                            state.settingsSection = sec
+                        }
+                        try? await Task.sleep(for: .milliseconds(400))
+                        logState(label)
+                    case "run_quick":
+                        let text = step["text"] as? String ?? ""
+                        let domain = (step["domain"] as? String).flatMap(CodingType.init(rawValue:)) ?? .ae
+                        state.activeTab = .quickCode
+                        state.quickInputText = text
+                        state.quickDomain = domain
+                        state.isRunningQuick = true
+                        if let rows = try? await state.runQuick(text, domain: domain) {
+                            state.quickRows = rows
+                        }
+                        state.isRunningQuick = false
+                        try? await Task.sleep(for: .milliseconds(450))
+                        logState(label)
+                    case "set_coding_domain":
+                        if let raw = step["domain"] as? String {
+                            state.coding.selectDomain(raw == "ALL" ? nil : CodingType(rawValue: raw))
+                        }
+                        try? await Task.sleep(for: .milliseconds(350))
+                        logState(label)
+                    case "toggle_coding_llt":
+                        let contains = step["contains"] as? String ?? ""
+                        if let row = state.coding.filteredRowSummaries().first(where: { $0.rawTerm.contains(contains) }) ?? state.coding.filteredRowSummaries().first {
+                            state.toggleCodingLLTInspector(rowID: row.id)
+                        }
+                        try? await Task.sleep(for: .milliseconds(450))
+                        logState(label)
+                    case "double_click_coding_llt":
+                        let contains = step["contains"] as? String ?? ""
+                        if let row = state.coding.filteredRowSummaries().first(where: { $0.rawTerm.contains(contains) }),
+                           let code = row.llt?.code,
+                           let term = state.activeReader?.term(code: code, level: .llt) {
+                            state.coding.selectedTermID = row.id
+                            state.navigate(to: .term(term), from: .locateInTree)
+                        }
+                        try? await Task.sleep(for: .milliseconds(550))
+                        logState(label)
+                    case "start_audit_file":
+                        if let path = step["path"] as? String {
+                            let url = URL(fileURLWithPath: path)
+                            if let doc = try? ListingParser.parse(url: url) {
+                                state.activeTab = .audit
+                                state.auditSourceFilename = doc.sourceFilename
+                                try? await state.startAudit(document: doc)
+                                if let audit = state.audit {
+                                    state.auditResolutions = await audit.resolutions
+                                    state.auditConsistencyGroups = await audit.consistency()
+                                    state.auditSelectedRowID = audit.rows.first(where: { $0.risk != .ok })?.id ?? audit.rows.first?.id
+                                    state.auditRevision &+= 1
+                                }
+                            }
+                        }
+                        try? await Task.sleep(for: .milliseconds(550))
+                        logState(label)
+                    case "set_audit_mode":
+                        if let raw = step["mode"] as? String, let mode = AuditViewMode(rawValue: raw) {
+                            state.auditViewMode = mode
+                            if mode == .consistency, let audit = state.audit {
+                                state.auditConsistencyGroups = await audit.consistency()
+                            }
+                        }
+                        try? await Task.sleep(for: .milliseconds(400))
+                        logState(label)
+                    case "set_browse_view_mode":
+                        if let raw = step["mode"] as? String, let mode = BrowseGridViewMode(rawValue: raw) {
+                            state.browse.gridViewMode = mode
+                        }
+                        try? await Task.sleep(for: .milliseconds(350))
                         logState(label)
                     case "locate_large_soc":
                         if let reader = state.activeReader {
@@ -631,7 +791,7 @@ struct WindowConfigurator: NSViewRepresentable {
                         state.browse.smqQuery = step["query"] as? String ?? ""
                         if let reader = state.activeReader {
                             state.browse.reloadSMQList(reader: reader) { _ in
-                                if state.activeTab == .browse && state.browse.subMode == .smq {
+                                if state.activeTab == .search && state.lookupSubTab == .smq {
                                     state.syncInspectorForActiveWorkspace()
                                 }
                             }
@@ -753,13 +913,25 @@ struct WindowConfigurator: NSViewRepresentable {
                 let handled = MainActor.assumeIsolated { () -> Bool in
                     if appState.activeRootSheet != nil { appState.activeRootSheet = nil; return true }
                     if appState.coding.recodeTarget != nil { appState.coding.recodeTarget = nil; return true }
+                    if appState.quickRecodeTarget != nil { appState.quickRecodeTarget = nil; return true }
+                    if appState.auditRecodeTarget != nil { appState.auditRecodeTarget = nil; return true }
                     if appState.coding.showBatchAcceptSheet { appState.coding.showBatchAcceptSheet = false; return true }
                     if appState.coding.showBatchNoteSheet { appState.coding.showBatchNoteSheet = false; return true }
                     if appState.coding.showExportSummarySheet { appState.coding.showExportSummarySheet = false; return true }
                     if appState.coding.showTermMatchInheritSheet { appState.coding.showTermMatchInheritSheet = false; return true }
                     if appState.coding.showColumnMapper { appState.coding.cancelColumnMapper(); return true }
                     if appState.coding.draftMismatch != nil { appState.coding.draftMismatch = nil; return true }
-                    if appState.activeTab == .search, appState.search.mode == .clinical, !appState.search.query.isEmpty {
+                    if appState.activeTab == .coding, appState.coding.showEmbeddedInspector {
+                        withAnimation(.easeOut(duration: 0.14)) { appState.coding.showEmbeddedInspector = false }
+                        appState.coding.inspectorOwnerTermID = nil
+                        appState.coding.activeRowDetail = nil
+                        return true
+                    }
+                    if appState.activeTab == .audit, appState.auditSelectedRowID != nil {
+                        appState.auditSelectedRowID = nil
+                        return true
+                    }
+                    if appState.activeTab == .search, appState.lookupSubTab == .search, appState.search.mode == .clinical, !appState.search.query.isEmpty {
                         appState.clearClinicalSearch()
                         return true
                     }
@@ -808,13 +980,13 @@ struct WindowConfigurator: NSViewRepresentable {
                 MainActor.assumeIsolated { appState.moveSelection(delta: 1) }
                 return nil
             case 124: // Right Arrow (expand/enter in Browse tree)
-                let inBrowseTree = MainActor.assumeIsolated { appState.activeTab == .browse && appState.browse.subMode == .tree }
+                let inBrowseTree = MainActor.assumeIsolated { appState.activeTab == .search && appState.lookupSubTab == .tree }
                 if inBrowseTree {
                     MainActor.assumeIsolated { appState.handleBrowseArrowHorizontal(expand: true) }
                     return nil
                 }
             case 123: // Left Arrow (collapse/parent in Browse tree)
-                let inBrowseTree = MainActor.assumeIsolated { appState.activeTab == .browse && appState.browse.subMode == .tree }
+                let inBrowseTree = MainActor.assumeIsolated { appState.activeTab == .search && appState.lookupSubTab == .tree }
                 if inBrowseTree {
                     MainActor.assumeIsolated { appState.handleBrowseArrowHorizontal(expand: false) }
                     return nil
@@ -828,6 +1000,7 @@ struct WindowConfigurator: NSViewRepresentable {
             case "/":
                 MainActor.assumeIsolated {
                     appState.switchWorkspace(to: .search)
+                    appState.setLookupSubTab(.search)
                     appState.focusSearchToken += 1
                 }
                 return nil

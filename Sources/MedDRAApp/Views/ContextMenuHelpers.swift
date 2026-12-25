@@ -162,7 +162,7 @@ struct CodingRowContextMenu: View {
             }
             .disabled(isLocked)
         }
-        Button("人工改码…   E") {
+        Button("修改编码…   E") {
             appState.coding.recodeTarget = RecodeTarget(
                 termID: model.id,
                 rawTerm: model.rawTerm,
@@ -173,37 +173,37 @@ struct CodingRowContextMenu: View {
         }
         .disabled(isLocked)
 
-        Button("标记待质疑 / 复合拆分") {
+        Button("标记待质疑") {
             Task {
                 await appState.applyCodingDecision(
                     termID: model.id,
                     input: DecisionInput(
                         state: .querySplit,
-                        note: model.decision.note.isEmpty ? "待向研究者核查或拆分。" : model.decision.note
+                        note: model.decision.note.isEmpty ? "待核查或拆分。" : model.decision.note
                     ),
-                    toastMessage: "已标记待质疑/复合拆分"
+                    toastMessage: "已标记待质疑"
                 )
             }
         }
         .disabled(isLocked)
 
-        Button("人工拒绝   R") {
+        Button("忽略   R") {
             Task {
                 await appState.applyCodingDecision(
                     termID: model.id,
                     input: DecisionInput(state: .rejected, note: model.decision.note),
-                    toastMessage: "已标记人工拒绝"
+                    toastMessage: "已忽略"
                 )
             }
         }
         .disabled(isLocked)
 
-        Button("重置待人工确认   U") {
+        Button("清除人工决定   U") {
             Task {
                 await appState.applyCodingDecision(
                     termID: model.id,
                     input: DecisionInput(state: .pending, note: model.decision.note),
-                    toastMessage: "已重置为待人工确认"
+                    toastMessage: "已清除人工决定"
                 )
             }
         }

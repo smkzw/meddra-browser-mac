@@ -55,12 +55,12 @@ extension MatchChannel {
 extension ClinicalWarningType {
     var labelZh: String {
         switch self {
-        case .crossSOC: return "跨 SOC 警示"
-        case .compoundAE: return "复合不良事件"
+        case .crossSOC: return "跨 SOC"
+        case .compoundAE: return "复合事件"
         case .upcodingRisk: return "过度编码风险"
-        case .ambiguous: return "语义歧义需核对"
-        case .distinctPT: return "独立 PT 核对"
-        case .nonCurrentLLT: return "非当前 LLT"
+        case .ambiguous: return "同名歧义"
+        case .distinctPT: return "独立 PT"
+        case .nonCurrentLLT: return "非现行 LLT"
         }
     }
 
@@ -197,10 +197,10 @@ extension ReviewState {
 
     var shortLabelZh: String {
         switch self {
-        case .pending: return "待审"
-        case .accepted: return "已接受"
-        case .modified: return "已改码"
-        case .rejected: return "已拒绝"
+        case .pending: return "需关注"
+        case .accepted: return "已匹配"
+        case .modified: return "已调整"
+        case .rejected: return "已忽略"
         case .querySplit: return "待质疑"
         }
     }
@@ -395,14 +395,55 @@ extension SMQMatchSource {
     }
 }
 
+extension CodingStatus {
+    var severity: SeverityLevel {
+        switch self {
+        case .matched: return .ok
+        case .attention: return .p2
+        case .adjusted: return .p3
+        case .query: return .p1
+        case .ignored: return .p3
+        }
+    }
+}
+
+extension CodingRisk {
+    var severity: SeverityLevel {
+        switch self {
+        case .p0: return .p0
+        case .p1: return .p1
+        case .p2: return .p2
+        case .ok: return .ok
+        }
+    }
+
+    var labelZh: String {
+        switch self {
+        case .p0: return "P0"
+        case .p1: return "P1"
+        case .p2: return "P2"
+        case .ok: return "通过"
+        }
+    }
+}
+
+extension ConsistencyGroup.Kind {
+    var labelZh: String {
+        switch self {
+        case .differentCodes: return "同词异码"
+        case .differentTerms: return "同码异词"
+        }
+    }
+}
+
 extension ListingColumnRole {
     var labelZh: String {
         switch self {
-        case .recommendedTerm: return "推荐待编码"
-        case .requiresExplicitSelection: return "需手动确认"
-        case .existingCoding: return "已有编码参考"
-        case .privateField: return "隐私列已锁定"
-        case .metadata: return "推荐溯源"
+        case .recommendedTerm: return "原话列"
+        case .requiresExplicitSelection: return "待选列"
+        case .existingCoding: return "已有编码"
+        case .privateField: return "已跳过"
+        case .metadata: return "附带列"
         case .other: return "常规列"
         }
     }
@@ -412,7 +453,7 @@ extension ListingColumnRole {
         case .recommendedTerm: return .ok
         case .requiresExplicitSelection: return .p2
         case .existingCoding: return .p3
-        case .privateField: return .p1
+        case .privateField: return nil
         case .metadata: return .p3
         case .other: return nil
         }
@@ -562,7 +603,7 @@ extension DictionaryConflictReason {
                 let nameSuffix = currentPTName.flatMap { $0.isEmpty ? nil : "（\($0)）" } ?? ""
                 return "父级 PT 变更：\(String(prevPT)) → \(String(curPT))\(nameSuffix)"
             }
-            return "上轮 LLT 的父级 PT 在当前词典中已变更，须人工复核"
+            return "上轮 LLT 的父级 PT 已变更"
         }
     }
 }
@@ -571,7 +612,7 @@ extension DiffFilter {
     var labelZh: String {
         switch self {
         case .all: return "全部"
-        case .changesOnly: return "仅看变更与待审"
+        case .changesOnly: return "仅看变动与冲突"
         case .unchangedInherited: return "未变更可沿用"
         case .added: return "本轮新增"
         case .modifiedVerbatim: return "原话/字段变更"
@@ -597,5 +638,23 @@ enum CodingDiffFieldLabels {
         case "NOTE": return "复合事件缺少有效改码依据"
         default: return key
         }
+    }
+}
+
+enum CodingSourceDisplay {
+    static func label(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains("区分大小写") || trimmed.contains("完全匹配") || trimmed.contains("完全一致") {
+            return "精确匹配"
+        }
+        if trimmed.contains("包含匹配") || trimmed.contains("原话覆盖") {
+            return "包含匹配"
+        }
+        if let semi = trimmed.firstIndex(where: { $0 == "；" || $0 == ";" }) {
+            let head = String(trimmed[..<semi]).trimmingCharacters(in: .whitespaces)
+            return head.isEmpty ? trimmed : head
+        }
+        return trimmed
     }
 }
