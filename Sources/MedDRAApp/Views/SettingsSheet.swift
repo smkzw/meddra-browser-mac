@@ -451,7 +451,7 @@ struct SettingsSheet: View {
                         Text("MedDRA 智能编码工作站")
                             .font(AppPalette.titleFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
-                        Text("macOS 原生医学编码桌面工作站 · 支持 macOS 14 及以上版本 · 2.0")
+                        Text("macOS 原生医学编码桌面工作站 · 支持 macOS 14 及以上版本 · 2.1")
                             .font(AppPalette.compactFont())
                             .foregroundStyle(palette.inkMuted)
                     }
@@ -466,6 +466,7 @@ struct SettingsSheet: View {
                         Text("· 对已授权的本地 MedDRA 词典目录严格只读；索引缓存独立保存在系统缓存目录。")
                         Text("· 自由检索词历史仅保存在当前内存会话中，关闭应用即清空，绝不写入本地配置；收藏夹仅存词典术语与 SMQ 代码。")
                         Text("· 导入的 Data Listing 在内存解析并自动丢弃已识别的姓名、出生日期、证件、电话、邮箱、地址等隐私列，不自动落盘。")
+                        Text("· 支持切库比对上轮正式编码清单或受控草稿，仅沿用未变更且现行有效的签核记录；正式导出附带受试者号、编码域、起止日期、严重性与分级等标准列，便于导入 WHODrug 工作站做合并用药交叉核查。")
                         Text("· 所有搜索推荐、临床同义规则与批量建议仅供辅助核查，不能替代医学专家人工审阅确认。")
                         Text("· Windows 便携用户可继续沿用 v0.3.3 Release。")
                     }

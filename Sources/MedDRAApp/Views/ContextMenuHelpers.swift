@@ -123,6 +123,28 @@ struct CodingRowContextMenu: View {
     let isLocked: Bool
 
     var body: some View {
+        if appState.coding.diffSummary != nil,
+           appState.coding.diffs[model.id]?.category == .unchangedInherited,
+           model.decision.state == .pending {
+            Button("沿用上轮签核") {
+                Task { @MainActor in
+                    do {
+                        let count = try await appState.applyInheritedDecisions(termIDs: [model.id])
+                        appState.showToast("已沿用 \(count) 条上轮签核编码", severity: .ok)
+                    } catch {
+                        appState.coding.diagnosticBanner = (
+                            title: "沿用上轮签核失败",
+                            detail: error.localizedDescription,
+                            severity: .p1
+                        )
+                        appState.showToast(error.localizedDescription, severity: .p0)
+                    }
+                }
+            }
+            .disabled(isLocked || appState.coding.isBaselineBusy)
+            Divider()
+        }
+
         if !model.isCompound,
            !model.isNonCurrent,
            let top = model.topHit,

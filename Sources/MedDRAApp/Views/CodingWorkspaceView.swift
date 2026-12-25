@@ -112,6 +112,12 @@ struct CodingWorkspaceView: View {
                 .preferredColorScheme(appState.preferredColorScheme)
                 .sheetToastOverlay(appState: appState)
         }
+        .sheet(isPresented: $appState.coding.showTermMatchInheritSheet) {
+            TermMatchInheritConfirmSheet(appState: appState)
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
+        }
         .sheet(item: $appState.coding.draftMismatch) { ctx in
             DraftMismatchSheet(appState: appState, context: ctx)
                 .environment(\.palette, palette)
@@ -264,6 +270,7 @@ struct CodingWorkspaceView: View {
                                         Task { await appState.reopenColumnMapperFromFile() }
                                     }
                                 }
+                                baselineImportButton(isLocked: isLocked, compactTitle: false)
                                 suggestButton(canExportPrimary: canExportPrimary, isLocked: isLocked)
                                 SecondaryActionButton(
                                     title: "批量精确 (\(summary.eligibleExact))",
@@ -276,12 +283,18 @@ struct CodingWorkspaceView: View {
                                 SecondaryActionButton(title: "保存草稿", icon: "square.and.arrow.down.on.square", compact: true) {
                                     appState.saveDraftPack()
                                 }
-                                moreActionsMenu(summary: summary, isLocked: isLocked, includeCompactItems: false)
+                                moreActionsMenu(summary: summary, isLocked: isLocked, tier: .full)
                                 exportButton(summary: summary, canExportPrimary: canExportPrimary, isLocked: isLocked)
                             }
                             HStack(spacing: 6) {
+                                baselineImportButton(isLocked: isLocked, compactTitle: true)
                                 suggestButton(canExportPrimary: canExportPrimary, isLocked: isLocked)
-                                moreActionsMenu(summary: summary, isLocked: isLocked, includeCompactItems: true)
+                                moreActionsMenu(summary: summary, isLocked: isLocked, tier: .medium)
+                                exportButton(summary: summary, canExportPrimary: canExportPrimary, isLocked: isLocked, compactTitle: true)
+                            }
+                            HStack(spacing: 6) {
+                                suggestButton(canExportPrimary: canExportPrimary, isLocked: isLocked)
+                                moreActionsMenu(summary: summary, isLocked: isLocked, tier: .compact)
                                 exportButton(summary: summary, canExportPrimary: canExportPrimary, isLocked: isLocked, compactTitle: true)
                             }
                         }
@@ -321,6 +334,17 @@ struct CodingWorkspaceView: View {
                     }
                 }
                 .padding(12)
+            }
+
+            if let diffSummary = appState.coding.diffSummary {
+                CodingBaselineSummaryBar(
+                    appState: appState,
+                    diffSummary: diffSummary,
+                    boundVersion: boundVersion,
+                    isLocked: isLocked
+                )
+            } else if !appState.coding.baselineDismissed && appState.coding.inheritedDecisionCount > 0 {
+                CodingDraftInheritedNoticeBar(appState: appState)
             }
 
             // Pure Opaque High-Density Coding Review Table
@@ -431,11 +455,59 @@ struct CodingWorkspaceView: View {
         }
     }
 
-    private func moreActionsMenu(summary: CodingSummary, isLocked: Bool, includeCompactItems: Bool) -> some View {
+    private enum MoreMenuTier {
+        case full, medium, compact
+    }
+
+    private func baselineImportButton(isLocked: Bool, compactTitle: Bool) -> some View {
+        let busy = appState.coding.isComparingBaseline
+        let disabled = isLocked || appState.coding.isBaselineBusy
+        let hasBaseline = appState.coding.diffSummary != nil
+        let title: String = {
+            if busy { return "比对中…" }
+            if compactTitle { return hasBaseline ? "更换基线" : "导入基线" }
+            return hasBaseline ? "更换基线" : "导入上轮基线"
+        }()
+        let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
+        return Button {
+            appState.chooseBaselineFile()
+        } label: {
+            HStack(spacing: 4.5) {
+                if busy {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.system(size: 11, weight: .medium))
+                }
+                Text(title)
+                    .font(AppPalette.compactFont(weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(palette.inkPrimary.opacity(disabled ? 0.42 : 1.0))
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .background(palette.dataSurface, in: shape)
+            .overlay(shape.strokeBorder(disabled ? palette.borderSubtle : palette.borderStrong, lineWidth: 0.85))
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help("选择上一轮正式编码 CSV 或受控草稿，执行切库比对")
+        .accessibilityIdentifier("coding.importBaseline")
+    }
+
+    private func moreActionsMenu(summary: CodingSummary, isLocked: Bool, tier: MoreMenuTier) -> some View {
         CleanDropdownButton {
-            if includeCompactItems {
+            if tier != .full {
                 if appState.coding.lastListingURL != nil {
                     Button("重配列映射…") { Task { await appState.reopenColumnMapperFromFile() } }
+                }
+                if tier == .compact {
+                    Button(appState.coding.diffSummary == nil ? "导入上轮基线（切库比对）…" : "更换上轮基线（切库比对）…") {
+                        appState.chooseBaselineFile()
+                    }
+                    .disabled(isLocked || appState.coding.isBaselineBusy)
                 }
                 Button("批量精确接受 (\(summary.eligibleExact))") {
                     appState.coding.showBatchAcceptSheet = true
@@ -444,6 +516,17 @@ struct CodingWorkspaceView: View {
                 Button("保存草稿包…") { appState.saveDraftPack() }
                 Divider()
             }
+            Button(appState.coding.diffSummary == nil ? "导入上轮基线（切库比对）…" : "更换上轮基线（切库比对）…") {
+                appState.chooseBaselineFile()
+            }
+            .disabled(isLocked || appState.coding.isBaselineBusy)
+            if appState.coding.diffSummary != nil {
+                Button("清除当前基线视图") {
+                    appState.clearBaselineComparison()
+                }
+                .disabled(appState.coding.isBaselineBusy)
+            }
+            Divider()
             Button("载入审阅草稿包…") { appState.openDraftPack() }
             Button("打开导出核对弹窗…") { appState.coding.showExportSummarySheet = true }
                 .disabled(isLocked)
@@ -796,6 +879,14 @@ struct CodingWorkspaceView: View {
                     Task { await appState.executeBatchAcceptExact(termIDs: Array(appState.coding.selectedRowIDs)) }
                 }
                 .disabled(isLocked)
+                if appState.coding.diffSummary != nil {
+                    SecondaryActionButton(title: "沿用选中项", icon: "checkmark.shield", compact: true, tint: palette.semantic(.ok).fg) {
+                        appState.runApplySelectedInheritedDecisions()
+                    }
+                    .disabled(isLocked || appState.coding.isBaselineBusy)
+                    .help("仅对所选「未变更可沿用」且待审的记录执行沿用，混入其他记录将整批拒绝")
+                    .accessibilityIdentifier("coding.batch.applyInherited")
+                }
                 SecondaryActionButton(title: "待质疑/拆分", icon: "exclamationmark.bubble", compact: true) {
                     Task { await appState.applyBatchDecisionToSelected(state: .querySplit, note: "批量标记待质疑或复合拆分。") }
                 }
@@ -951,6 +1042,8 @@ struct CodingWorkspaceView: View {
         let sigShort = appState.coding.boundDictionary.map { String($0.sourceSignature.prefix(12)) } ?? ""
         let codedCount = (summary?.accepted ?? 0) + (summary?.modified ?? 0)
         let pendingCount = summary?.pending ?? 0
+        let inheritedCount = appState.coding.inheritedDecisionCount
+        let hasSubjectID = appState.coding.hasSubjectIDValues
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
@@ -967,19 +1060,57 @@ struct CodingWorkspaceView: View {
                     exportInfoRow("源文件", appState.coding.sourceFilename)
                     exportInfoRow("绑定词典版本", "MedDRA \(ver)（索引签名 \(sigShort)…）")
                     exportInfoRow("唯一术语 / 出现位置", "\(summary?.totalTerms ?? 0) 条 / \(summary?.occurrenceCount ?? 0) 处")
+                    if inheritedCount > 0 {
+                        exportInfoRow("沿用上轮签核", "\(inheritedCount) 条唯一术语（正式清单标注「沿用上轮签核」）")
+                    }
                     Divider().overlay(palette.borderSubtle)
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         SeverityBadge(severity: .ok, text: "已接受 \(summary?.accepted ?? 0)")
                         SeverityBadge(severity: .p3, text: "已改码 \(summary?.modified ?? 0)")
+                        if inheritedCount > 0 {
+                            SeverityBadge(severity: .ok, text: "含沿用 \(inheritedCount)", icon: "checkmark.shield.fill")
+                        }
                         SeverityBadge(severity: .p0, text: "待质疑 \(summary?.querySplit ?? 0)")
                         SeverityBadge(severity: .p1, text: "已拒绝 \(summary?.rejected ?? 0)")
                         SeverityBadge(severity: .p2, text: "待审 \(pendingCount)")
                     }
-                    Text("已启用 CSV 公式中和：以 = / + / - / @ / TAB / CR 开头的单元格自动前置单引号；所有来源行号保持源表原始行号。")
+                    Text("已启用 CSV 公式中和（= / + / - / @ / TAB / CR 前置单引号），来源行号保持原表行号。")
                         .font(AppPalette.microFont())
                         .foregroundStyle(palette.inkMuted)
+                        .lineLimit(1)
                 }
                 .padding(12)
+            }
+
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.semantic(.p3).fg)
+                    .padding(.top, 1)
+                Text("跨工作站核查标准列：正式编码清单已包含受试者号、域类型（区分 AE / MH / SH / PR 等）、起止日期、严重性（SAE）、严重程度分级与因果关系等标准列，可直接导入 WHODrug 工作站开展 AE 与合并用药交叉医学核查。")
+                    .font(AppPalette.compactFont())
+                    .foregroundStyle(palette.inkBody)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.semantic(.p3).bg, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous).strokeBorder(palette.semantic(.p3).border, lineWidth: 0.85))
+
+            if !hasSubjectID {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .foregroundStyle(palette.semantic(.p2).fg)
+                        .padding(.top, 1)
+                    Text("未检测到受试者编号列，导出仍完整可用，但跨表按受试者关联用药需含受试者编号。")
+                        .font(AppPalette.compactFont(weight: .medium))
+                        .foregroundStyle(palette.semantic(.p2).fg)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.semantic(.p2).bg, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous).strokeBorder(palette.semantic(.p2).border, lineWidth: 0.85))
             }
 
             if pendingCount > 0 {
@@ -1012,7 +1143,7 @@ struct CodingWorkspaceView: View {
             }
         }
         .padding(20)
-        .frame(width: 600)
+        .frame(width: 640)
         .background(palette.canvas)
     }
 
@@ -1071,6 +1202,8 @@ private struct CodingRowView: View {
         let isExpanded = appState.coding.expandedOccurrenceIDs.contains(model.id)
         let compound = model.suggestion?.compoundAlert
         let blockDefaultSingleCode = model.isCompound && model.decision.state != .modified
+        let diff = appState.coding.diffs[model.id]
+        let diffInfo = appState.coding.diffDisplayInfos[model.id]
         let rowBg: Color = zebra ? palette.dataSubtle.opacity(0.42) : palette.dataSurface
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -1087,7 +1220,7 @@ private struct CodingRowView: View {
                 .padding(.top, 2)
                 .accessibilityIdentifier("coding.checkbox.\(model.id)")
 
-                // Status badge
+                // Status badge + baseline inheritance / diff classification pill
                 VStack(alignment: .leading, spacing: 4) {
                     SeverityBadge(
                         severity: model.decision.state.severity,
@@ -1096,6 +1229,18 @@ private struct CodingRowView: View {
                     )
                     if model.isCompound {
                         SeverityBadge(severity: .p0, text: "复合待拆", icon: "exclamationmark.triangle.fill")
+                    }
+                    if model.decision.inheritedFromBaseline {
+                        let sourceTip = "沿用自《\(model.decision.baselineSourceName ?? "上轮基线")》" +
+                            (model.decision.baselineDictionaryVersion.map { "（MedDRA \($0)）" } ?? "")
+                        SeverityBadge(severity: .ok, text: "沿用签核", icon: "checkmark.shield.fill")
+                            .help(sourceTip)
+                    } else if let diff {
+                        SeverityBadge(
+                            severity: diff.category.severity,
+                            text: diff.category.compactBadgeZh,
+                            icon: diff.category.iconName
+                        )
                     }
                 }
                 .frame(width: compact ? 70 : w.status, alignment: .leading)
@@ -1143,6 +1288,37 @@ private struct CodingRowView: View {
                                 .font(.system(size: 10))
                                 .foregroundStyle(palette.inkMuted)
                                 .help("审阅备注：\(model.decision.note)")
+                        }
+                    }
+                    if model.decision.inheritedFromBaseline {
+                        let verText = model.decision.baselineDictionaryVersion.map { " · v\($0)" } ?? ""
+                        HStack(spacing: 5) {
+                            Text("沿用上轮签核\(verText)")
+                                .font(AppPalette.microFont(weight: .medium))
+                                .foregroundStyle(palette.semantic(.ok).fg)
+                                .fixedSize(horizontal: true, vertical: false)
+                            if !model.decision.note.isEmpty && model.decision.note != "沿用上轮签核" {
+                                Text(model.decision.note)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(palette.inkMuted)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .help("审阅依据：\(model.decision.note)")
+                            }
+                        }
+                    } else if let diff {
+                        if diff.category == .unchangedInherited,
+                           model.decision.state == .pending,
+                           let prevLLT = diff.previousLLTCode {
+                            Text("未变更 · 可沿用上轮 LLT \(String(prevLLT))")
+                                .font(AppPalette.codeFont(size: 10.5, weight: .medium))
+                                .foregroundStyle(palette.semantic(.ok).fg)
+                                .lineLimit(1)
+                        } else if diff.category == .added && diff.inheritedOccurrenceCount == 0 {
+                            Text("本轮新增 · 上轮基线未出现")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(palette.semantic(.p3).fg)
+                                .lineLimit(1)
                         }
                     }
                 }
@@ -1352,6 +1528,17 @@ private struct CodingRowView: View {
             .accessibilityIdentifier("coding.row.\(model.rawTerm)")
             .contextMenu {
                 CodingRowContextMenu(appState: appState, model: model, isLocked: isLocked)
+            }
+
+            // Incremental cutoff diff detail strip (conflicts, verbatim/field changes, partial additions)
+            if let diff, CodingDiffDetailStrip.shouldShow(for: model, diff: diff) {
+                CodingDiffDetailStrip(
+                    model: model,
+                    diff: diff,
+                    info: diffInfo,
+                    language: appState.language,
+                    leadingIndent: compact ? 12 : (30 + w.status + 8)
+                )
             }
 
             // Interactive compound AE split candidates (adaptive grid prevents clipping in narrow view!)

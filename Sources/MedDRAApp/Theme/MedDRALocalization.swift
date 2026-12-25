@@ -449,3 +449,150 @@ enum ByteFormatterZh {
         return formatter.string(fromByteCount: bytes)
     }
 }
+
+// MARK: - v2.1 Incremental Cutoff Comparison Localization
+
+extension CodingDiffCategory {
+    var labelZh: String {
+        switch self {
+        case .unchangedInherited: return "未变更可沿用"
+        case .added: return "本轮新增"
+        case .modifiedVerbatim: return "原话/字段变更"
+        case .dictionaryConflict: return "词典升级冲突"
+        }
+    }
+
+    var compactBadgeZh: String {
+        switch self {
+        case .unchangedInherited: return "未变更"
+        case .added: return "本轮新增"
+        case .modifiedVerbatim: return "变更复核"
+        case .dictionaryConflict: return "词典冲突"
+        }
+    }
+
+    var severity: SeverityLevel {
+        switch self {
+        case .unchangedInherited: return .ok
+        case .added: return .p3
+        case .modifiedVerbatim: return .p2
+        case .dictionaryConflict: return .p0
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .unchangedInherited: return "checkmark.shield"
+        case .added: return "plus.circle.fill"
+        case .modifiedVerbatim: return "exclamationmark.circle.fill"
+        case .dictionaryConflict: return "exclamationmark.triangle.fill"
+        }
+    }
+}
+
+extension DiffMatchMode {
+    var badgeZh: String {
+        switch self {
+        case .recordMatched: return "按受试者/记录对齐"
+        case .termMatched: return "仅按术语对齐 · 缺受试者核验"
+        }
+    }
+
+    var compactBadgeZh: String {
+        switch self {
+        case .recordMatched: return "按记录对齐"
+        case .termMatched: return "仅按术语对齐"
+        }
+    }
+
+    var severity: SeverityLevel {
+        switch self {
+        case .recordMatched: return .ok
+        case .termMatched: return .p2
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .recordMatched: return "person.text.rectangle"
+        case .termMatched: return "exclamationmark.circle.fill"
+        }
+    }
+
+    var helpZh: String {
+        switch self {
+        case .recordMatched:
+            return "上轮基线包含受试者编号，已按受试者、编码域及事件编号逐条对齐核验"
+        case .termMatched:
+            return "上轮基线缺少受试者编号，仅按编码域与原词对齐，缺少受试者级核验依据，请重点核查"
+        }
+    }
+}
+
+extension DictionaryConflictReason {
+    var labelZh: String {
+        switch self {
+        case .missingLLT: return "上轮 LLT 在当前词典缺失"
+        case .nonCurrentLLT: return "上轮 LLT 已变为非现行"
+        case .parentPTChanged: return "父级 PT 已变更"
+        }
+    }
+
+    func detailZh(
+        previousLLT: UInt32?,
+        previousPT: UInt32?,
+        currentPT: UInt32?,
+        previousLLTName: String? = nil,
+        currentPTName: String? = nil
+    ) -> String {
+        let lltText = previousLLT.map { String($0) } ?? "—"
+        switch self {
+        case .missingLLT:
+            return "上轮 LLT \(lltText) 在当前词典缺失，禁止自动沿用"
+        case .nonCurrentLLT:
+            if let name = previousLLTName, !name.isEmpty {
+                return "上轮 LLT \(lltText)（\(name)）已变为非现行，禁止自动沿用"
+            }
+            return "上轮 LLT \(lltText) 已变为非现行，禁止自动沿用"
+        case .parentPTChanged:
+            if let prevPT = previousPT, let curPT = currentPT {
+                let nameSuffix = currentPTName.flatMap { $0.isEmpty ? nil : "（\($0)）" } ?? ""
+                return "父级 PT 变更：\(String(prevPT)) → \(String(curPT))\(nameSuffix)"
+            }
+            return "上轮 LLT 的父级 PT 在当前词典中已变更，须人工复核"
+        }
+    }
+}
+
+extension DiffFilter {
+    var labelZh: String {
+        switch self {
+        case .all: return "全部"
+        case .changesOnly: return "仅看变更与待审"
+        case .unchangedInherited: return "未变更可沿用"
+        case .added: return "本轮新增"
+        case .modifiedVerbatim: return "原话/字段变更"
+        case .dictionaryConflict: return "词典升级冲突"
+        }
+    }
+}
+
+enum CodingDiffFieldLabels {
+    static func labelZh(for key: String) -> String {
+        switch key {
+        case "VERBATIM": return "原始表述"
+        case "START_DATE": return "开始日期"
+        case "END_DATE": return "结束日期"
+        case "SERIOUS": return "严重性(SAE)"
+        case "SEVERITY": return "严重程度/分级"
+        case "RELATIONSHIP": return "药物因果关系"
+        case "PT_CODE": return "上轮 PT 待核验"
+        case "LLT_CODE": return "上轮存在多码冲突"
+        case "TERM_TYPE": return "编码域变更"
+        case "RECORD_ANCHOR": return "记录对齐不唯一"
+        case "DECISION": return "上轮审阅状态不一致"
+        case "NOTE": return "复合事件缺少有效改码依据"
+        default: return key
+        }
+    }
+}

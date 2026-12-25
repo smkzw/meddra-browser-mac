@@ -290,11 +290,15 @@ struct WindowConfigurator: NSViewRepresentable {
             startGUIVerifyRunnerIfConfigured(window: window)
         }
 
+        private static var didStartGUIVerifyRunner = false
+
         private func startGUIVerifyRunnerIfConfigured(window: NSWindow) {
-            guard let scriptPath = ProcessInfo.processInfo.environment["MEDDRA_GUI_VERIFY_SCRIPT"],
+            guard !Self.didStartGUIVerifyRunner,
+                  let scriptPath = ProcessInfo.processInfo.environment["MEDDRA_GUI_VERIFY_SCRIPT"],
                   !scriptPath.isEmpty,
                   let data = try? Data(contentsOf: URL(fileURLWithPath: scriptPath)),
                   let steps = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
+            Self.didStartGUIVerifyRunner = true
 
             let state = appState
             Task { @MainActor in
@@ -383,7 +387,8 @@ struct WindowConfigurator: NSViewRepresentable {
                     let sibParent = state.browse.showingLLTSiblingsParentPT?.codeText ?? "nil"
                     let topHitCode = state.search.response?.hits.first?.term.codeText ?? "nil"
                     let topHitName = state.search.response?.hits.first?.term.zh ?? "nil"
-                    print("VERIFY_STATE [\(label)] appearance=\(state.appearance.rawValue) tab=\(state.activeTab.rawValue) subMode=\(state.browse.subMode.rawValue) pathKey=\(pathKey) crumb=\(crumb) sibParent=\(sibParent) gridTotal=\(state.browse.gridPage?.total ?? 0) gridOffset=\(state.browse.gridOffset) smq=\(selSMQ) smqQuery='\(state.browse.smqQuery)' insp=\(inspDesc) topHit=\(topHitCode):\(topHitName) backStack=\(state.navigationBackStack.count) embeddedInsp=\(state.coding.showEmbeddedInspector) selRowLLT=\(selRowLLT) checked=\(state.coding.selectedRowIDs.count) hasSheet=\(window.attachedSheet != nil) rows=\(state.coding.pagedRows.count) totalRows=\(state.coding.totalFilteredRows) allFiltered=\(state.coding.allFilteredRowIDs().count) mapper=\(state.coding.showColumnMapper) pendingDoc='\(state.coding.document?.sourceFilename ?? "nil")' toast='\(state.toast?.message ?? "")' winW=\(Int(window.frame.width)) winH=\(Int(window.frame.height))")
+                    let ds: String = state.coding.diffSummary.map { "\($0.eligible):\($0.inherited):\($0.added):\($0.modifiedVerbatim):\($0.dictionaryConflict)" } ?? "nil"
+                    print("VERIFY_STATE [\(label)] appearance=\(state.appearance.rawValue) tab=\(state.activeTab.rawValue) subMode=\(state.browse.subMode.rawValue) pathKey=\(pathKey) crumb=\(crumb) sibParent=\(sibParent) gridTotal=\(state.browse.gridPage?.total ?? 0) gridOffset=\(state.browse.gridOffset) smq=\(selSMQ) smqQuery='\(state.browse.smqQuery)' insp=\(inspDesc) topHit=\(topHitCode):\(topHitName) backStack=\(state.navigationBackStack.count) embeddedInsp=\(state.coding.showEmbeddedInspector) selRowLLT=\(selRowLLT) checked=\(state.coding.selectedRowIDs.count) hasSheet=\(window.attachedSheet != nil) rows=\(state.coding.pagedRows.count) totalRows=\(state.coding.totalFilteredRows) allFiltered=\(state.coding.allFilteredRowIDs().count) mapper=\(state.coding.showColumnMapper) pendingDoc='\(state.coding.document?.sourceFilename ?? "nil")' diffFilter=\(state.coding.diffFilter.rawValue) diffSummary=\(ds) toast='\(state.toast?.message ?? "")' winW=\(Int(window.frame.width)) winH=\(Int(window.frame.height))")
                     fflush(stdout)
                 }
 
@@ -524,6 +529,50 @@ struct WindowConfigurator: NSViewRepresentable {
                         state.coding.currentPage = 0
                         await state.coding.loadCurrentPage(language: state.language)
                         try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 400))
+                        logState(label)
+                    case "compare_baseline":
+                        if let path = step["path"] as? String {
+                            do {
+                                _ = try await state.compareBaseline(url: URL(fileURLWithPath: path))
+                            } catch {
+                                state.coding.diagnosticBanner = (title: "导入上轮基线失败", detail: error.localizedDescription, severity: .p1)
+                            }
+                            try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 500))
+                        }
+                        logState(label)
+                    case "set_diff_filter":
+                        if let raw = step["filter"] as? String,
+                           let filter = DiffFilter(rawValue: raw) {
+                            await state.coding.setDiffFilter(filter, language: state.language)
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 400))
+                        logState(label)
+                    case "apply_inherited":
+                        let termIDs = step["termIDs"] as? [String]
+                        do {
+                            let count = try await state.applyInheritedDecisions(termIDs: termIDs)
+                            state.showToast("已沿用 \(count) 条上轮签核编码，已自动跳过变更与词典冲突项", severity: count > 0 ? .ok : .p2, duration: 3.2)
+                        } catch {
+                            state.coding.diagnosticBanner = (title: "沿用上轮签核失败", detail: error.localizedDescription, severity: .p1)
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 500))
+                        logState(label)
+                    case "clear_baseline":
+                        state.clearBaselineComparison()
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 350))
+                        logState(label)
+                    case "open_export_summary":
+                        state.coding.showExportSummarySheet = true
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
+                        logState(label)
+                    case "resize_window":
+                        if let w = step["width"] as? Double, let h = step["height"] as? Double {
+                            var frame = window.frame
+                            frame.size = NSSize(width: w, height: h)
+                            window.setFrame(frame, display: true)
+                            self.centerTrafficLights(in: window)
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 500))
                         logState(label)
                     case "open_external_url":
                         if let paths = step["paths"] as? [String], !paths.isEmpty {
@@ -707,6 +756,7 @@ struct WindowConfigurator: NSViewRepresentable {
                     if appState.coding.showBatchAcceptSheet { appState.coding.showBatchAcceptSheet = false; return true }
                     if appState.coding.showBatchNoteSheet { appState.coding.showBatchNoteSheet = false; return true }
                     if appState.coding.showExportSummarySheet { appState.coding.showExportSummarySheet = false; return true }
+                    if appState.coding.showTermMatchInheritSheet { appState.coding.showTermMatchInheritSheet = false; return true }
                     if appState.coding.showColumnMapper { appState.coding.cancelColumnMapper(); return true }
                     if appState.coding.draftMismatch != nil { appState.coding.draftMismatch = nil; return true }
                     if appState.activeTab == .search, appState.search.mode == .clinical, !appState.search.query.isEmpty {

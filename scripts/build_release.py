@@ -13,6 +13,8 @@ from dmg_layout import layout
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
 NAME = 'MedDRA Browser Mac.app'
+VERSION = '2.1.0'
+BUILD_NUMBER = '3'
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 def run(*args, **kwargs):
@@ -70,7 +72,7 @@ def write_bundle_metadata(app):
     info = dict(CFBundleDevelopmentRegion='zh_CN', CFBundleLocalizations=['zh_CN', 'en'],
                 CFBundleExecutable='MedDRAApp', CFBundleIdentifier='com.smkzw.meddra-browser-mac',
                 CFBundleName='MedDRA Browser Mac', CFBundleDisplayName='MedDRA 智能编码',
-                CFBundlePackageType='APPL', CFBundleShortVersionString='2.0.0', CFBundleVersion='2',
+                CFBundlePackageType='APPL', CFBundleShortVersionString=VERSION, CFBundleVersion=BUILD_NUMBER,
                 LSMinimumSystemVersion='14.0', NSHighResolutionCapable=True, CFBundleIconFile='AppIcon', CFBundleIconName='AppIcon',
                 CFBundleDocumentTypes=[dict(CFBundleTypeName='Clinical Listing and MedDRA Draft',
                     CFBundleTypeRole='Viewer', LSHandlerRank='Alternate', CFBundleTypeExtensions=['xlsx','xlsm','csv','tsv','meddra-draft.json','json'])])
@@ -112,7 +114,7 @@ def build(arch):
         for file in ('background.html', 'guide.html', 'tokens.css'):
             shutil.copy2(ROOT / 'scripts/dmg' / file, work / file)
         bg = work / 'background.html'
-        bg.write_text(bg.read_text().replace('{{layout}}','').replace('{{meta}}', f'2.0.0 · {arch} · macOS 14+'))
+        bg.write_text(bg.read_text().replace('{{layout}}','').replace('{{meta}}', f'{VERSION} · {arch} · macOS 14+'))
         guide = work / 'guide.html'
         guide.write_text(guide.read_text().replace('/Applications/MedDRA 智能编码.app','/Applications/MedDRA Browser Mac.app').replace('{{background}}', (stage / '.background/background.png').as_uri()).replace('{{icon}}', icon.as_uri()))
         (stage / '.background').mkdir()

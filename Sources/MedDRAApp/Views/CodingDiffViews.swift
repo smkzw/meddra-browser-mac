@@ -1,0 +1,510 @@
+import MedDRACore
+import SwiftUI
+
+// MARK: - Baseline Summary Bar (LG-01 opaque reading surface, LG-02 zero colored edge bars)
+
+struct CodingBaselineSummaryBar: View {
+    @Environment(\.palette) private var palette
+    @Bindable var appState: AppState
+    let diffSummary: CodingDiffSummary
+    let boundVersion: String
+    let isLocked: Bool
+
+    private var isChangesOnly: Bool { appState.coding.diffFilter == .changesOnly }
+
+    var body: some View {
+        let matchMode = appState.coding.baselineMatchMode ?? .termMatched
+        DataReadingSurface(cornerRadius: AppPalette.radiusMD) {
+            VStack(alignment: .leading, spacing: 8) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        baselineIdentityCluster(matchMode: matchMode)
+                        Spacer(minLength: 6)
+                        baselineActionCluster(matchMode: matchMode)
+                    }
+                    VStack(alignment: .leading, spacing: 7) {
+                        baselineIdentityCluster(matchMode: matchMode)
+                        HStack(spacing: 6) {
+                            baselineActionCluster(matchMode: matchMode)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        diffCountCapsules
+                        Spacer(minLength: 6)
+                        skippedRatioText
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            diffCountCapsules
+                        }
+                        skippedRatioText
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+        }
+        .accessibilityIdentifier("coding.diff.summaryBar")
+    }
+
+    private func baselineIdentityCluster(matchMode: DiffMatchMode) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.left.arrow.right.circle.fill")
+                .font(.system(size: 13))
+                .foregroundStyle(palette.primary)
+            Text("切库基线：")
+                .font(AppPalette.compactFont(weight: .medium))
+                .foregroundStyle(palette.inkMuted)
+                .fixedSize(horizontal: true, vertical: false)
+            Text(diffSummary.baselineSourceName)
+                .font(AppPalette.compactFont(weight: .semibold))
+                .foregroundStyle(palette.inkPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(diffSummary.baselineSourceName)
+            if let ver = diffSummary.baselineDictionaryVersion, !ver.isEmpty {
+                if ver == boundVersion {
+                    SeverityBadge(severity: .p3, text: "基线 v\(ver)")
+                } else {
+                    SeverityBadge(severity: .p2, text: "跨版 v\(ver) → v\(boundVersion)")
+                }
+            }
+            SeverityBadge(
+                severity: matchMode.severity,
+                text: matchMode.badgeZh,
+                icon: matchMode.iconName
+            )
+            .help(matchMode.helpZh)
+        }
+        .layoutPriority(1)
+    }
+
+    private func baselineActionCluster(matchMode: DiffMatchMode) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                let next: DiffFilter = isChangesOnly ? .all : .changesOnly
+                Task { await appState.coding.setDiffFilter(next, language: appState.language) }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: isChangesOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("仅看变更与待审")
+                        .font(AppPalette.microFont(weight: isChangesOnly ? .semibold : .medium))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(isChangesOnly ? palette.primary : palette.inkBody)
+                .padding(.horizontal, 8.5)
+                .frame(height: 26)
+                .background(isChangesOnly ? palette.rowSelected : palette.dataSubtle, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(isChangesOnly ? palette.primary.opacity(0.55) : palette.borderSubtle, lineWidth: 0.9)
+                )
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(.plain)
+            .help("一键跳过已沿用项，仅保留变更、冲突、新增与待审行")
+            .accessibilityIdentifier("coding.diff.changesOnlyToggle")
+
+            SecondaryActionButton(
+                title: appState.coding.isApplyingInherited
+                    ? "沿用中…"
+                    : "沿用上轮签核 (\(diffSummary.eligible))",
+                icon: "checkmark.shield",
+                compact: true,
+                tint: diffSummary.eligible > 0 && !isLocked ? palette.semantic(.ok).fg : nil
+            ) {
+                if matchMode == .termMatched {
+                    appState.coding.showTermMatchInheritSheet = true
+                } else {
+                    appState.runApplyAllInheritedDecisions()
+                }
+            }
+            .disabled(isLocked || diffSummary.eligible == 0 || appState.coding.isBaselineBusy)
+            .accessibilityIdentifier("coding.diff.applyInherited")
+
+            GhostActionButton(
+                "清除基线",
+                icon: "xmark",
+                tint: palette.inkMuted,
+                help: "退出基线比对视图，恢复常规审阅"
+            ) {
+                appState.clearBaselineComparison()
+            }
+            .disabled(appState.coding.isBaselineBusy)
+            .accessibilityIdentifier("coding.diff.clearBaseline")
+        }
+    }
+
+    private var diffCountCapsules: some View {
+        HStack(spacing: 6) {
+            diffCapsule(
+                filter: .all,
+                label: "全部",
+                countText: "\(diffSummary.total)",
+                severity: nil
+            )
+            diffCapsule(
+                filter: .unchangedInherited,
+                label: diffSummary.inherited > 0 ? "未变更(已沿用 \(diffSummary.inherited))" : "未变更可沿用",
+                countText: "\(diffSummary.unchangedInherited)",
+                severity: .ok
+            )
+            diffCapsule(
+                filter: .added,
+                label: "本轮新增",
+                countText: "\(diffSummary.added)",
+                severity: .p3
+            )
+            diffCapsule(
+                filter: .modifiedVerbatim,
+                label: "原话/字段变更",
+                countText: "\(diffSummary.modifiedVerbatim)",
+                severity: .p2
+            )
+            diffCapsule(
+                filter: .dictionaryConflict,
+                label: "词典升级冲突",
+                countText: "\(diffSummary.dictionaryConflict)",
+                severity: .p0
+            )
+        }
+    }
+
+    private func diffCapsule(filter: DiffFilter, label: String, countText: String, severity: SeverityLevel?) -> some View {
+        let active = appState.coding.diffFilter == filter
+        let tintColor = severity.map { palette.semantic($0).fg } ?? palette.primary
+        return Button {
+            let next: DiffFilter = (filter != .all && active) ? .all : filter
+            Task { await appState.coding.setDiffFilter(next, language: appState.language) }
+        } label: {
+            HStack(spacing: 4) {
+                if let severity {
+                    Circle()
+                        .fill(palette.semantic(severity).fg)
+                        .frame(width: 6, height: 6)
+                }
+                Text(label)
+                    .font(AppPalette.microFont(weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+                Text(countText)
+                    .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
+                    .foregroundStyle(active ? tintColor : palette.inkMuted)
+            }
+            .foregroundStyle(active ? palette.inkPrimary : palette.inkBody)
+            .padding(.horizontal, 7.5)
+            .padding(.vertical, 3.5)
+            .background(active ? (severity.map { palette.semantic($0).bg } ?? palette.rowSelected) : palette.dataSubtle, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(active ? tintColor.opacity(0.55) : palette.borderSubtle, lineWidth: 0.85)
+            )
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("coding.diff.filter.\(filter.rawValue)")
+    }
+
+    private var skippedRatioText: some View {
+        let skippedPct = Int((diffSummary.skippedFraction * 100.0).rounded())
+        let text: String
+        let color: Color
+        if diffSummary.inherited > 0 {
+            let tail = diffSummary.eligible > 0 ? " · 尚余 \(diffSummary.eligible) 条可沿用" : ""
+            text = "已跳过 \(skippedPct)% 沿用项（\(diffSummary.inherited)/\(diffSummary.total)）\(tail)"
+            color = palette.semantic(.ok).fg
+        } else if diffSummary.eligible > 0 {
+            let potentialPct = diffSummary.total > 0
+                ? Int((Double(diffSummary.eligible) / Double(diffSummary.total) * 100.0).rounded())
+                : 0
+            text = "可跳过 \(potentialPct)% 沿用项（已沿用 0%）"
+            color = palette.inkBody
+        } else {
+            text = "已跳过 0% · 全部须人工复核"
+            color = palette.inkMuted
+        }
+        return Text(text)
+            .font(AppPalette.codeFont(size: 11, weight: .medium))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+// MARK: - Restored Draft Inherited Notice Bar (when no live baseline is loaded)
+
+struct CodingDraftInheritedNoticeBar: View {
+    @Environment(\.palette) private var palette
+    @Bindable var appState: AppState
+
+    private var isChangesOnly: Bool { appState.coding.diffFilter == .changesOnly }
+
+    var body: some View {
+        DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.semantic(.ok).fg)
+                Text("当前草稿含 \(appState.coding.inheritedDecisionCount) 条「沿用上轮签核」记录 · 如需查看原话变动与词典冲突明细，请重新导入上轮基线")
+                    .font(AppPalette.compactFont())
+                    .foregroundStyle(palette.inkBody)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 6)
+                Button {
+                    let next: DiffFilter = isChangesOnly ? .all : .changesOnly
+                    Task { await appState.coding.setDiffFilter(next, language: appState.language) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isChangesOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                            .font(.system(size: 11))
+                        Text("仅看变更与待审")
+                            .font(AppPalette.microFont(weight: isChangesOnly ? .semibold : .medium))
+                    }
+                    .foregroundStyle(isChangesOnly ? palette.primary : palette.inkBody)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .background(isChangesOnly ? palette.rowSelected : palette.dataSurface, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(isChangesOnly ? palette.primary.opacity(0.5) : palette.borderSubtle, lineWidth: 0.85)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+        }
+    }
+}
+
+// MARK: - Inline Row Comparison Detail Strip (LG-02: rounded card + 1px border, zero side bars)
+
+struct CodingDiffDetailStrip: View {
+    @Environment(\.palette) private var palette
+    let model: CodingRowDisplayModel
+    let diff: CodingDiff
+    let info: CodingDiffDisplayInfo?
+    let language: TermLanguage
+    let leadingIndent: CGFloat
+
+    static func shouldShow(for model: CodingRowDisplayModel, diff: CodingDiff) -> Bool {
+        switch diff.category {
+        case .dictionaryConflict, .modifiedVerbatim:
+            return true
+        case .added:
+            return diff.inheritedOccurrenceCount > 0
+        case .unchangedInherited:
+            return model.decision.inheritedFromBaseline && model.decision.lltCode != diff.previousLLTCode
+        }
+    }
+
+    var body: some View {
+        let severity = resolvedSeverity
+        let style = palette.semantic(severity)
+        let shape = RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 5) {
+            if diff.category == .dictionaryConflict {
+                conflictContent(style: style)
+            } else if diff.category == .modifiedVerbatim {
+                modifiedContent(style: style)
+            } else if diff.category == .added && diff.inheritedOccurrenceCount > 0 {
+                partialAddedContent(style: style)
+            } else if model.decision.inheritedFromBaseline && model.decision.lltCode != diff.previousLLTCode {
+                recompareMismatchContent(style: style)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(style.bg.opacity(palette.isDark ? 0.56 : 0.72), in: shape)
+        .overlay(shape.strokeBorder(style.border, lineWidth: 0.85))
+        .padding(.horizontal, 12)
+        .padding(.top, 2)
+        .padding(.bottom, 7)
+        .padding(.leading, leadingIndent)
+    }
+
+    private var resolvedSeverity: SeverityLevel {
+        if diff.category == .unchangedInherited && model.decision.inheritedFromBaseline && model.decision.lltCode != diff.previousLLTCode {
+            return .p2
+        }
+        return diff.category.severity
+    }
+
+    private var changedFieldsText: String {
+        diff.changedFields.map(CodingDiffFieldLabels.labelZh(for:)).joined(separator: "、")
+    }
+
+    private func conflictContent(style: SemanticStyle) -> some View {
+        let reasonText: String = {
+            if let reason = diff.conflictReason {
+                return reason.detailZh(
+                    previousLLT: diff.previousLLTCode,
+                    previousPT: diff.previousPTCode,
+                    currentPT: diff.currentPTCode,
+                    previousLLTName: info?.previousLLTTerm?.displayPrimary(language: language),
+                    currentPTName: info?.currentPTTerm?.displayPrimary(language: language)
+                )
+            }
+            return "上轮编码与当前词典层级不一致，须人工复核"
+        }()
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                SeverityBadge(severity: .p0, text: "词典升级冲突 · 须复核", icon: "exclamationmark.triangle.fill")
+                Text(reasonText)
+                    .font(AppPalette.codeFont(size: 11, weight: .semibold))
+                    .foregroundStyle(style.fg)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                if !diff.changedFields.isEmpty {
+                    Text("另含变动：\(changedFieldsText)")
+                        .font(AppPalette.microFont())
+                        .foregroundStyle(palette.inkBody)
+                    Text("·")
+                        .font(AppPalette.microFont())
+                        .foregroundStyle(palette.inkTertiary)
+                }
+                Text("历史编码仅供核对参考，不替代当前候选且不可自动沿用。")
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(palette.inkMuted)
+            }
+        }
+    }
+
+    private func modifiedContent(style: SemanticStyle) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                SeverityBadge(severity: .p2, text: "原话/字段变更 · 须复核", icon: "exclamationmark.circle.fill")
+                if !diff.changedFields.isEmpty {
+                    Text("变动字段：\(changedFieldsText)")
+                        .font(AppPalette.microFont(weight: .medium))
+                        .foregroundStyle(style.fg)
+                        .lineLimit(2)
+                }
+            }
+            let hasPrevVerbatim: Bool = {
+                guard let prev = diff.previousVerbatim, !prev.isEmpty else { return false }
+                return diff.changedFields.contains("VERBATIM") || prev != model.rawTerm
+            }()
+            HStack(spacing: 6) {
+                if hasPrevVerbatim, let prevVerbatim = diff.previousVerbatim {
+                    HStack(spacing: 3) {
+                        Text("上轮原话：")
+                            .foregroundStyle(palette.inkMuted)
+                        Text(prevVerbatim)
+                            .foregroundStyle(palette.inkPrimary)
+                            .fontWeight(.medium)
+                    }
+                    .font(AppPalette.microFont())
+                }
+                if hasPrevVerbatim && diff.previousLLTCode != nil {
+                    Text("·")
+                        .font(AppPalette.microFont())
+                        .foregroundStyle(palette.inkTertiary)
+                }
+                if let prevLLT = diff.previousLLTCode {
+                    priorCodeReferenceText(lltCode: prevLLT, ptCode: diff.previousPTCode)
+                }
+                if diff.addedOccurrenceCount > 0 {
+                    if hasPrevVerbatim || diff.previousLLTCode != nil {
+                        Text("·")
+                            .font(AppPalette.microFont())
+                            .foregroundStyle(palette.inkTertiary)
+                    }
+                    Text("另有新增 \(diff.addedOccurrenceCount) 处")
+                        .font(AppPalette.microFont())
+                        .foregroundStyle(palette.semantic(.p3).fg)
+                }
+            }
+        }
+    }
+
+    private func partialAddedContent(style: SemanticStyle) -> some View {
+        HStack(spacing: 8) {
+            SeverityBadge(severity: .p3, text: "本轮部分新增 · 须复核", icon: "plus.circle.fill")
+            Text("新增 \(diff.addedOccurrenceCount) 处 · 上轮已有 \(diff.inheritedOccurrenceCount) 处（含新增位置，禁止部分沿用）")
+                .font(AppPalette.microFont(weight: .medium))
+                .foregroundStyle(style.fg)
+            if let prevLLT = diff.previousLLTCode {
+                priorCodeReferenceText(lltCode: prevLLT, ptCode: diff.previousPTCode)
+            }
+        }
+    }
+
+    private func recompareMismatchContent(style: SemanticStyle) -> some View {
+        HStack(spacing: 8) {
+            SeverityBadge(severity: .p2, text: "基线编码差异 · 须复核", icon: "exclamationmark.circle.fill")
+            Text("当前已沿用 LLT \(model.decision.lltCode.map { String($0) } ?? "—") 与新载入基线 LLT \(diff.previousLLTCode.map { String($0) } ?? "—") 不一致，请人工复核。")
+                .font(AppPalette.codeFont(size: 10.5, weight: .medium))
+                .foregroundStyle(style.fg)
+        }
+    }
+
+    private func priorCodeReferenceText(lltCode: UInt32, ptCode: UInt32?) -> some View {
+        let lltName = info?.previousLLTTerm?.displayPrimary(language: language)
+        let lltLabel = lltName.flatMap { $0.isEmpty ? nil : " \($0)" } ?? ""
+        let ptText = ptCode.map { " / PT \(String($0))" } ?? ""
+        return Text("上轮参考：LLT \(String(lltCode))\(lltLabel)\(ptText)")
+            .font(AppPalette.codeFont(size: 10.5, weight: .medium))
+            .foregroundStyle(palette.inkBody)
+            .lineLimit(1)
+    }
+}
+
+// MARK: - Confirmation Sheet for Term-Only Baseline Inheritance
+
+struct TermMatchInheritConfirmSheet: View {
+    @Environment(\.palette) private var palette
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var appState: AppState
+
+    var body: some View {
+        let eligible = appState.coding.diffSummary?.eligible ?? 0
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                SeverityBadge(severity: .p2, text: "仅按术语对齐", icon: "exclamationmark.circle.fill")
+                Text("确认沿用上轮签核编码")
+                    .font(AppPalette.titleFont(weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                Spacer()
+                GhostActionButton(icon: "xmark", help: "关闭") { dismiss() }
+            }
+
+            Text("当前上轮基线缺少受试者编号，系统仅按编码域与原始表述对齐，缺少受试者级核验依据。")
+                .font(AppPalette.bodyFont())
+                .foregroundStyle(palette.inkBody)
+
+            DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("· 本次将仅沿用未变更且仍为「待人工确认」的 \(eligible) 条记录；")
+                    Text("· 词典升级冲突、原话或临床字段变更、本轮新增及复合事件均自动跳过；")
+                    Text("· 若同一原词在不同受试者存在临床背景差异，请改为人工逐条核验。")
+                }
+                .font(AppPalette.compactFont())
+                .foregroundStyle(palette.inkBody)
+                .padding(12)
+            }
+
+            HStack {
+                Spacer()
+                SecondaryActionButton(title: "取消") { dismiss() }
+                PrimaryActionButton(title: "确认沿用 \(eligible) 条", icon: "checkmark.shield") {
+                    dismiss()
+                    appState.runApplyAllInheritedDecisions()
+                }
+                .disabled(eligible == 0 || appState.isCodingLocked || appState.coding.isBaselineBusy)
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
+        .background(palette.canvas)
+    }
+}

@@ -826,7 +826,15 @@ final class CodingState {
     var summary: CodingSummary?
     var diffSummary: CodingDiffSummary?
     var diffs: [String:CodingDiff] = [:]
+    var diffDisplayInfos: [String: CodingDiffDisplayInfo] = [:]
+    var baselineMatchMode: DiffMatchMode? = nil
     var diffFilter: DiffFilter = .all
+    var isComparingBaseline: Bool = false
+    var isApplyingInherited: Bool = false
+    var baselineDismissed: Bool = false
+    var inheritedDecisionCount: Int = 0
+    var hasSubjectIDValues: Bool = false
+    var showTermMatchInheritSheet: Bool = false
     var sourceFilename: String = ""
     var boundDictionary: DictionaryIdentity?
     var sessionStatus: CodingSessionStatus = .ready
@@ -883,6 +891,8 @@ final class CodingState {
     @ObservationIgnored var suggestTask: Task<Void, Never>?
     @ObservationIgnored var pageTask: Task<Void, Never>?
     @ObservationIgnored var activeImportTask: Task<Void, Never>?
+    @ObservationIgnored var baselineTask: Task<Void, Never>?
+    @ObservationIgnored var baselineGeneration: UInt64 = 0
     @ObservationIgnored var importGeneration: UInt64 = 0
     @ObservationIgnored private var refreshGeneration: UInt64 = 0
     @ObservationIgnored private var pageGeneration: UInt64 = 0
@@ -890,6 +900,7 @@ final class CodingState {
     @ObservationIgnored private var allRowModels: [CodingRowDisplayModel] = []
 
     var hasActiveSession: Bool { session != nil && summary != nil }
+    var isBaselineBusy: Bool { isComparingBaseline || isApplyingInherited }
 
     var activeExtraFilterCount: Int {
         var count = 0
@@ -929,6 +940,20 @@ final class CodingState {
         isPreparingSelection = false
     }
 
+    func cancelBaselineComparison() {
+        baselineGeneration &+= 1
+        baselineTask?.cancel()
+        baselineTask = nil
+        isComparingBaseline = false
+        isApplyingInherited = false
+    }
+
+    func setDiffFilter(_ filter: DiffFilter, language: TermLanguage) async {
+        diffFilter = filter
+        currentPage = 0
+        await loadCurrentPage(language: language)
+    }
+
     func cancelColumnMapper() {
         cancelActiveImportOperation()
         showColumnMapper = false
@@ -963,6 +988,7 @@ final class CodingState {
 
     func resetSessionUI() {
         cancelSuggestion()
+        cancelBaselineComparison()
         pageTask?.cancel()
         pageGeneration &+= 1
         refreshGeneration &+= 1
@@ -970,7 +996,13 @@ final class CodingState {
         summary = nil
         diffFilter = .all
         diffs = [:]
+        diffDisplayInfos = [:]
+        baselineMatchMode = nil
         diffSummary = nil
+        baselineDismissed = false
+        inheritedDecisionCount = 0
+        hasSubjectIDValues = false
+        showTermMatchInheritSheet = false
         sourceFilename = ""
         boundDictionary = nil
         sessionStatus = .ready
@@ -1013,8 +1045,25 @@ final class CodingState {
         if let active = currentIdentity(), active != expectedIdentity { return }
 
         summary = snap.summary
-        diffSummary = snap.diffSummary
-        diffs = Dictionary(uniqueKeysWithValues: snap.items.compactMap { item in item.diff.map { (item.term.id, $0) } })
+        inheritedDecisionCount = snap.items.reduce(0) { $0 + ($1.decision.inheritedFromBaseline ? 1 : 0) }
+        hasSubjectIDValues = snap.items.contains { item in
+            item.term.occurrences.contains { occ in
+                occ.metadata.contains { meta in
+                    !meta.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                    Self.isSubjectIDMetadataName(meta.name)
+                }
+            }
+        }
+        if baselineDismissed {
+            diffSummary = nil
+            diffs = [:]
+            diffDisplayInfos = [:]
+            baselineMatchMode = nil
+        } else {
+            diffSummary = snap.diffSummary
+            diffs = Dictionary(uniqueKeysWithValues: snap.items.compactMap { item in item.diff.map { (item.term.id, $0) } })
+            baselineMatchMode = diffs.values.first?.matchMode
+        }
         sourceFilename = snap.sourceFilename
         boundDictionary = snap.dictionary
         sessionStatus = snap.status
@@ -1034,11 +1083,20 @@ final class CodingState {
         }
 
         let currentSuggestions = suggestionMap
-        let models = Task.detached(priority: .userInitiated) { () -> ([CodingRowDisplayModel], [UInt32]) in
+        let computeDiffInfos = !baselineDismissed
+        let models = Task.detached(priority: .userInitiated) { () -> ([CodingRowDisplayModel], [UInt32], [String: CodingDiffDisplayInfo]) in
             var socSet = Set<UInt32>()
             var result: [CodingRowDisplayModel] = []
+            var diffInfos = [String: CodingDiffDisplayInfo]()
             result.reserveCapacity(snap.items.count)
             for (idx, item) in snap.items.enumerated() {
+                if computeDiffInfos, let diff = item.diff {
+                    diffInfos[item.term.id] = CodingDiffDisplayInfo(
+                        previousLLTTerm: diff.previousLLTCode.flatMap { reader.term(code: $0, level: .llt) },
+                        previousPTTerm: diff.previousPTCode.flatMap { reader.term(code: $0, level: .pt) },
+                        currentPTTerm: diff.currentPTCode.flatMap { reader.term(code: $0, level: .pt) }
+                    )
+                }
                 let sug = currentSuggestions[item.term.id] ?? item.suggestion
                 let isCompound = sug?.compoundAlert != nil
                 let suppressDefaultCode = isCompound && item.decision.state != .modified
@@ -1074,7 +1132,7 @@ final class CodingState {
                     )
                 )
             }
-            return (result, socSet.sorted())
+            return (result, socSet.sorted(), diffInfos)
         }
         let computed = await models.value
         guard self.refreshGeneration == gen, self.session === session else { return }
@@ -1082,7 +1140,39 @@ final class CodingState {
 
         allRowModels = computed.0
         availableSOCCodes = computed.1
+        diffDisplayInfos = computeDiffInfos ? computed.2 : [:]
         await loadCurrentPage()
+    }
+
+    private static let subjectIDAliases: Set<String> = Set([
+        "SUBJID", "USUBJID", "SUBJECT", "SUBJECTID", "SUBJECTNO", "SUBJECTNUMBER", "SUBJECTCODE", "SUBJNO",
+        "SCREENINGNO", "SCREENNO", "SCRNO", "PARTICIPANTID",
+        "参与者编号", "参与者ID", "参与者代码", "受试者筛选编号", "筛选编号", "受试者ID", "受试者代码", "受试者号", "受试者编号", "筛选号"
+    ])
+
+    private static func normalizeHeaderKey(_ text: String) -> String {
+        text.uppercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    private static func isSubjectIDMetadataName(_ name: String) -> Bool {
+        guard !ListingParser.isSensitiveHeader(name) else { return false }
+        let normalized = normalizeHeaderKey(name)
+        if subjectIDAliases.contains(normalized) { return true }
+        guard name.contains(where: { "（([/".contains($0) }) else { return false }
+        if ["首次筛选", "原筛选", "旧编号", "重筛", "DSSUBJID", "PREVIOUS", "PRIOR", "ORIGINAL"].contains(where: normalized.contains) {
+            return false
+        }
+        let openChars = CharacterSet(charactersIn: "([（")
+        let closeChars = CharacterSet(charactersIn: ")]）")
+        if let openRange = name.rangeOfCharacter(from: openChars, options: .backwards),
+           let closeRange = name.rangeOfCharacter(from: closeChars, options: .backwards),
+           openRange.upperBound < closeRange.lowerBound {
+            let oid = String(name[openRange.upperBound..<closeRange.lowerBound])
+            if subjectIDAliases.contains(normalizeHeaderKey(oid)) { return true }
+        }
+        let label = name.components(separatedBy: " / ").last ?? name
+        let prefix = String(label.prefix { !"([（".contains($0) })
+        return subjectIDAliases.contains(normalizeHeaderKey(prefix))
     }
 
     private static func clampedPageIndex(currentPage: Int, total: Int, pageSize: Int) -> Int {
@@ -1442,7 +1532,7 @@ final class AppState {
     var hasAnyOverlayOpen: Bool {
         activeRootSheet != nil || coding.showColumnMapper ||
         coding.recodeTarget != nil || coding.showBatchAcceptSheet || coding.showBatchNoteSheet ||
-        coding.showExportSummarySheet || coding.draftMismatch != nil
+        coding.showExportSummarySheet || coding.showTermMatchInheritSheet || coding.draftMismatch != nil
     }
 
     init(prefsStore: PreferencesStore = PreferencesStore(), cache: URL? = nil) {
@@ -1520,6 +1610,7 @@ final class AppState {
         coding.showBatchAcceptSheet = false
         coding.showBatchNoteSheet = false
         coding.showExportSummarySheet = false
+        coding.showTermMatchInheritSheet = false
         coding.draftMismatch = nil
     }
 
@@ -2223,6 +2314,7 @@ final class AppState {
         cancelBuild()
         coding.cancelColumnMapper()
         coding.cancelSuggestion()
+        coding.cancelBaselineComparison()
         search.cancel()
         search.searchGeneration &+= 1
         activeReader = nil
@@ -2294,6 +2386,7 @@ final class AppState {
         let gen = buildGeneration
         search.cancel()
         coding.cancelSuggestion()
+        coding.cancelBaselineComparison()
         coding.cancelColumnMapper()
         buildError = nil
         pendingRelease = release
@@ -2846,6 +2939,7 @@ final class AppState {
             return
         }
         coding.cancelActiveImportOperation()
+        coding.cancelBaselineComparison()
         let gen = coding.importGeneration
         let expectedIdentity = DictionaryIdentity(reader: reader)
         coding.isImporting = true
@@ -2925,6 +3019,7 @@ final class AppState {
         guard let reader = activeReader else { return }
         guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "重配列映射") else { return }
         coding.cancelActiveImportOperation()
+        coding.cancelBaselineComparison()
         let gen = coding.importGeneration
         let expectedIdentity = DictionaryIdentity(reader: reader)
         coding.isImporting = true
@@ -2998,6 +3093,7 @@ final class AppState {
         let pendingURL = coding.pendingDocumentURL
         coding.importGeneration &+= 1
         coding.activeImportTask?.cancel()
+        coding.cancelBaselineComparison()
         let gen = coding.importGeneration
         coding.isImporting = true
         coding.cancelSuggestion()
@@ -3094,13 +3190,40 @@ final class AppState {
         guard let session = coding.session, let reader = activeReader, !isCodingLocked else {
             throw CodingError.invalidDecision("请先载入本轮数据并切回绑定词典。")
         }
+        coding.baselineGeneration &+= 1
+        let gen = coding.baselineGeneration
+        let expectedIdentity = DictionaryIdentity(reader: reader)
+        coding.isComparingBaseline = true
+        defer {
+            if coding.baselineGeneration == gen {
+                coding.isComparingBaseline = false
+            }
+        }
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
-        let baseline = try await Task.detached { try CodingBaseline.load(from: url) }.value
+        let loadTask = Task.detached(priority: .userInitiated) {
+            try CodingBaseline.load(from: url)
+        }
+        let baseline = try await withTaskCancellationHandler(
+            operation: { try await loadTask.value },
+            onCancel: { loadTask.cancel() }
+        )
         try Task.checkCancellation()
-        guard coding.session === session, activeReader === reader else { throw CodingError.superseded }
+        guard coding.baselineGeneration == gen,
+              coding.session === session,
+              activeReader === reader,
+              activeIdentity == expectedIdentity else {
+            throw CodingError.superseded
+        }
         let summary = try await session.compareBaseline(baseline)
-        guard coding.session === session, activeReader === reader else { throw CodingError.superseded }
+        try Task.checkCancellation()
+        guard coding.baselineGeneration == gen,
+              coding.session === session,
+              activeReader === reader,
+              activeIdentity == expectedIdentity else {
+            throw CodingError.superseded
+        }
+        coding.baselineDismissed = false
         coding.currentPage = 0
         await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false, currentIdentity: { self.activeIdentity })
         return summary
@@ -3111,11 +3234,128 @@ final class AppState {
         guard let session = coding.session, let reader = activeReader, !isCodingLocked else {
             throw CodingError.invalidDecision("请先载入本轮数据并切回绑定词典。")
         }
+        coding.isApplyingInherited = true
+        defer { coding.isApplyingInherited = false }
         let count = try await session.applyInheritedDecisions(termIDs: termIDs)
         guard coding.session === session else { throw CodingError.superseded }
         if count > 0 { coding.humanEditRevision += 1 }
         await coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: false, currentIdentity: { self.activeIdentity })
         return count
+    }
+
+    func chooseBaselineFile() {
+        guard coding.hasActiveSession, !isCodingLocked, !coding.isBaselineBusy else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.commaSeparatedText, .json]
+        panel.title = "导入上轮已签核基线（正式 CSV 或受控草稿）"
+        panel.message = "仅用于与本轮待审记录执行切库比对，不会覆盖当前会话或已有人工审阅决定；请勿将基线交给「载入审阅草稿」。"
+        panel.prompt = "导入基线"
+        if panel.runModal() == .OK, let url = panel.url {
+            runCompareBaseline(url: url)
+        }
+    }
+
+    func runCompareBaseline(url: URL) {
+        guard coding.hasActiveSession, !isCodingLocked, !coding.isBaselineBusy else { return }
+        let previousBaselineName = coding.diffSummary?.baselineSourceName
+        coding.baselineTask?.cancel()
+        coding.baselineTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let summary = try await self.compareBaseline(url: url)
+                self.coding.diagnosticBanner = nil
+                self.showToast(
+                    "已载入切库基线《\(summary.baselineSourceName)》：可沿用 \(summary.eligible) 条，待复核 \(summary.dictionaryConflict + summary.modifiedVerbatim + summary.added) 条",
+                    severity: .ok,
+                    duration: 3.2
+                )
+            } catch is CancellationError {
+                return
+            } catch CodingError.superseded {
+                return
+            } catch {
+                var detail = error.localizedDescription
+                if let prev = previousBaselineName, !prev.isEmpty {
+                    detail += "\n当前仍保留已载入的基线《\(prev)》。"
+                }
+                self.coding.diagnosticBanner = (
+                    title: "导入上轮基线失败",
+                    detail: detail,
+                    severity: .p1
+                )
+                self.showToast("导入上轮基线失败", severity: .p0)
+            }
+        }
+    }
+
+    func clearBaselineComparison() {
+        coding.cancelBaselineComparison()
+        coding.baselineDismissed = true
+        coding.diffSummary = nil
+        coding.diffs = [:]
+        coding.diffDisplayInfos = [:]
+        coding.baselineMatchMode = nil
+        coding.diffFilter = .all
+        coding.currentPage = 0
+        Task { await coding.loadCurrentPage(language: language) }
+        showToast("已清除基线比对视图，恢复常规审阅", severity: .p3)
+    }
+
+    func runApplyAllInheritedDecisions() {
+        guard coding.hasActiveSession, !isCodingLocked, !coding.isBaselineBusy,
+              (coding.diffSummary?.eligible ?? 0) > 0 else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let count = try await self.applyInheritedDecisions()
+                self.coding.diagnosticBanner = nil
+                self.showToast(
+                    "已沿用 \(count) 条上轮签核编码，已自动跳过变更与词典冲突项",
+                    severity: count > 0 ? .ok : .p2,
+                    duration: 3.2
+                )
+            } catch is CancellationError {
+                return
+            } catch CodingError.superseded {
+                return
+            } catch {
+                self.coding.diagnosticBanner = (
+                    title: "沿用上轮签核失败",
+                    detail: error.localizedDescription,
+                    severity: .p1
+                )
+                self.showToast(error.localizedDescription, severity: .p0)
+            }
+        }
+    }
+
+    func runApplySelectedInheritedDecisions() {
+        guard coding.hasActiveSession, !isCodingLocked, !coding.isBaselineBusy else { return }
+        let ids = Array(coding.selectedRowIDs)
+        guard !ids.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let count = try await self.applyInheritedDecisions(termIDs: ids)
+                self.coding.selectedRowIDs.removeAll()
+                self.coding.diagnosticBanner = nil
+                self.showToast("已沿用所选 \(count) 条上轮签核编码", severity: .ok, duration: 2.8)
+            } catch is CancellationError {
+                return
+            } catch CodingError.superseded {
+                return
+            } catch {
+                self.coding.diagnosticBanner = (
+                    title: "所选记录未沿用（整批未变更）",
+                    detail: "\(error.localizedDescription)\n请仅勾选「未变更可沿用」且仍为「待人工确认」的记录后再试。",
+                    severity: .p1
+                )
+                self.showToast(error.localizedDescription, severity: .p0)
+            }
+        }
     }
 
     func applyCodingDecision(termID: String, input: DecisionInput, toastMessage: String? = nil) async -> Bool {
@@ -3220,6 +3460,7 @@ final class AppState {
             return
         }
         coding.cancelActiveImportOperation()
+        coding.cancelBaselineComparison()
         let gen = coding.importGeneration
         let expectedIdentity = DictionaryIdentity(reader: reader)
         coding.isImporting = true

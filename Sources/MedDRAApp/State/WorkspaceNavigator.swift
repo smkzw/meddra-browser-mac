@@ -191,3 +191,10 @@ struct CodingRowDisplayModel: Identifiable, Sendable {
     var hasWarnings: Bool { isCompound || !warningTypes.isEmpty }
     var isNonCurrent: Bool { warningTypes.contains(.nonCurrentLLT) || (displayLLT?.current == false) }
 }
+
+/// Precomputed dictionary terms for historical baseline references — zero synchronous reader lookups in SwiftUI body.
+struct CodingDiffDisplayInfo: Sendable {
+    let previousLLTTerm: MedDRATerm?
+    let previousPTTerm: MedDRATerm?
+    let currentPTTerm: MedDRATerm?
+}
