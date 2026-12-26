@@ -10,6 +10,7 @@ struct ColumnMapperSheet: View {
 
     @State private var selectedMode: WorkbenchMode = .coding
     @State private var detectedMode: WorkbenchMode = .coding
+    @State private var modeManuallyToggled = false
     @State private var enabledSheets: Set<String> = []
     @State private var selectedColumns: [ColumnReference: CodingType] = [:]
     @State private var codingColumnBindings: [ColumnReference: Int] = [:] // existingCodingRef -> target verbatim colIndex
@@ -24,7 +25,9 @@ struct ColumnMapperSheet: View {
     @State private var recommendedBaselineLabel: String? = nil
     @State private var isSubmitting = false
     @State private var errorMessage: String? = nil
+    @State private var errorSheetTarget: (sheet: String, column: Int?)? = nil
     @State private var highlightedSheetName: String? = nil
+    @State private var highlightedColumnRef: ColumnReference? = nil
     @State private var pendingScrollSheet: String? = nil
 
     var body: some View {
@@ -38,9 +41,14 @@ struct ColumnMapperSheet: View {
                         .font(AppPalette.titleFont(weight: .semibold))
                         .foregroundStyle(palette.inkPrimary)
                     if let doc {
-                        let modeNote = detectedMode == .review
-                            ? "已检测到既有编码列，默认进入「医学审核」"
-                            : "未检测到已有编码列，默认进入「新建编码」"
+                        let modeNote: String = {
+                            if modeManuallyToggled {
+                                return "已手动切换为「\(selectedMode == .review ? "医学审核" : "新建编码")」（默认：\(detectedMode == .review ? "医学审核" : "新建编码")）"
+                            }
+                            return detectedMode == .review
+                                ? "已检测到既有编码列，默认进入「医学审核」"
+                                : "未检测到已有非空编码列，默认进入「新建编码」"
+                        }()
                         Text("\(doc.sourceFilename) · 共 \(doc.summaries.count) 张工作表 · \(modeNote)")
                             .font(AppPalette.compactFont())
                             .foregroundStyle(palette.inkMuted)
@@ -53,7 +61,17 @@ struct ColumnMapperSheet: View {
                         SegmentedItem(value: WorkbenchMode.coding, title: "新建编码"),
                         SegmentedItem(value: WorkbenchMode.review, title: "医学审核")
                     ],
-                    selection: $selectedMode
+                    selection: Binding(
+                        get: { selectedMode },
+                        set: { next in
+                            if next != selectedMode {
+                                selectedMode = next
+                                modeManuallyToggled = true
+                                errorMessage = nil
+                                errorSheetTarget = nil
+                            }
+                        }
+                    )
                 )
                 .accessibilityIdentifier("mapper.modeSwitch")
 
@@ -75,23 +93,65 @@ struct ColumnMapperSheet: View {
                     let q = collapsedSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     return q.isEmpty || sheet.name.lowercased().contains(q)
                 }
-                let uncoveredAuditSheets = focus.auditCoreSheets.filter { sheet in
-                    !enabledSheets.contains(sheet.name)
-                }
+                let overridesNow = activeOverrides(in: doc)
+                let groupsNow = buildGroups()
+                let unpairedAll = doc.unpairedCodingColumns(for: overridesNow, bindings: groupsNow)
+                let inScopeUnpaired = unpairedAll.filter { enabledSheets.contains($0.sheetName) }.sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
+                let outOfScopeUnpaired = unpairedAll.filter { !enabledSheets.contains($0.sheetName) }.sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
+                let hasCodeOnlyNow = selectedMode == .review && overridesNow.isEmpty && doc.summaries.contains { enabledSheets.contains($0.name) && !$0.populatedCodingColumns.isEmpty }
+                let outOfScopeSheetNames = Array(Set(outOfScopeUnpaired.map(\.sheetName))).sorted()
+                let uncoveredAuditSheets = doc.summaries.filter { outOfScopeSheetNames.contains($0.name) }
 
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 10) {
-                            // Uncovered auditable columns explicit alert
-                            if !uncoveredAuditSheets.isEmpty {
+                            // In-scope unpaired non-empty coding columns (blocking, ERR-01 clickable focus)
+                            if !inScopeUnpaired.isEmpty && !hasCodeOnlyNow {
+                                let p1 = palette.semantic(.p1)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "exclamationmark.triangle.fill")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(p1.fg)
+                                        Text("所选工作表存在 \(inScopeUnpaired.count) 列未唯一配对的非空已有编码列，请绑定对应原话列后导入：")
+                                            .font(AppPalette.microFont(weight: .semibold))
+                                            .foregroundStyle(palette.inkPrimary)
+                                    }
+                                    HStack(spacing: 6) {
+                                        ForEach(Array(inScopeUnpaired.prefix(6)), id: \.self) { ref in
+                                            let sTitle = doc.summaries.first(where: { $0.name == ref.sheetName })?.columns.first(where: { $0.index == ref.columnIndex }).map { cleanColumnTitle($0.name) } ?? "列 \(ref.columnIndex + 1)"
+                                            Button {
+                                                focusSheet(ref.sheetName, columnIndex: ref.columnIndex)
+                                            } label: {
+                                                Text("\(ref.sheetName) · \(sTitle)（第 \(ref.columnIndex + 1) 列）")
+                                                    .font(AppPalette.microFont(weight: .medium))
+                                                    .foregroundStyle(p1.fg)
+                                                    .padding(.horizontal, 8)
+                                                    .frame(height: 24)
+                                                    .background(palette.dataSurface, in: Capsule())
+                                                    .overlay(Capsule().strokeBorder(p1.border, lineWidth: 0.75))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 9)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(p1.bg, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous).strokeBorder(p1.border, lineWidth: 0.85))
+                            }
+
+                            // Out-of-scope populated coding columns explicit notice
+                            if !outOfScopeUnpaired.isEmpty {
                                 let p2 = palette.semantic(.p2)
-                                let names = uncoveredAuditSheets.prefix(4).map(\.name).joined(separator: "、")
-                                let suffix = uncoveredAuditSheets.count > 4 ? " 等 \(uncoveredAuditSheets.count) 张" : ""
+                                let names = outOfScopeSheetNames.prefix(4).joined(separator: "、")
+                                let suffix = outOfScopeSheetNames.count > 4 ? " 等 \(outOfScopeSheetNames.count) 张" : ""
                                 HStack(spacing: 8) {
                                     Image(systemName: "info.circle.fill")
                                         .font(.system(size: 12))
                                         .foregroundStyle(p2.fg)
-                                    Text("另检测到 \(names)\(suffix) 含可审核的已有编码列，当前选择未覆盖。")
+                                    Text("范围外另有 \(names)\(suffix) 共 \(outOfScopeUnpaired.count) 列含非空已有编码；本次默认不含这些表，请确认取舍或一键纳入。")
                                         .font(AppPalette.microFont(weight: .medium))
                                         .foregroundStyle(palette.inkPrimary)
                                         .lineLimit(2)
@@ -105,6 +165,7 @@ struct ColumnMapperSheet: View {
                                             }
                                         }
                                         selectedMode = .review
+                                        modeManuallyToggled = true
                                     }
                                 }
                                 .padding(.horizontal, 12)
@@ -177,8 +238,9 @@ struct ColumnMapperSheet: View {
                                     .foregroundStyle(palette.inkMuted)
                                     .padding(14)
                             } else {
+                                let unpairedRefSet = doc.unpairedCodingColumns(for: overridesNow, bindings: groupsNow)
                                 ForEach(combinedCore, id: \.name) { sheet in
-                                    sheetCard(sheet: sheet, samplesMap: focus.samples)
+                                    sheetCard(sheet: sheet, samplesMap: focus.samples, unpairedRefs: unpairedRefSet)
                                         .id("sheet:\(sheet.name)")
                                 }
                             }
@@ -282,16 +344,49 @@ struct ColumnMapperSheet: View {
 
             // Footer: ERR-01 clickable missing-column hints + single amber CTA
             let overrides = doc.map { activeOverrides(in: $0) } ?? []
+            let groups = buildGroups()
+            let inScopeUnpaired = doc.map { d in
+                d.unpairedCodingColumns(for: overrides, bindings: groups)
+                    .filter { enabledSheets.contains($0.sheetName) }
+                    .sorted { ($0.sheetName, $0.columnIndex) < ($1.sheetName, $1.columnIndex) }
+            } ?? []
             let missingSheets = doc.map { missingVerbatimSheets(in: $0) } ?? []
-            let hasCodeOnlyAudit = selectedMode == .review && overrides.isEmpty && (doc?.focusGroup.auditCoreSheets.contains(where: { enabledSheets.contains($0.name) }) == true)
-            let canSubmit = !isSubmitting && (!overrides.isEmpty || hasCodeOnlyAudit) && missingSheets.isEmpty
+            let hasCodeOnlyAudit = selectedMode == .review && overrides.isEmpty && (doc?.summaries.contains(where: { enabledSheets.contains($0.name) && !$0.populatedCodingColumns.isEmpty }) == true)
+            let canSubmit = !isSubmitting && (!overrides.isEmpty || hasCodeOnlyAudit) && missingSheets.isEmpty && (inScopeUnpaired.isEmpty || hasCodeOnlyAudit)
 
             HStack(spacing: 8) {
                 if let err = errorMessage {
-                    Text(err)
-                        .font(AppPalette.microFont(weight: .medium))
+                    Button {
+                        if let t = errorSheetTarget {
+                            focusSheet(t.sheet, columnIndex: t.column)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11))
+                            Text(errorSheetTarget != nil ? "\(err)（点击定位）" : err)
+                                .font(AppPalette.microFont(weight: .medium))
+                                .lineLimit(1)
+                        }
                         .foregroundStyle(palette.semantic(.p0).fg)
-                        .lineLimit(1)
+                    }
+                    .buttonStyle(.plain)
+                } else if let firstUnpaired = inScopeUnpaired.first, !hasCodeOnlyAudit {
+                    Button {
+                        focusSheet(firstUnpaired.sheetName, columnIndex: firstUnpaired.columnIndex)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 11))
+                            Text("有 \(inScopeUnpaired.count) 列已有编码未配对（点击定位）")
+                                .font(AppPalette.microFont(weight: .semibold))
+                        }
+                        .foregroundStyle(palette.semantic(.p1).fg)
+                        .padding(.horizontal, 8)
+                        .frame(height: 26)
+                        .background(palette.semantic(.p1).bg, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 } else if let firstMissing = missingSheets.first {
                     Button {
                         focusSheet(firstMissing)
@@ -350,12 +445,19 @@ struct ColumnMapperSheet: View {
         }
     }
 
-    private func focusSheet(_ name: String) {
+    private func focusSheet(_ name: String, columnIndex: Int? = nil) {
+        if !manuallyAddedSheets.contains(name) {
+            manuallyAddedSheets.insert(name)
+        }
         highlightedSheetName = name
+        highlightedColumnRef = columnIndex.map { ColumnReference(sheetName: name, columnIndex: $0) }
         pendingScrollSheet = name
         Task {
-            try? await Task.sleep(for: .milliseconds(1500))
+            try? await Task.sleep(for: .milliseconds(2000))
             if highlightedSheetName == name { highlightedSheetName = nil }
+            if highlightedColumnRef?.sheetName == name && highlightedColumnRef?.columnIndex == columnIndex {
+                highlightedColumnRef = nil
+            }
         }
     }
 
@@ -367,12 +469,14 @@ struct ColumnMapperSheet: View {
         return "开始新建编码（\(columnCount) 列）"
     }
 
-    private func sheetCard(sheet: SheetSummary, samplesMap: [ColumnReference: [String]]) -> some View {
+    private func sheetCard(sheet: SheetSummary, samplesMap: [ColumnReference: [String]], unpairedRefs: Set<ColumnReference>) -> some View {
         let isEnabled = enabledSheets.contains(sheet.name)
         let isHighlighted = highlightedSheetName == sheet.name
         let nonSensitiveCols = sheet.columns.filter { !$0.isSensitive }
         let sensitiveCols = sheet.columns.filter(\.isSensitive)
-        let existingCodingCols = nonSensitiveCols.filter { $0.role == .existingCoding }
+        let populatedCodingCols = nonSensitiveCols.filter { sheet.populatedCodingColumns.contains($0.index) }
+        let existingCodingCols = populatedCodingCols.isEmpty ? nonSensitiveCols.filter { $0.role == .existingCoding } : populatedCodingCols
+        let hasUnpairedInSheet = existingCodingCols.contains { unpairedRefs.contains(ColumnReference(sheetName: sheet.name, columnIndex: $0.index)) }
         let selectedInSheet = nonSensitiveCols.filter {
             selectedColumns[ColumnReference(sheetName: sheet.name, columnIndex: $0.index)] != nil
         }
@@ -535,20 +639,24 @@ struct ColumnMapperSheet: View {
                 }
             }
 
-            // Explicit binding UI when multiple verbatim columns share existing coding columns
-            if selectedInSheet.count > 1 && !existingCodingCols.isEmpty && isEnabled {
+            // Explicit binding UI when multiple verbatim columns share coding columns or any column is unpaired
+            if isEnabled && !selectedInSheet.isEmpty && !existingCodingCols.isEmpty && (selectedInSheet.count > 1 || hasUnpairedInSheet) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text("本表含多列原话与已有编码列，请核对归属关系：")
+                    Text(hasUnpairedInSheet
+                         ? "本表存在未唯一配对的非空编码列，请指定对应原话列："
+                         : "本表含多列原话与已有编码列，请核对归属关系：")
                         .font(AppPalette.microFont(weight: .semibold))
-                        .foregroundStyle(palette.semantic(.p2).fg)
+                        .foregroundStyle(hasUnpairedInSheet ? palette.semantic(.p1).fg : palette.semantic(.p2).fg)
                     ForEach(existingCodingCols, id: \.index) { codeCol in
                         let cRef = ColumnReference(sheetName: sheet.name, columnIndex: codeCol.index)
+                        let isUnpaired = unpairedRefs.contains(cRef)
+                        let isColHighlighted = highlightedColumnRef == cRef
                         let currentTarget = codingColumnBindings[cRef]
                         let targetTitle = currentTarget.flatMap { idx in selectedInSheet.first { $0.index == idx }.map { columnLabel($0, in: sheet) } } ?? "自动匹配"
                         HStack(spacing: 8) {
-                            Text("原码列「\(columnLabel(codeCol, in: sheet))」→")
-                                .font(AppPalette.microFont())
-                                .foregroundStyle(palette.inkBody)
+                            Text("原码列「\(columnLabel(codeCol, in: sheet))」（第 \(codeCol.index + 1) 列）→")
+                                .font(AppPalette.microFont(weight: isUnpaired || isColHighlighted ? .semibold : .regular))
+                                .foregroundStyle(isColHighlighted ? palette.semantic(.p0).fg : (isUnpaired ? palette.semantic(.p1).fg : palette.inkBody))
                             CleanDropdownButton {
                                 Button("自动按域匹配") { codingColumnBindings.removeValue(forKey: cRef) }
                                 Divider()
@@ -560,8 +668,20 @@ struct ColumnMapperSheet: View {
                             } label: {
                                 ToolbarDropdownLabel(title: targetTitle, active: currentTarget != nil)
                             }
+                            if isUnpaired {
+                                Text("待绑定")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(palette.semantic(.p1).fg)
+                            }
                             Spacer()
                         }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(isColHighlighted ? palette.semantic(.p0).bg : Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(isColHighlighted ? palette.semantic(.p0).fg : (isUnpaired ? palette.semantic(.p1).border : .clear), lineWidth: isColHighlighted ? 1.2 : 0.75)
+                        )
                     }
                 }
                 .padding(8)
@@ -773,8 +893,22 @@ struct ColumnMapperSheet: View {
                 isSubmitting = false
                 dismiss()
             } catch {
-                errorMessage = error.localizedDescription
+                let message = error.localizedDescription
+                errorMessage = message
                 isSubmitting = false
+                if let sheetMatch = doc.summaries.first(where: { message.contains($0.name) }) {
+                    let colMatch: Int? = {
+                        guard let regex = try? NSRegularExpression(pattern: #"第\s*(\d+)\s*列"#),
+                              let m = regex.firstMatch(in: message, range: NSRange(message.startIndex..., in: message)),
+                              let r = Range(m.range(at: 1), in: message),
+                              let num = Int(message[r]), num >= 1 else { return nil }
+                        return num - 1
+                    }()
+                    errorSheetTarget = (sheetMatch.name, colMatch)
+                    focusSheet(sheetMatch.name, columnIndex: colMatch)
+                } else {
+                    errorSheetTarget = nil
+                }
             }
         }
     }

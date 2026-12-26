@@ -682,6 +682,7 @@ struct DecisionPromotionConflictSheet: View {
     let existing: SavedDecision
     let proposed: SavedDecision
     let projectCode: String
+    var proposedTitleOverride: String? = nil
     let reader: Mdx2Reader?
     let language: TermLanguage
     let onCancel: () -> Void
@@ -705,7 +706,7 @@ struct DecisionPromotionConflictSheet: View {
 
             HStack(alignment: .top, spacing: 10) {
                 comparisonCard(title: "当前全局通用决策", decision: existing, accent: palette.inkMuted)
-                comparisonCard(title: "\(projectCode) 拟提升决策", decision: proposed, accent: palette.textAccentHover)
+                comparisonCard(title: proposedTitleOverride ?? "\(projectCode) 拟提升决策", decision: proposed, accent: palette.textAccentHover)
             }
 
             HStack {

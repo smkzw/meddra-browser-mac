@@ -150,6 +150,47 @@ struct RootWindowView: View {
                 .preferredColorScheme(appState.preferredColorScheme)
                 .sheetToastOverlay(appState: appState)
         }
+        .sheet(
+            isPresented: Binding(
+                get: {
+                    if case .conflict = appState.pendingGlobalConflict { return true }
+                    return false
+                },
+                set: { shown in
+                    if !shown { appState.pendingGlobalConflict = nil }
+                }
+            )
+        ) {
+            if case .conflict(let existing, let proposed)? = appState.pendingGlobalConflict {
+                DecisionPromotionConflictSheet(
+                    existing: existing,
+                    proposed: proposed,
+                    projectCode: appState.selectedProject?.studyCode ?? "工作台",
+                    proposedTitleOverride: "拟写入全局通用决策",
+                    reader: appState.activeReader,
+                    language: appState.language,
+                    onCancel: {
+                        appState.pendingGlobalConflict = nil
+                    },
+                    onConfirmOverwrite: {
+                        Task {
+                            do {
+                                let res = try await appState.confirmGlobalDecision(proposed, replacing: existing)
+                                if case .saved = res {
+                                    appState.showToast("已覆盖全局通用决策", severity: .ok)
+                                }
+                            } catch {
+                                appState.showToast(error.localizedDescription, severity: .p0)
+                            }
+                        }
+                    }
+                )
+                .id("\(existing.id)|\(existing.updatedAt.timeIntervalSince1970)|\(existing.lltCode)")
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
+            }
+        }
         .alert(
             appState.pendingColdLoadPrompt?.title ?? "确认切换模型？",
             isPresented: Binding(

@@ -2453,7 +2453,9 @@ final class AppState {
         activeRootSheet != nil || coding.showColumnMapper ||
         coding.recodeTarget != nil || quickRecodeTarget != nil || auditRecodeTarget != nil ||
         coding.showBatchAcceptSheet || coding.showBatchNoteSheet ||
-        coding.showExportSummarySheet || coding.showClinicalExcelExportSheet || coding.showTermMatchInheritSheet || coding.draftMismatch != nil
+        coding.showExportSummarySheet || coding.showClinicalExcelExportSheet || coding.showTermMatchInheritSheet ||
+        coding.draftMismatch != nil || pendingGlobalConflict != nil ||
+        showNewProjectSheet || editingProject != nil || showArchiveTempBatchSheet
     }
 
     init(prefsStore: PreferencesStore = PreferencesStore(), cache: URL? = nil, credentialResolver:CredentialResolver? = nil, decisionStore: DecisionStore? = nil) {
@@ -5190,8 +5192,66 @@ final class AppState {
 
     // MARK: Coding Single-Key Review (D expands embedded inspector WITHOUT leaving Coding tab!)
     func handleCodingShortcut(_ char: String) {
-        guard activeTab == .coding, !hasAnyOverlayOpen, let session = coding.session, let model = coding.selectedModel else { return }
         let key = char.lowercased()
+        if activeTab == .coding, !hasAnyOverlayOpen, let session = coding.session,
+           workbenchMode == .review, coding.rowMode, coding.selectedModel == nil,
+           let table = coding.selectedTable,
+           let selectedRow = coding.selectedOriginalRowBySheet[table.sheetName],
+           let idx = coding.visibleIndices().first(where: { table.rows[$0].originalRowNumber == selectedRow }) {
+            let handle = table.rows[idx]
+            if handle.termID == nil, let sub = handle.submitted {
+                if ["a", "e", "r", "u"].contains(key) && isCodingLocked {
+                    showToast("词典版本与导入时不一致，请先切回原版本", severity: .p0)
+                    return
+                }
+                switch key {
+                case "e":
+                    guard let token = coding.revisionToken else { return }
+                    coding.recodeTarget = RecodeTarget(
+                        termID: "\(sub.id.sheet):\(sub.id.row):\(sub.id.column)",
+                        rawTerm: sub.rawTerm,
+                        codingType: sub.domain,
+                        decision: nil,
+                        suggestion: nil,
+                        initialLLTCode: handle.effective?.llt?.code ?? sub.submittedLLT,
+                        titleOverride: "审核改码",
+                        onSaveOverride: { lltCode, _, note in
+                            do {
+                                try await self.applyReview(ids: [sub.id], lltCode: lltCode, note: note, expected: token)
+                                self.showToast("已修订为 LLT \(String(lltCode))", severity: .ok)
+                                return true
+                            } catch {
+                                self.showToast(error.localizedDescription, severity: .p0)
+                                return false
+                            }
+                        }
+                    )
+                    return
+                case "u":
+                    guard coding.canUndoRowOverride else { return }
+                    Task {
+                        guard self.coding.session === session else { return }
+                        do {
+                            try await self.undoRowOverride()
+                            self.showToast("已撤销上次处置", severity: .p3)
+                        } catch {
+                            self.showToast(error.localizedDescription, severity: .p1)
+                        }
+                    }
+                    return
+                case "d":
+                    if let code = handle.effective?.llt?.code ?? sub.submittedLLT,
+                       let term = activeReader?.term(code: code, level: .llt) {
+                        inspect(term: term, recordHistoryEntry: false)
+                        withAnimation(.easeOut(duration: 0.16)) { coding.showEmbeddedInspector = true }
+                    }
+                    return
+                default:
+                    return
+                }
+            }
+        }
+        guard activeTab == .coding, !hasAnyOverlayOpen, let session = coding.session, let model = coding.selectedModel else { return }
         if ["a", "e", "r", "u"].contains(key) && isCodingLocked {
             showToast("词典版本与导入时不一致，请先切回原版本", severity: .p0)
             return

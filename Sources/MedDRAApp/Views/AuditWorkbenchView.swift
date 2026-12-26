@@ -1000,19 +1000,19 @@ struct AuditWorkbenchView: View {
             }
             if p0 > 0 {
                 Text("·").font(AppPalette.codeFont(size: 11)).foregroundStyle(palette.inkMuted)
-                auditCountButton("P0 \(p0)", active: appState.auditRiskFilter == .p0, tint: palette.semantic(.p0).fg) {
+                auditCountButton("\(CodingRisk.p0.shortClinicalLabelZh) \(p0)", active: appState.auditRiskFilter == .p0, tint: palette.semantic(.p0).fg) {
                     applyFilter(risk: .p0)
                 }
             }
             if p1 > 0 {
                 Text("·").font(AppPalette.codeFont(size: 11)).foregroundStyle(palette.inkMuted)
-                auditCountButton("P1 \(p1)", active: appState.auditRiskFilter == .p1, tint: palette.semantic(.p1).fg) {
+                auditCountButton("\(CodingRisk.p1.shortClinicalLabelZh) \(p1)", active: appState.auditRiskFilter == .p1, tint: palette.semantic(.p1).fg) {
                     applyFilter(risk: .p1)
                 }
             }
             if p2 > 0 {
                 Text("·").font(AppPalette.codeFont(size: 11)).foregroundStyle(palette.inkMuted)
-                auditCountButton("P2 \(p2)", active: appState.auditRiskFilter == .p2, tint: palette.semantic(.p2).fg) {
+                auditCountButton("\(CodingRisk.p2.shortClinicalLabelZh) \(p2)", active: appState.auditRiskFilter == .p2, tint: palette.semantic(.p2).fg) {
                     applyFilter(risk: .p2)
                 }
             }
@@ -1259,7 +1259,7 @@ struct AuditWorkbenchView: View {
             SegmentedItem(value: .filtered, title: "当前筛选", count: filteredRows.count)
         ]
         if let d = appState.auditDomainFilter {
-            rangeItems.append(SegmentedItem(value: .domain, title: "\(d.shortBadge) 域全部", count: domainRows.count))
+            rangeItems.append(SegmentedItem(value: .domain, title: "\(d.chineseShortName)全部", count: domainRows.count))
         }
         rangeItems.append(SegmentedItem(value: .all, title: "全部审核结果", count: allRows.count))
 
@@ -1308,7 +1308,7 @@ struct AuditWorkbenchView: View {
                             .font(AppPalette.codeFont(size: 12, weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
                     }
-                    Text("含 P0 \(p0) · P1 \(p1) · P2 \(p2) · 通过 \(ok)")
+                    Text("含 \(CodingRisk.p0.shortClinicalLabelZh) \(p0) · \(CodingRisk.p1.shortClinicalLabelZh) \(p1) · \(CodingRisk.p2.shortClinicalLabelZh) \(p2) · 核查一致 \(ok)")
                         .font(AppPalette.microFont())
                         .foregroundStyle(palette.inkMuted)
                     HStack {

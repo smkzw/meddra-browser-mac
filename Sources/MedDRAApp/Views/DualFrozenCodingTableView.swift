@@ -1023,6 +1023,7 @@ struct DualFrozenCodingTableRepresentable: NSViewRepresentable {
     let onSaveDecision: (_ termID: String) -> Void
     let onLocateInTree: (_ termID: String) -> Void
     var onSaveDecisionToGlobal: ((_ termID: String) -> Void)? = nil
+    var onInspectReviewRow: ((_ originalRowNumber: Int, _ lltCode: UInt32?) -> Void)? = nil
     var onConfirmOriginal: ((_ originalRowNumber: Int, _ row: AuditRow) -> Void)? = nil
     var onAdoptProposed: ((_ originalRowNumber: Int, _ row: AuditRow, _ lltCode: UInt32) -> Void)? = nil
     var onReviewRecode: ((_ originalRowNumber: Int, _ row: AuditRow) -> Void)? = nil
@@ -1615,7 +1616,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         let r = sender.clickedRow
         guard r >= 0, r < visibleIndices.count else { return }
         let row = table.rows[visibleIndices[r]]
-        guard let tid = row.coding?.id, row.coding?.llt != nil else { return }
+        guard let tid = row.termID, row.coding?.llt != nil else { return }
         parent.onDoubleClickLLT(row.originalRowNumber, tid)
     }
 
@@ -1654,13 +1655,13 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         if idxs.count == 1, let r = idxs.first, r < visibleIndices.count {
             let item = table.rows[visibleIndices[r]]
             parent.onMultiSelectRows([])
-            parent.onSelectRow(item.originalRowNumber, item.coding?.id)
+            parent.onSelectRow(item.originalRowNumber, item.termID)
         } else if idxs.count >= 2 {
             let nums = Set(idxs.compactMap { $0 < visibleIndices.count ? table.rows[visibleIndices[$0]].originalRowNumber : nil })
             parent.onMultiSelectRows(nums)
             if let r = src.selectedRow >= 0 ? src.selectedRow : idxs.first, r < visibleIndices.count {
                 let item = table.rows[visibleIndices[r]]
-                parent.onSelectRow(item.originalRowNumber, item.coding?.id)
+                parent.onSelectRow(item.originalRowNumber, item.termID)
             }
         } else {
             parent.onMultiSelectRows([])
@@ -1701,13 +1702,14 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             let v = (tableView.makeView(withIdentifier: col.identifier, owner: self) as? DotCellView) ?? DotCellView()
             v.identifier = col.identifier
             if parent.workbenchMode == .review {
-                if item.effective != nil {
+                switch item.reviewStatus {
+                case .resolved:
                     v.dot.layer?.backgroundColor = pal.nsSemantic(.ok).fg.cgColor
-                } else if coding?.status == .query {
+                case .query:
                     v.dot.layer?.backgroundColor = pal.nsSemantic(.p1).fg.cgColor
-                } else if let sub = item.submitted, sub.risk != .ok {
-                    v.dot.layer?.backgroundColor = pal.nsSemantic(sub.risk.severity).fg.cgColor
-                } else {
+                case .needsReview:
+                    v.dot.layer?.backgroundColor = pal.nsSemantic(item.reviewRisk.severity).fg.cgColor
+                case .consistent, nil:
                     v.dot.layer?.backgroundColor = pal.nsInkMuted.withAlphaComponent(0.28).cgColor
                 }
             } else if let coding {
@@ -1748,8 +1750,13 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 palette: pal,
                 subColor: subColor,
                 onLLTMouseDown: { [weak self] in
-                    guard let self, let tid = coding?.id else { return }
-                    self.parent.onClickLLT(item.originalRowNumber, tid)
+                    guard let self else { return }
+                    if let tid = item.termID {
+                        self.parent.onClickLLT(item.originalRowNumber, tid)
+                    } else if self.parent.workbenchMode == .review {
+                        let code = item.effective?.llt?.code ?? item.submitted?.submittedLLT
+                        self.parent.onInspectReviewRow?(item.originalRowNumber, code)
+                    }
                 },
                 onCopyCode: { [weak self] code in
                     self?.parent.onCopyText(String(code), "已复制代码 \(String(code))")
@@ -1780,7 +1787,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 onPrimary: { [weak self] in
                     guard let self, let sub = item.submitted else { return }
                     let proposedDiff: UInt32? = item.proposed?.llt.flatMap { $0.code != sub.submittedLLT ? $0.code : nil }
-                    if let code = proposedDiff, sub.risk != .ok {
+                    if let code = proposedDiff, item.reviewStatus == .needsReview {
                         self.parent.onAdoptProposed?(item.originalRowNumber, sub, code)
                     } else if sub.risk != .p0 && sub.risk != .p1 && sub.submittedLLT != nil && sub.llt?.code == sub.submittedLLT {
                         self.parent.onConfirmOriginal?(item.originalRowNumber, sub)
@@ -1880,7 +1887,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             previousSelectedIndexes = IndexSet(integer: visibleRow)
             let picked = table.rows[visibleIndices[visibleRow]]
             parent.onMultiSelectRows([])
-            parent.onSelectRow(picked.originalRowNumber, picked.coding?.id)
+            parent.onSelectRow(picked.originalRowNumber, picked.termID)
         }
 
         let menu = NSMenu()
@@ -1943,17 +1950,34 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             return menu
         }
 
-        guard let coding = item.coding else {
+        guard let coding = item.coding, item.termID != nil else {
             if parent.workbenchMode == .review, let sub = item.submitted {
                 let canConfirm = sub.risk != .p0 && sub.risk != .p1 && sub.submittedLLT != nil && sub.llt?.code == sub.submittedLLT
+                let proposedCode: UInt32? = item.proposed?.llt.flatMap { $0.code != sub.submittedLLT ? $0.code : nil }
                 add("确认原编码", enabled: !locked && canConfirm) { [weak self] in
                     self?.parent.onConfirmOriginal?(item.originalRowNumber, sub)
+                }
+                add(proposedCode.map { "采纳建议编码 (\(String($0)))" } ?? "采纳建议编码", enabled: !locked && proposedCode != nil) { [weak self] in
+                    guard let proposedCode else { return }
+                    self?.parent.onAdoptProposed?(item.originalRowNumber, sub, proposedCode)
                 }
                 add("修改编码…", enabled: !locked) { [weak self] in
                     self?.parent.onReviewRecode?(item.originalRowNumber, sub)
                 }
                 add("标记待质疑", enabled: !locked) { [weak self] in
                     self?.parent.onReviewQuery?(item.originalRowNumber, sub)
+                }
+                add("撤销上次处置", enabled: !locked && parent.onUndoReviewRow != nil) { [weak self] in
+                    self?.parent.onUndoReviewRow?()
+                }
+                menu.addItem(.separator())
+                add("查看详情   D", enabled: (item.effective?.llt?.code ?? sub.submittedLLT) != nil) { [weak self] in
+                    self?.parent.onInspectReviewRow?(item.originalRowNumber, item.effective?.llt?.code ?? sub.submittedLLT)
+                }
+                if let code = item.effective?.llt?.code ?? sub.submittedLLT {
+                    add("复制 8 位代码 (\(String(code)))") { [weak self] in
+                        self?.parent.onCopyText(String(code), "已复制代码 \(String(code))")
+                    }
                 }
             } else {
                 add("空原话行（无待编码内容）", enabled: false) {}
@@ -2028,7 +2052,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             self?.parent.onSaveDecision(coding.id)
         }
         if parent.isInProject {
-            add("同时存入全局通用决策库", enabled: canSave) { [weak self] in
+            add("存入全局通用决策库", enabled: canSave) { [weak self] in
                 guard canSave else { return }
                 self?.parent.onSelectRow(item.originalRowNumber, coding.id)
                 self?.parent.onSaveDecisionToGlobal?(coding.id)
@@ -2246,10 +2270,10 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 } else {
                     let origDisplay = submittedName.isEmpty ? (submittedCode.isEmpty ? "未提供原码" : "原码 \(submittedCode)") : "原: \(submittedName)"
                     lltButton.text = origDisplay
-                    lltButton.baseColor = sub.risk == .p0 ? palette.nsSemantic(.p0).fg : palette.nsInkPrimary
+                    lltButton.baseColor = row.reviewRisk == .p0 ? palette.nsSemantic(.p0).fg : palette.nsInkPrimary
                     lltButton.hoverColor = palette.nsTextAccentHover
-                    lltButton.isInteractive = row.coding != nil
-                    lltButton.onMouseDown = row.coding != nil ? { _, _ in onLLTMouseDown() } : nil
+                    lltButton.isInteractive = (row.termID != nil) || (row.effective?.llt?.code ?? sub.submittedLLT) != nil
+                    lltButton.onMouseDown = lltButton.isInteractive ? { _, _ in onLLTMouseDown() } : nil
                     if let code = sub.submittedLLT {
                         currentCode = code
                         codePill.isHidden = false
@@ -2258,14 +2282,14 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                         currentCode = nil
                         codePill.isHidden = true
                     }
-                    if let prop = row.proposed?.llt, prop.code != sub.submittedLLT {
+                    if let diff = row.candidateDifference, let prop = row.proposed?.llt {
                         let pName = (language == .en && !prop.secondary.isEmpty) ? prop.secondary : prop.primary
-                        subLabel.stringValue = "→ 建议: \(pName) (\(prop.code))"
-                        subLabel.textColor = palette.nsTextAccent
+                        subLabel.stringValue = "→ 建议: \(pName) (\(String(prop.code))) · \(diff.rawValue)"
+                        subLabel.textColor = sub.risk != .ok ? palette.nsSemantic(sub.risk.severity).fg : palette.nsTextAccent
                     } else if let firstFinding = row.findings.first {
                         subLabel.stringValue = firstFinding.reason
-                        subLabel.textColor = palette.nsSemantic(sub.risk.severity).fg
-                    } else if let pt = sub.pt {
+                        subLabel.textColor = palette.nsSemantic(row.reviewRisk.severity).fg
+                    } else if row.reviewStatus == .consistent, let pt = sub.pt {
                         subLabel.stringValue = "PT \(pt.displayPrimary(language: language)) · 核查一致"
                         subLabel.textColor = subColor
                     } else {
@@ -2395,7 +2419,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 recodeBtn.isHidden = false
                 queryBtn.isHidden = false
                 let btnFont = NSFont.systemFont(ofSize: 11, weight: .medium)
-                let hasValidProp = row.proposed?.llt.flatMap { $0.code != sub.submittedLLT ? $0.code : nil } != nil && sub.risk != .ok
+                let hasValidProp = row.proposed?.llt.flatMap { $0.code != sub.submittedLLT ? $0.code : nil } != nil && row.reviewStatus == .needsReview
                 recodeBtn.configure(title: hasValidProp ? "采纳" : "改码", font: btnFont, palette: palette, style: .action)
                 self.onRecode = hasValidProp ? onPrimary : onRecode
                 queryBtn.configure(title: "质疑", font: btnFont, palette: palette, style: .action)
@@ -2404,28 +2428,40 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             } else {
                 recodeBtn.isHidden = true
                 queryBtn.isHidden = true
-                if row.effective != nil {
+                let tip = row.findings.map(\.reason).joined(separator: "；")
+                toolTip = tip.isEmpty ? nil : tip
+                switch row.reviewStatus {
+                case .resolved:
                     let s = palette.nsSemantic(.ok)
                     badgeBox.isHidden = false
                     badgeLabel.stringValue = "已签核"
                     badgeLabel.textColor = s.fg
                     badgeBox.layer?.backgroundColor = s.bg.cgColor
                     badgeBox.layer?.borderColor = s.border.cgColor
-                } else if row.coding?.status == .query {
+                case .query:
                     let s = palette.nsSemantic(.p1)
                     badgeBox.isHidden = false
                     badgeLabel.stringValue = "待质疑"
                     badgeLabel.textColor = s.fg
                     badgeBox.layer?.backgroundColor = s.bg.cgColor
                     badgeBox.layer?.borderColor = s.border.cgColor
-                } else if sub.risk != .ok {
-                    let s = palette.nsSemantic(sub.risk.severity)
+                case .needsReview:
+                    let s = palette.nsSemantic(row.reviewRisk.severity)
+                    let text: String = {
+                        if sub.risk != .ok {
+                            if let diff = row.candidateDifference {
+                                return "\(sub.risk.shortClinicalLabelZh) · \(diff.rawValue)"
+                            }
+                            return sub.findings.first?.reason ?? sub.risk.shortClinicalLabelZh
+                        }
+                        return row.candidateDifference?.rawValue ?? row.findings.first?.reason ?? "建议复核"
+                    }()
                     badgeBox.isHidden = false
-                    badgeLabel.stringValue = row.findings.first?.reason ?? sub.risk.shortClinicalLabelZh
+                    badgeLabel.stringValue = text
                     badgeLabel.textColor = s.fg
                     badgeBox.layer?.backgroundColor = s.bg.cgColor
                     badgeBox.layer?.borderColor = s.border.cgColor
-                } else {
+                case .consistent, nil:
                     badgeBox.isHidden = true
                 }
             }

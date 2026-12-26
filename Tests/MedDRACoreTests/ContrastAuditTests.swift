@@ -2122,6 +2122,338 @@ final class ContrastAuditTests: XCTestCase {
         }
         XCTAssertEqual(app.endpointID, .cms)
     }
+
+    // MARK: - v2.5 Blind-Fix Frontend Wiring Regressions
+
+    @MainActor
+    func testV25BlindFixReviewZeroSecondaryFilterAndCandidateDifferenceBadges() async throws {
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reader = try makeBlindFixReader(in: dir)
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir.appending(path: "cache"))
+        let scanned = try DictionaryDiscovery.scan(roots: [dir])
+        app.releases = scanned.releases
+        if let rel = scanned.releases.first {
+            app.selectRelease(rel)
+            await app.buildTask?.value
+        }
+        let project = StudyProject(studyCode: "SYN-BF-01", name: "盲测修复核验项目", dictionary: DictionaryIdentity(reader: reader))
+        let savedProj = try await app.saveProject(project)
+        try await app.selectProject(savedProj)
+
+        // Linked review workbook: row 2 consistent (头痛→头痛), row 3 candidateDifference (头痛→偏头痛), row 4 invalid code
+        let csvURL = dir.appending(path: "bf-review.csv")
+        let csv = [
+            "SUBJID,VISIT,AETERM,LLTCODE,LLTTERM,PTCODE,PTTERM",
+            "S001,V1,头痛,10019211,头痛,10019211,头痛",
+            "S002,V1,头痛,10033511,偏头痛,10033511,偏头痛",
+            "S003,V2,发热,99999999,无效代码,10037660,发热"
+        ].joined(separator: "\n")
+        try csv.write(to: csvURL, atomically: true, encoding: .utf8)
+        let doc = try ListingParser.parse(url: csvURL)
+        try await app.importWorkbench(doc, mode: .review, label: "盲测审核")
+        let table = try XCTUnwrap(app.coding.selectedTable)
+        XCTAssertEqual(table.rows.map(\.reviewStatus), [.consistent, .needsReview, .needsReview])
+        XCTAssertNotNil(table.rows[1].candidateDifference)
+
+        // Zero secondary filter parity between rowQuery() and visibleIndices()
+        let query = app.coding.rowQuery()
+        XCTAssertEqual(query(table), app.coding.visibleIndices())
+        app.coding.reviewFilter = .needsReview
+        app.coding.reviewSeveritySubFilter = .candidateDifference
+        XCTAssertEqual(app.coding.rowQuery()(table), [1, 2])
+        XCTAssertEqual(app.coding.visibleIndices(), [1, 2])
+        app.coding.reviewFilter = .consistent
+        XCTAssertEqual(app.coding.visibleIndices(), [0])
+        app.coding.reviewFilter = .all
+        app.coding.reviewSeveritySubFilter = .all
+
+        // Table renders candidateDifference badge in findings column (not blank, never 核查一致) & uses 存入全局通用决策库
+        let parent = DualFrozenCodingTableRepresentable(
+            table: table,
+            visibleRowIndices: Array(table.rows.indices),
+            tableRevision: 1,
+            filters: [],
+            sort: .original,
+            hiddenColumnIndices: [],
+            savedColumnWidths: [:],
+            occurrenceCountByTerm: [:],
+            freezeCodingColumns: true,
+            expandCodingColumns: false,
+            compactRowDensity: false,
+            frozenPaneWidth: 420,
+            selectedOriginalRow: nil,
+            selectedOriginalRows: [],
+            scrollRequestNonce: nil,
+            scrollRequestRowNumber: nil,
+            pendingFilterPopoverColumnKey: nil,
+            language: .zh,
+            palette: AppPalette(scheme: .light),
+            isLocked: false,
+            workbenchMode: .review,
+            isInProject: true,
+            onSelectRow: { _, _ in },
+            onMultiSelectRows: { _ in },
+            onClickLLT: { _, _ in },
+            onDoubleClickLLT: { _, _ in },
+            onCopyText: { _, _ in },
+            onCycleSort: { _ in },
+            onSetSort: { _, _ in },
+            onApplyFilter: { _, _ in },
+            onClearPendingFilterPopover: {},
+            onClearRowScrollRequest: {},
+            onFrozenWidthChange: { _ in },
+            onFreezeWidthReset: {},
+            onSaveColumnWidth: { _, _ in },
+            onFilterSameVerbatim: { _ in },
+            onLocateInUniqueView: { _ in },
+            onAcceptDisplayed: { _, _ in },
+            onRecodeRow: { _, _, _ in },
+            onRequestAI: { _ in },
+            onQueryRow: { _, _ in },
+            onIgnoreRow: { _, _ in },
+            onClearDecisionRow: { _, _ in },
+            onSaveDecision: { _ in },
+            onLocateInTree: { _ in }
+        )
+        let container = DualFrozenContainerView(frame: NSRect(x: 0, y: 0, width: 1148, height: 420))
+        let coord = parent.makeCoordinator()
+        coord.container = container
+        container.leftTableView.delegate = coord
+        container.leftTableView.dataSource = coord
+        container.leftTableView.coordinator = coord
+        container.rightTableView.delegate = coord
+        container.rightTableView.dataSource = coord
+        container.rightTableView.coordinator = coord
+        coord.applyAppearance(palette: parent.palette)
+        coord.syncData(from: parent)
+
+        let findingsIdx = container.rightTableView.column(withIdentifier: .init("findings"))
+        XCTAssertGreaterThanOrEqual(findingsIdx, 0)
+        let findingsCol = container.rightTableView.tableColumns[findingsIdx]
+        let diffCell = coord.tableView(container.rightTableView, viewFor: findingsCol, row: 1)
+        let labels = diffCell?.subviews.flatMap { [$0] + $0.subviews }.compactMap { $0 as? NSTextField }.map(\.stringValue) ?? []
+        let expectedDiff = try XCTUnwrap(table.rows[1].candidateDifference?.rawValue)
+        XCTAssertTrue(labels.contains { $0.contains(expectedDiff) }, "Expected candidateDifference badge '\(expectedDiff)', got \(labels)")
+        XCTAssertFalse(labels.contains { $0.contains("核查一致") })
+
+        let menu = coord.buildContextMenu(forVisibleRow: 0, clickedTable: container.leftTableView, clickedColumnIndex: 0)
+        XCTAssertEqual(menu?.items.contains { $0.title == "存入全局通用决策库" }, true)
+        XCTAssertEqual(menu?.items.contains { $0.title.contains("同时存入") }, false)
+
+        // Unlinked pure-code review row passes nil termID and stays in submitted.id review-only menu branch
+        let pureCSV = dir.appending(path: "pure-code.csv")
+        try "AELLTCD,AEPTCD\n10019211,10019211\n".write(to: pureCSV, atomically: true, encoding: .utf8)
+        let pureDoc = try ListingParser.parse(url: pureCSV)
+        try await app.importWorkbench(pureDoc, mode: .review, label: "纯编码")
+        let pureSession = try XCTUnwrap(app.coding.session)
+        let pureReviewRows = await pureSession.reviewRows
+        let pureSub = try XCTUnwrap(pureReviewRows.first)
+        try await app.applyReview(ids: [pureSub.id], lltCode: nil, note: "核对", expected: try XCTUnwrap(app.coding.revisionToken))
+        let pureTable = try XCTUnwrap(app.coding.selectedTable)
+        XCTAssertNil(pureTable.rows[0].termID)
+        XCTAssertNotNil(pureTable.rows[0].coding)
+        var pickedTermID: String? = "sentinel"
+        let pureParent = DualFrozenCodingTableRepresentable(
+            table: pureTable,
+            visibleRowIndices: [0],
+            tableRevision: 1,
+            filters: [],
+            sort: .original,
+            hiddenColumnIndices: [],
+            savedColumnWidths: [:],
+            occurrenceCountByTerm: [:],
+            freezeCodingColumns: true,
+            expandCodingColumns: false,
+            compactRowDensity: false,
+            frozenPaneWidth: 420,
+            selectedOriginalRow: nil,
+            selectedOriginalRows: [],
+            scrollRequestNonce: nil,
+            scrollRequestRowNumber: nil,
+            pendingFilterPopoverColumnKey: nil,
+            language: .zh,
+            palette: AppPalette(scheme: .light),
+            isLocked: false,
+            workbenchMode: .review,
+            isInProject: true,
+            onSelectRow: { _, tid in pickedTermID = tid },
+            onMultiSelectRows: { _ in },
+            onClickLLT: { _, _ in },
+            onDoubleClickLLT: { _, _ in },
+            onCopyText: { _, _ in },
+            onCycleSort: { _ in },
+            onSetSort: { _, _ in },
+            onApplyFilter: { _, _ in },
+            onClearPendingFilterPopover: {},
+            onClearRowScrollRequest: {},
+            onFrozenWidthChange: { _ in },
+            onFreezeWidthReset: {},
+            onSaveColumnWidth: { _, _ in },
+            onFilterSameVerbatim: { _ in },
+            onLocateInUniqueView: { _ in },
+            onAcceptDisplayed: { _, _ in },
+            onRecodeRow: { _, _, _ in },
+            onRequestAI: { _ in },
+            onQueryRow: { _, _ in },
+            onIgnoreRow: { _, _ in },
+            onClearDecisionRow: { _, _ in },
+            onSaveDecision: { _ in },
+            onLocateInTree: { _ in }
+        )
+        let pureCoord = pureParent.makeCoordinator()
+        pureCoord.container = container
+        pureCoord.syncData(from: pureParent)
+        let pureMenu = pureCoord.buildContextMenu(forVisibleRow: 0, clickedTable: container.leftTableView, clickedColumnIndex: 0)
+        XCTAssertNil(pickedTermID, "Unlinked pure-code row must never expose temporary coding.id as verbatim termID")
+        XCTAssertEqual(pureMenu?.items.contains { $0.title == "修改编码…" }, true)
+        XCTAssertEqual(pureMenu?.items.contains { $0.title == "存入全局通用决策库" }, false)
+    }
+
+    @MainActor
+    func testV25BlindFixMapperDefaultModeAndUnpairedCodingColumns() async throws {
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try makeBlindFixReader(in: dir)
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir.appending(path: "cache"))
+
+        let blankDoc = try ListingParser.parse(data: Data("AETERM,AETERM_LLT_CD\n头痛, \n".utf8), filename: "blank.csv")
+        XCTAssertEqual(blankDoc.defaultWorkbenchMode, .coding)
+
+        let ambDoc = try ListingParser.parse(data: Data("AETERM,MHTERM,LLTCODE\n头痛,恶心,10019211\n".utf8), filename: "amb.csv")
+        XCTAssertEqual(ambDoc.defaultWorkbenchMode, .review)
+        let targets = ambDoc.defaultCodingSelection()
+        XCTAssertEqual(ambDoc.unpairedCodingColumns(for: targets).map(\.columnIndex), [2])
+        XCTAssertTrue(ambDoc.unpairedCodingColumns(for: targets, bindings: [targets[0].reference: [2]]).isEmpty)
+
+        for doc in [blankDoc, ambDoc] {
+            app.coding.document = doc
+            for scheme in [ColorScheme.light, .dark] {
+                let p = AppPalette(scheme: scheme)
+                let host = NSHostingView(
+                    rootView: ColumnMapperSheet(appState: app)
+                        .environment(\.palette, p)
+                        .environment(\.colorScheme, scheme)
+                        .frame(width: 820, height: 600)
+                )
+                host.frame = NSRect(x: 0, y: 0, width: 820, height: 600)
+                host.layoutSubtreeIfNeeded()
+                XCTAssertEqual(host.bounds.width, 820, accuracy: 0.5)
+            }
+        }
+    }
+
+    @MainActor
+    func testV25BlindFixGlobalConflictModalAndStaleReconflict() async throws {
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reader = try makeBlindFixReader(in: dir)
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir.appending(path: "cache"))
+        let scanned = try DictionaryDiscovery.scan(roots: [dir])
+        app.releases = scanned.releases
+        if let rel = scanned.releases.first {
+            app.selectRelease(rel)
+            await app.buildTask?.value
+        }
+
+        let old = try await app.globalDecisionStore.save(domain: .ae, rawTerm: "头痛", lltCode: 10_019_211, rationale: "旧口径", reader: reader)
+        let proposed = SavedDecision(
+            domain: .ae, normalizedRawTerm: old.normalizedRawTerm, dictionaryVersion: old.dictionaryVersion,
+            lltCode: 10_033_511, ptCode: 10_033_511, socCode: 10_029_205, rationale: "新口径", updatedAt: Date(),
+            sourceSignature: reader.sourceSignature
+        )
+        _ = app.presentGlobalConflict(.conflict(existing: old, proposed: proposed))
+        XCTAssertTrue(app.hasAnyOverlayOpen)
+        for scheme in [ColorScheme.light, .dark] {
+            let host = NSHostingView(
+                rootView: DecisionPromotionConflictSheet(
+                    existing: old,
+                    proposed: proposed,
+                    projectCode: "SYN-2026-01",
+                    proposedTitleOverride: "拟写入全局通用决策",
+                    reader: reader,
+                    language: .zh,
+                    onCancel: { app.pendingGlobalConflict = nil },
+                    onConfirmOverwrite: {}
+                )
+                .environment(\.palette, AppPalette(scheme: scheme))
+                .environment(\.colorScheme, scheme)
+                .frame(width: 600, height: 340)
+            )
+            host.frame = NSRect(x: 0, y: 0, width: 600, height: 340)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.width, 600, accuracy: 0.5)
+        }
+
+        // Simulate stale update (same LLT with newer updatedAt/rationale) before confirming -> re-conflicts with latest existing
+        let latest = try await app.globalDecisionStore.save(domain: .ae, rawTerm: "头痛", lltCode: 10_019_211, rationale: "中途更新", reader: reader)
+        let reconflict = try await app.confirmGlobalDecision(proposed, replacing: old)
+        if case .conflict(let current, _) = reconflict {
+            XCTAssertEqual(current, latest)
+            XCTAssertNotNil(app.pendingGlobalConflict)
+            let final = try await app.confirmGlobalDecision(proposed, replacing: current)
+            if case .saved = final {
+                XCTAssertNil(app.pendingGlobalConflict)
+            } else {
+                XCTFail("Expected .saved after confirming refreshed conflict")
+            }
+        } else {
+            XCTFail("Expected stale conflict refresh")
+        }
+    }
+
+    @MainActor
+    func testV25BlindFixQuickCodePhysicalLineRangeAndCopy02() throws {
+        let sample = "\n头痛\n\n恶心\tBAD"
+        let parsed = QuickCodeView.parseLineNumber(from: "第 4 行请按原话、域两列粘贴")
+        XCTAssertEqual(parsed, 4)
+        let range = try XCTUnwrap(QuickCodeView.physicalLineRange(line: 4, in: sample))
+        XCTAssertEqual((sample as NSString).substring(with: range), "恶心\tBAD")
+
+        let editor = QuickCodeTextEditor(
+            text: .constant(sample),
+            isFocused: .constant(false),
+            focusLineRequest: (4, UUID()),
+            palette: AppPalette(scheme: .light)
+        )
+        let coord = editor.makeCoordinator()
+        XCTAssertNil(coord.lastFocusNonce)
+        let scroll = NSScrollView()
+        let tv = NSTextView()
+        tv.string = sample
+        scroll.documentView = tv
+        tv.setSelectedRange(range)
+        XCTAssertEqual((tv.string as NSString).substring(with: tv.selectedRange()), "恶心\tBAD")
+
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        for rel in [
+            "Sources/MedDRAApp/Views/AuditWorkbenchView.swift",
+            "Sources/MedDRAApp/Views/CodingWorkspaceView.swift",
+            "Sources/MedDRAApp/Views/DualFrozenCodingTableView.swift",
+            "Sources/MedDRAApp/Views/QuickCodeView.swift"
+        ] {
+            let src = try String(contentsOf: root.appending(path: rel), encoding: .utf8)
+            XCTAssertFalse(src.contains("同时存入"), "Found deprecated 同时存入 in \(rel)")
+            XCTAssertFalse(src.contains("域全部"), "Found deprecated 域全部 in \(rel)")
+            XCTAssertFalse(src.contains("\"P0 \\("), "Found raw P0 prefix in \(rel)")
+            XCTAssertFalse(src.contains("\"P1 \\("), "Found raw P1 prefix in \(rel)")
+            XCTAssertFalse(src.contains("\"P2 \\("), "Found raw P2 prefix in \(rel)")
+        }
+    }
+
+    @MainActor
+    func testV25BlindFixExactAIFailedAndSkippedIDs() {
+        let state = CodingState()
+        var batch = AIBatchResult()
+        batch.failedIDs = ["AE:term-fail-2", "AE:term-fail-5"]
+        batch.skippedIDs = ["AE:term-skip-3"]
+        state.recordAIBatchOutcome(batch: batch, eligibleBefore: ["AE:term-ok-1", "AE:term-fail-2", "AE:term-skip-3", "AE:term-fail-5"])
+        XCTAssertEqual(state.lastAIBatchFailedIDs, ["AE:term-fail-2", "AE:term-fail-5"])
+        XCTAssertEqual(state.lastAIBatchSkippedIDs, ["AE:term-skip-3"])
+    }
 }
 
 private enum coordSheetNameHolder {

@@ -1311,6 +1311,7 @@ struct WindowConfigurator: NSViewRepresentable {
                     if appState.coding.recodeTarget != nil { appState.coding.recodeTarget = nil; return true }
                     if appState.quickRecodeTarget != nil { appState.quickRecodeTarget = nil; return true }
                     if appState.auditRecodeTarget != nil { appState.auditRecodeTarget = nil; return true }
+                    if appState.pendingGlobalConflict != nil { appState.pendingGlobalConflict = nil; return true }
                     if appState.showNewProjectSheet { appState.showNewProjectSheet = false; return true }
                     if appState.editingProject != nil { appState.editingProject = nil; return true }
                     if appState.showArchiveTempBatchSheet { appState.showArchiveTempBatchSheet = false; return true }

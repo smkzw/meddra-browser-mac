@@ -61,7 +61,10 @@ struct CodingWorkspaceView: View {
             case .descending(let k): return "desc:\(k)"
             }
         }()
-        let consKey = appState.coding.consistencyFilterGroup?.title ?? ""
+        let consKey = appState.coding.consistencyFilterGroup.map { group in
+            let k = group.keys.map { "\($0.sheet):\($0.column):\($0.row)" }.sorted().joined(separator: ",")
+            return "\(group.title)#\(k)"
+        } ?? ""
         return "\(appState.workbenchMode.rawValue)#\(sheet.sheetName)#\(sheet.targetColumnIndex ?? -1)#\(appState.coding.drillTermID ?? "")#\(appState.coding.tableRevision)#\(appState.coding.triageFilter.rawValue)#\(appState.coding.reviewFilter.rawValue)#\(appState.coding.reviewSeveritySubFilter.rawValue)#\(consKey)#\(appState.coding.tableSearch)#\(fKey)#\(sKey)"
     }
 
@@ -846,6 +849,13 @@ struct CodingWorkspaceView: View {
                                                     appState.inspectorSelection = nil
                                                 }
                                                 Task { await appState.loadCodingRowDetail(id: termID) }
+                                            } else if isReviewMode,
+                                                      let handle = sheet.rows.first(where: { $0.originalRowNumber == rowNum }),
+                                                      let code = handle.effective?.llt?.code ?? handle.submitted?.submittedLLT,
+                                                      let term = appState.activeReader?.term(code: code, level: .llt) {
+                                                appState.coding.inspectorOwnerTermID = nil
+                                                appState.coding.cancelDetail()
+                                                appState.inspect(term: term, recordHistoryEntry: false)
                                             } else {
                                                 appState.coding.inspectorOwnerTermID = nil
                                                 appState.inspectorSelection = nil
@@ -943,6 +953,20 @@ struct CodingWorkspaceView: View {
                                     },
                                     onSaveDecisionToGlobal: { termID in
                                         saveDecisionToGlobalStore(rowID: termID)
+                                    },
+                                    onInspectReviewRow: { rowNum, lltCode in
+                                        appState.coding.selectedOriginalRowBySheet[sheet.sheetName] = rowNum
+                                        appState.coding.selectedTermID = nil
+                                        appState.coding.inspectorOwnerTermID = nil
+                                        appState.coding.cancelDetail()
+                                        if let lltCode, let term = appState.activeReader?.term(code: lltCode, level: .llt) {
+                                            appState.inspect(term: term, recordHistoryEntry: false)
+                                        } else {
+                                            appState.inspectorSelection = nil
+                                        }
+                                        withAnimation(.easeOut(duration: 0.16)) {
+                                            appState.coding.showEmbeddedInspector = true
+                                        }
                                     },
                                     onConfirmOriginal: { _, subRow in
                                         guard let orig = subRow.submittedLLT ?? subRow.llt?.code, let token = appState.coding.revisionToken else { return }
@@ -1208,7 +1232,7 @@ struct CodingWorkspaceView: View {
                                 Task { await appState.coding.refreshTables() }
                             } label: {
                                 HStack {
-                                    Text("\(colTitle) (\(opt.codingType.shortBadge))")
+                                    Text("\(colTitle)（\(opt.codingType.chineseShortName)）")
                                     if opt.columnIndex == activeColIdx { Image(systemName: "checkmark") }
                                 }
                             }
@@ -2271,10 +2295,24 @@ struct CodingWorkspaceView: View {
                         .font(AppPalette.codeFont(size: 10.5))
                         .foregroundStyle(palette.inkMuted)
                     Spacer()
-                    if sub.risk != .ok {
-                        SeverityBadge(severity: sub.risk.severity, text: sub.risk.shortClinicalLabelZh)
-                    } else {
+                    switch handle.reviewStatus {
+                    case .resolved:
+                        SeverityBadge(severity: .ok, text: "已签核")
+                    case .query:
+                        SeverityBadge(severity: .p1, text: "待质疑")
+                    case .needsReview:
+                        if sub.risk != .ok {
+                            SeverityBadge(severity: sub.risk.severity, text: sub.risk.shortClinicalLabelZh)
+                            if let diff = handle.candidateDifference {
+                                SeverityBadge(severity: .p2, text: diff.rawValue)
+                            }
+                        } else {
+                            SeverityBadge(severity: .p2, text: handle.candidateDifference?.rawValue ?? "建议复核")
+                        }
+                    case .consistent:
                         SeverityBadge(severity: .ok, text: "核查一致")
+                    case nil:
+                        EmptyView()
                     }
                 }
                 Text(sub.rawTerm.isEmpty ? "（无原话）" : sub.rawTerm)
@@ -2290,11 +2328,11 @@ struct CodingWorkspaceView: View {
                         .font(AppPalette.compactFont())
                         .foregroundStyle(palette.inkBody)
                     if let eff = handle.effective?.llt {
-                        Text("复核签核：LLT \(eff.code) · \(eff.primary)")
+                        Text("复核签核：LLT \(String(eff.code)) · \(eff.primary)")
                             .font(AppPalette.compactFont(weight: .semibold))
                             .foregroundStyle(palette.semantic(.ok).fg)
                     } else if let prop = handle.proposed?.llt, prop.code != sub.submittedLLT {
-                        Text("建议修订：LLT \(prop.code) · \(prop.primary)")
+                        Text("建议修订：LLT \(String(prop.code)) · \(prop.primary)")
                             .font(AppPalette.compactFont(weight: .semibold))
                             .foregroundStyle(palette.textAccentHover)
                     }
@@ -2312,7 +2350,7 @@ struct CodingWorkspaceView: View {
 
                 HStack(spacing: 6) {
                     if let code = proposedCode {
-                        PrimaryActionButton(title: "采纳建议 (\(code))", icon: "checkmark", compact: true, isEnabled: !isLocked) {
+                        PrimaryActionButton(title: "采纳建议 (\(String(code)))", icon: "checkmark", compact: true, isEnabled: !isLocked) {
                             guard let token = appState.coding.revisionToken else { return }
                             Task {
                                 try? await appState.applyReview(ids: [sub.id], lltCode: code, note: "采纳建议编码", expected: token)
@@ -2389,7 +2427,7 @@ struct CodingWorkspaceView: View {
         return DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Text(row.domain.shortBadge)
+                    Text(row.domain.chineseShortName)
                         .font(AppPalette.codeFont(size: 10.5, weight: .semibold))
                         .foregroundStyle(palette.textAccentHover)
                         .padding(.horizontal, 5)
@@ -2886,7 +2924,7 @@ struct CodingWorkspaceView: View {
         Task {
             do {
                 guard case .saved = try await appState.saveCodingDecisionToGlobalStore(rowID: rowID) else { return }
-                appState.showToast("已同时存入全局通用决策库", severity: .ok)
+                appState.showToast("已存入全局通用决策库", severity: .ok)
             } catch {
                 appState.showToast(error.localizedDescription, severity: .p0)
             }
@@ -3337,9 +3375,9 @@ struct CodingWorkspaceView: View {
             SegmentedItem(value: .selected, title: "选中项", count: selectedCount)
         ]
         if let activeDomain = appState.coding.codingTypeFilter {
-            rangeItems.append(SegmentedItem(value: .domain, title: "\(activeDomain.shortBadge) 域全部", count: domainCount))
+            rangeItems.append(SegmentedItem(value: .domain, title: "\(activeDomain.chineseShortName)全部", count: domainCount))
         }
-        rangeItems.append(SegmentedItem(value: .all, title: "全部域", count: allCount))
+        rangeItems.append(SegmentedItem(value: .all, title: "全部分类", count: allCount))
 
         let effectiveRange: CodingState.ResultRange = (exportRange == .domain && appState.coding.codingTypeFilter == nil) ? .filtered : exportRange
         let plan = appState.coding.exportPlan(effectiveRange)

@@ -6,11 +6,51 @@ import SwiftUI
 struct QuickCodeView: View {
     @Environment(\.palette) private var palette
     @Bindable var appState: AppState
-    @FocusState private var inputFocused: Bool
+    @State private var inputFocused: Bool = false
+    @State private var focusLineRequest: (line: Int, nonce: UUID)? = nil
     @State private var selectedRowID: String? = nil
     @State private var showInspector = false
     @State private var inspectorDragStart: Double? = nil
     @State private var aiRequestingID: String? = nil
+
+    static func parseLineNumber(from error: String) -> Int? {
+        guard let regex = try? NSRegularExpression(pattern: #"第\s*(\d+)\s*行"#),
+              let match = regex.firstMatch(in: error, range: NSRange(error.startIndex..., in: error)),
+              let range = Range(match.range(at: 1), in: error),
+              let num = Int(error[range]), num >= 1 else {
+            return nil
+        }
+        return num
+    }
+
+    /// Computes exact UTF-16 NSRange for a 1-based physical line (counting blank lines, matching QuickCoding).
+    static func physicalLineRange(line: Int, in text: String) -> NSRange? {
+        guard line >= 1 else { return nil }
+        let nsText = text as NSString
+        var currentLine = 1
+        var lineStart = 0
+        var i = 0
+        let length = nsText.length
+        while i < length {
+            let ch = nsText.character(at: i)
+            let isCRLF = (ch == 0x000D && i + 1 < length && nsText.character(at: i + 1) == 0x000A)
+            let isNewline = (ch == 0x000A || ch == 0x000D)
+            if isNewline {
+                if currentLine == line {
+                    return NSRange(location: lineStart, length: i - lineStart)
+                }
+                i += isCRLF ? 2 : 1
+                lineStart = i
+                currentLine += 1
+            } else {
+                i += 1
+            }
+        }
+        if currentLine == line {
+            return NSRange(location: lineStart, length: length - lineStart)
+        }
+        return nil
+    }
 
     private var lineCount: Int {
         appState.quickInputText.split(whereSeparator: \.isNewline).filter {
@@ -146,7 +186,7 @@ struct QuickCodeView: View {
                     if appState.quickInputText.isEmpty {
                         GhostActionButton("填入示例", tint: palette.textAccent) {
                             appState.quickInputText = "头痛\n血小板升高\n恶心呕吐\n白细胞升高\n阑尾切除术\tSH\n高血压\tMH"
-                            inputFocused = true
+                            focusLineRequest = (1, UUID())
                         }
                     } else {
                         GhostActionButton("清空", tint: palette.inkMuted) {
@@ -161,31 +201,33 @@ struct QuickCodeView: View {
                 }
 
                 let editorShape = RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous)
-                TextEditor(text: $appState.quickInputText)
-                    .font(AppPalette.bodyFont())
-                    .lineSpacing(4)
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .background(palette.dataSubtle, in: editorShape)
-                    .overlay(
-                        editorShape.strokeBorder(inputFocused ? palette.textAccent : palette.borderSubtle, lineWidth: inputFocused ? 1 : 0.85)
-                    )
-                    .overlay(alignment: .topLeading) {
-                        if appState.quickInputText.isEmpty {
-                            Text("每行一条原话\n按 Tab 键分隔第二列可指定分类，如：\n阑尾切除术\tSH\n高血压\tMH")
-                                .font(AppPalette.compactFont())
-                                .lineSpacing(4)
-                                .foregroundStyle(palette.inkMuted)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 12)
-                                .allowsHitTesting(false)
-                        }
+                QuickCodeTextEditor(
+                    text: $appState.quickInputText,
+                    isFocused: $inputFocused,
+                    focusLineRequest: focusLineRequest,
+                    palette: palette
+                )
+                .padding(4)
+                .background(palette.dataSubtle, in: editorShape)
+                .overlay(
+                    editorShape.strokeBorder(inputFocused ? palette.textAccent : palette.borderSubtle, lineWidth: inputFocused ? 1 : 0.85)
+                )
+                .overlay(alignment: .topLeading) {
+                    if appState.quickInputText.isEmpty {
+                        Text("每行一条原话\n按 Tab 键分隔第二列可指定分类，如：\n阑尾切除术\tSH\n高血压\tMH")
+                            .font(AppPalette.compactFont())
+                            .lineSpacing(4)
+                            .foregroundStyle(palette.inkMuted)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 10)
+                            .allowsHitTesting(false)
                     }
-                    .focused($inputFocused)
+                }
 
                 if let err = appState.quickError {
+                    let lineNum = Self.parseLineNumber(from: err)
                     Button {
-                        inputFocused = true
+                        focusLineRequest = (lineNum ?? 1, UUID())
                     } label: {
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -196,7 +238,7 @@ struct QuickCodeView: View {
                                     .font(AppPalette.microFont(weight: .medium))
                                     .multilineTextAlignment(.leading)
                                     .fixedSize(horizontal: false, vertical: true)
-                                Text("点击回到输入框定位修正")
+                                Text(lineNum.map { "点击选中并聚焦第 \($0) 行修正" } ?? "点击回到输入框定位修正")
                                     .font(.system(size: 10, weight: .medium))
                                     .opacity(0.85)
                             }
@@ -395,7 +437,7 @@ struct QuickCodeView: View {
             }
             .disabled(!canSaveQuickDecision(row))
             if appState.selectedProject != nil {
-                Button("同时存入全局通用决策库") {
+                Button("存入全局通用决策库") {
                     saveQuickDecision(for: row, toGlobal: true)
                 }
                 .disabled(!canSaveQuickDecision(row))
@@ -514,7 +556,11 @@ struct QuickCodeView: View {
             } catch is CancellationError {
                 // ignore
             } catch {
-                appState.quickError = error.localizedDescription
+                let message = error.localizedDescription
+                appState.quickError = message
+                if let lineNum = Self.parseLineNumber(from: message) {
+                    focusLineRequest = (lineNum, UUID())
+                }
             }
             appState.isRunningQuick = false
         }
@@ -584,6 +630,101 @@ struct QuickCodeView: View {
                     appState.showToast(error.localizedDescription, severity: .p0)
                 }
             }
+        }
+    }
+}
+
+/// AppKit text editor supporting physical line selection, scroll-to-visible, and find-indicator highlight.
+struct QuickCodeTextEditor: NSViewRepresentable {
+    @Binding var text: String
+    @Binding var isFocused: Bool
+    var focusLineRequest: (line: Int, nonce: UUID)?
+    let palette: AppPalette
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+
+        let tv = NSTextView()
+        tv.delegate = context.coordinator
+        tv.isEditable = true
+        tv.isSelectable = true
+        tv.allowsUndo = true
+        tv.isRichText = false
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.drawsBackground = false
+        tv.textContainerInset = NSSize(width: 6, height: 6)
+        tv.font = .systemFont(ofSize: 13)
+        tv.textColor = palette.nsInkPrimary
+        tv.insertionPointColor = palette.nsInkPrimary
+        tv.isVerticallyResizable = true
+        tv.isHorizontallyResizable = false
+        tv.autoresizingMask = [.width]
+        tv.textContainer?.widthTracksTextView = true
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 4
+        tv.defaultParagraphStyle = para
+        tv.typingAttributes = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: palette.nsInkPrimary, .paragraphStyle: para]
+        tv.string = text
+
+        scroll.documentView = tv
+        context.coordinator.textView = tv
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let tv = scroll.documentView as? NSTextView else { return }
+        tv.textColor = palette.nsInkPrimary
+        tv.insertionPointColor = palette.nsInkPrimary
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = 4
+        tv.typingAttributes = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: palette.nsInkPrimary, .paragraphStyle: para]
+        if tv.string != text && !tv.hasMarkedText() {
+            let sel = tv.selectedRange()
+            tv.string = text
+            let maxLoc = (text as NSString).length
+            tv.setSelectedRange(NSRange(location: min(sel.location, maxLoc), length: 0))
+        }
+        if let req = focusLineRequest, req.nonce != context.coordinator.lastFocusNonce {
+            context.coordinator.lastFocusNonce = req.nonce
+            DispatchQueue.main.async {
+                tv.window?.makeFirstResponder(tv)
+                if let range = QuickCodeView.physicalLineRange(line: req.line, in: tv.string) {
+                    tv.setSelectedRange(range)
+                    tv.scrollRangeToVisible(range)
+                    tv.showFindIndicator(for: range)
+                }
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: QuickCodeTextEditor
+        weak var textView: NSTextView?
+        var lastFocusNonce: UUID? = nil
+
+        init(parent: QuickCodeTextEditor) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView, !tv.hasMarkedText() else { return }
+            parent.text = tv.string
+        }
+
+        func textDidBeginEditing(_ notification: Notification) {
+            parent.isFocused = true
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            parent.isFocused = false
         }
     }
 }
