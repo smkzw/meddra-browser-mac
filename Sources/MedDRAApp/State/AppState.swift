@@ -2010,6 +2010,8 @@ final class AppState {
 
     // Dictionary state
     var roots: [URL] = []
+    var hasDiscoveredLibrary: Bool { !releases.isEmpty || selectedRelease != nil || activeReader != nil }
+    var isUsingSharedReadOnlyDictionary: Bool { roots.isEmpty && (!releases.isEmpty || selectedRelease != nil) }
     var releases: [MedDRARelease] = []
     var discoveryWarnings: [String] = []
     var selectedRelease: MedDRARelease?

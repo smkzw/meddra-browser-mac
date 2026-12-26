@@ -22,6 +22,7 @@ def run(*args, **kwargs):
     return subprocess.run(list(map(str, args)), check=True, **kwargs)
 
 def scan(folder):
+    allowed_shared = ('/Users/Shared/PersonalAppData/MedDRA', '/Users/Shared/PersonalAppData/ai.env')
     for p in folder.rglob('*'):
         if p.is_symlink():
             if p.name != 'Applications' or os.readlink(p) != '/Applications':
@@ -31,8 +32,12 @@ def scan(folder):
             raise RuntimeError(f'Forbidden payload: {p}')
         if p.is_file():
             content = p.read_bytes()
-            if any(path.encode(encoding) in content for path in ('/Users/', '/private/var/folders/', '/var/folders/') for encoding in ('utf-8', 'utf-16le', 'utf-16be')):
-                raise RuntimeError(f'Build-machine path leaked: {p}')
+            for encoding in ('utf-8', 'utf-16le', 'utf-16be'):
+                scrubbed = content
+                for ok in allowed_shared:
+                    scrubbed = scrubbed.replace(ok.encode(encoding), b'')
+                if any(path.encode(encoding) in scrubbed for path in ('/Users/', '/private/var/folders/', '/var/folders/')):
+                    raise RuntimeError(f'Build-machine path leaked: {p}')
 
 def render(source, destination, profile, pdf=False, size='800,560'):
     run(CHROME, '--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking',

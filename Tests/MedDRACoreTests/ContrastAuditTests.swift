@@ -1705,6 +1705,95 @@ final class ContrastAuditTests: XCTestCase {
         XCTAssertEqual(overRes.changed, 1)
         XCTAssertEqual(overRes.preservedExceptions, 0)
     }
+
+    @MainActor
+    func testV24CMSSettingsViewEndpointLockedModelAndEffortChoices() {
+        XCTAssertEqual(EndpointID.allCases, [.cms, .dgx, .custom])
+        XCTAssertEqual(LLMPreset.cmsEfforts, ["low", "medium", "high"])
+        XCTAssertFalse(LLMPreset.cmsEfforts.contains("none"))
+        XCTAssertFalse(LLMPreset.cmsEfforts.contains("off"))
+        XCTAssertEqual(LLMPreset.cmsEffort(nil), "low")
+        XCTAssertEqual(LLMPreset.cmsEffort("none"), "low")
+        XCTAssertEqual(LLMPreset.cmsEffort("high"), "high")
+
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: CodingEngineTests().root())
+        XCTAssertEqual(app.endpointID, .cms)
+        XCTAssertEqual(app.currentAIPreset.baseURL.absoluteString, "https://new-api.mediportal.com.cn/v1")
+        XCTAssertEqual(app.currentAIPreset.model, LLMPreset.cmsModel)
+        app.modelID = "deepseek"
+        XCTAssertEqual(app.currentAIPreset.model, LLMPreset.cmsModel, "CMS must lock strictly to glm-5.3-flash")
+        app.aiEnabled = false
+        XCTAssertEqual(app.aiStatusSummary, "AI 已关闭")
+        app.aiEnabled = true
+        app.aiApiKey = "sk-synthetic-test"
+        XCTAssertEqual(app.aiStatusSummary, "CMS · glm-5.3-flash")
+
+        app.endpointID = .dgx
+        app.aiApiKey = "sk-synthetic-test"
+        XCTAssertEqual(app.currentAIPreset.model, "deepseek")
+        XCTAssertEqual(app.aiStatusSummary, "DGX · deepseek")
+        app.resetAICredential()
+        XCTAssertFalse(SettingsView.cleanAIError(LLMClient.Failure.http(503)).contains("503"))
+        XCTAssertFalse(SettingsView.cleanAIError(NSError(domain: "AI", code: 503, userInfo: [NSLocalizedDescriptionKey: "服务繁忙 [AI_HTTP_503]"])).contains("503"))
+
+        app.endpointID = .cms
+        app.settingsSection = .ai
+        for scheme in [ColorScheme.light, .dark] {
+            let host = NSHostingView(
+                rootView: SettingsView(appState: app)
+                    .environment(\.palette, AppPalette(scheme: scheme))
+                    .environment(\.colorScheme, scheme)
+                    .frame(width: 960, height: 680)
+            )
+            host.frame = NSRect(x: 0, y: 0, width: 960, height: 680)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.width, 960, accuracy: 0.5)
+        }
+        app.endpointID = .dgx
+        let dgxHost = NSHostingView(
+            rootView: SettingsView(appState: app)
+                .environment(\.palette, AppPalette(scheme: .light))
+                .environment(\.colorScheme, .light)
+                .frame(width: 960, height: 680)
+        )
+        dgxHost.frame = NSRect(x: 0, y: 0, width: 960, height: 680)
+        dgxHost.layoutSubtreeIfNeeded()
+        XCTAssertEqual(dgxHost.bounds.width, 960, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testV24SharedReadOnlyDictionaryAvoidsEmptyLibraryState() async throws {
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try makeBlindFixReader(in: dir)
+        let scanned = try DictionaryDiscovery.scan(roots: [dir])
+        let release = try XCTUnwrap(scanned.releases.first)
+
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir.appending(path: "cache"))
+        XCTAssertTrue(app.roots.isEmpty)
+        XCTAssertFalse(app.hasDiscoveredLibrary)
+        app.releases = [release]
+        XCTAssertTrue(app.hasDiscoveredLibrary)
+        XCTAssertTrue(app.isUsingSharedReadOnlyDictionary)
+
+        app.selectRelease(release)
+        await app.buildTask?.value
+        XCTAssertNotNil(app.activeReader)
+        XCTAssertTrue(app.roots.isEmpty)
+        XCTAssertTrue(app.isUsingSharedReadOnlyDictionary)
+
+        app.settingsSection = .dictionary
+        let host = NSHostingView(
+            rootView: SettingsView(appState: app)
+                .environment(\.palette, AppPalette(scheme: .light))
+                .environment(\.colorScheme, .light)
+                .frame(width: 960, height: 680)
+        )
+        host.frame = NSRect(x: 0, y: 0, width: 960, height: 680)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(host.bounds.height, 680, accuracy: 0.5)
+    }
 }
 
 private enum coordSheetNameHolder {

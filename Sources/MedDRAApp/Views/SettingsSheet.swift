@@ -40,7 +40,7 @@ struct SettingsView: View {
     }
 
     private var selectedDGXModel: DGXModel? {
-        DGXModel.find(appState.modelID) ?? DGXModel.all.first
+        DGXModel.find(appState.modelID) ?? DGXModel.find(LLMPreset.dgx.model)
     }
 
     var body: some View {
@@ -95,7 +95,8 @@ struct SettingsView: View {
             refreshCatalogOnly()
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MedDRAVerifySeedCatalogProbe"))) { note in
-            if appState.endpointID == .dgx, let probe = note.object as? DisplayModelCatalog {
+            guard let probe = note.object as? DisplayModelCatalog else { return }
+            if appState.endpointID == .dgx || (appState.endpointID == .cms && probe.models == [LLMPreset.cmsModel]) {
                 catalogProbe = probe
                 appState.aiAvailableModels = probe.models
                 appState.aiTestStatus = "测通成功 · 目录 \(probe.elapsedMS) ms · 首字 456 ms"
@@ -143,10 +144,30 @@ struct SettingsView: View {
 
                 DataReadingSurface(cornerRadius: AppPalette.radiusMD) {
                     if appState.roots.isEmpty {
-                        Text("尚未添加本地 MedDRA 目录")
-                            .font(AppPalette.compactFont())
-                            .foregroundStyle(palette.inkMuted)
+                        if appState.hasDiscoveredLibrary {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(palette.semantic(.ok).fg)
+                                    .padding(.top, 1)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("已自动识别本机共享词典目录（只读使用）")
+                                        .font(AppPalette.compactFont(weight: .semibold))
+                                        .foregroundStyle(palette.inkPrimary)
+                                    Text("当前直接使用本机共享 MedDRA 词典包，无需重复导入；也可点击右上角添加个人词典目录。")
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.inkMuted)
+                                }
+                                Spacer()
+                            }
                             .padding(14)
+                            .accessibilityIdentifier("settings.dictionary.sharedReadOnlyBanner")
+                        } else {
+                            Text("尚未添加本地 MedDRA 目录")
+                                .font(AppPalette.compactFont())
+                                .foregroundStyle(palette.inkMuted)
+                                .padding(14)
+                        }
                     } else {
                         VStack(spacing: 0) {
                             ForEach(Array(appState.roots.enumerated()), id: \.element.path) { idx, url in
@@ -273,17 +294,17 @@ struct SettingsView: View {
 
     private func endpointTitle(_ id: EndpointID) -> String {
         switch id {
-        case .dgx: return "DGX 集群（内网）"
-        case .cms: return "CMS 网关（默认）"
+        case .cms: return "CMS 网关（默认 · GLM-5.3 Flash）"
+        case .dgx: return "DGX 集群（内网 · DeepSeek Low）"
         case .custom: return "自定义"
         }
     }
 
     private func endpointSubtitle(_ id: EndpointID) -> String? {
         switch id {
-        case .dgx: return "内网直连，自动识别本机环境密钥"
-        case .cms: return "仅使用 glm-5.3-flash，自动识别本机环境密钥"
-        case .custom: return "仅接受 HTTPS 地址，按地址隔离钥匙串密钥"
+        case .cms: return "默认直连 CMS 网关，固定模型 glm-5.3-flash，自动识别本机环境密钥"
+        case .dgx: return "内网直连 DGX 集群，默认 deepseek，自动识别本机环境密钥"
+        case .custom: return "仅接受 HTTPS 接口地址，按地址隔离系统钥匙串密钥"
         }
     }
 
@@ -437,18 +458,67 @@ struct SettingsView: View {
                                     .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
                             }
                         } else if appState.endpointID == .cms {
-                            Text(LLMPreset.cms.baseURL.absoluteString).textSelection(.enabled)
-                            Text("对话模型  " + LLMPreset.cmsModel)
-                            RefinedSegmentedControl(
-                                items: LLMPreset.cmsEfforts.map { SegmentedItem(value: $0, title: effortLabel($0)) },
-                                selection: Binding(
-                                    get: { LLMPreset.cmsEffort(appState.effortByModel[LLMPreset.cmsModel]) },
-                                    set: { appState.effortByModel[LLMPreset.cmsModel] = $0 }
-                                ),
-                                height: AppPalette.formControlHeight,
-                                outerRadius: AppPalette.formControlRadius
-                            )
-                            .accessibilityIdentifier("settings.ai.effortPicker")
+                            HStack(spacing: 12) {
+                                Text("接口地址")
+                                    .font(AppPalette.bodyFont(weight: .medium))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .frame(width: 84, alignment: .leading)
+                                Text(LLMPreset.cms.baseURL.absoluteString)
+                                    .font(AppPalette.codeFont(size: 12))
+                                    .foregroundStyle(palette.inkMuted)
+                                    .textSelection(.enabled)
+                                Spacer()
+                            }
+
+                            HStack(spacing: 12) {
+                                Text("对话模型")
+                                    .font(AppPalette.bodyFont(weight: .medium))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .frame(width: 84, alignment: .leading)
+                                HStack(spacing: 8) {
+                                    Text(LLMPreset.cmsModel)
+                                        .font(AppPalette.codeFont(size: 12, weight: .semibold))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .textSelection(.enabled)
+                                    Spacer()
+                                    Text("已锁定唯一模型")
+                                        .font(AppPalette.microFont(weight: .medium))
+                                        .foregroundStyle(palette.inkMuted)
+                                }
+                                .padding(.horizontal, 10)
+                                .frame(height: AppPalette.formControlHeight)
+                                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous)
+                                        .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
+                                )
+                                .accessibilityIdentifier("settings.ai.cmsLockedModel")
+                            }
+
+                            HStack(alignment: .top, spacing: 12) {
+                                Text("思考深度")
+                                    .font(AppPalette.bodyFont(weight: .medium))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .frame(width: 84, alignment: .leading)
+                                    .padding(.top, 7)
+                                VStack(alignment: .leading, spacing: 5) {
+                                    RefinedSegmentedControl(
+                                        items: LLMPreset.cmsEfforts.map { SegmentedItem(value: $0, title: effortLabel($0)) },
+                                        selection: Binding(
+                                            get: { LLMPreset.cmsEffort(appState.effortByModel[LLMPreset.cmsModel]) },
+                                            set: { appState.effortByModel[LLMPreset.cmsModel] = $0 }
+                                        ),
+                                        height: AppPalette.formControlHeight,
+                                        outerRadius: AppPalette.formControlRadius
+                                    )
+                                    .accessibilityIdentifier("settings.ai.effortPicker")
+
+                                    Text("默认轻度（推荐），兼顾临床批量编码速度与推理质量；单条人工复核按所选深度执行。")
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.inkMuted)
+                                }
+                                Spacer()
+                            }
                         } else {
                             HStack(spacing: 12) {
                                 Text("接口地址")
@@ -564,9 +634,13 @@ struct SettingsView: View {
                                             )
                                             .accessibilityIdentifier("settings.ai.effortPicker")
 
-                                            Text("批量编码按速度与质量平衡策略自动处理；单条人工复核按上方所选深度执行。")
-                                                .font(AppPalette.microFont())
-                                                .foregroundStyle(palette.inkMuted)
+                                            Text(
+                                                model.id == "qwen"
+                                                    ? "提示：qwen 开启思考深度时耗时偏长；如需更快批量响应可保持轻度或切换至 deepseek。"
+                                                    : "批量编码按速度与质量平衡策略自动处理；单条人工复核按上方所选深度执行。"
+                                            )
+                                            .font(AppPalette.microFont())
+                                            .foregroundStyle(palette.inkMuted)
                                         }
                                     }
                                     Spacer()
@@ -605,7 +679,11 @@ struct SettingsView: View {
                                         .textFieldStyle(.plain)
                                         .font(AppPalette.codeFont(size: 12))
                                         .foregroundStyle(palette.inkPrimary)
-                                        .highContrastPlaceholder("输入覆盖密钥（留空则自动读取本机环境）", isEmpty: appState.aiApiKey.isEmpty, font: AppPalette.codeFont(size: 12))
+                                        .highContrastPlaceholder(
+                                            appState.endpointID == .custom ? "输入此接口的 API 密钥" : "输入覆盖密钥（留空则自动读取本机环境）",
+                                            isEmpty: appState.aiApiKey.isEmpty,
+                                            font: AppPalette.codeFont(size: 12)
+                                        )
                                         .padding(.horizontal, 10)
                                         .frame(height: AppPalette.formControlHeight)
                                         .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
@@ -648,7 +726,7 @@ struct SettingsView: View {
                             .accessibilityIdentifier("settings.ai.testButton")
 
                             SecondaryActionButton(
-                                title: "刷新模型目录",
+                                title: "刷新状态",
                                 icon: "arrow.clockwise",
                                 form: true,
                                 isEnabled: appState.aiEnabled && !appState.aiTesting
@@ -658,7 +736,7 @@ struct SettingsView: View {
                             .accessibilityIdentifier("settings.ai.modelsButton")
 
                             if !appState.aiEnabled {
-                                Text("开启 AI 辅助后可测试连通与刷新模型目录")
+                                Text("开启 AI 辅助后可测试连通与刷新状态")
                                     .font(AppPalette.microFont())
                                     .foregroundStyle(palette.inkMuted)
                             }
@@ -690,45 +768,73 @@ struct SettingsView: View {
 
                         if let probe = catalogProbe, !probe.models.isEmpty, appState.endpointID != .cms || probe.models == [LLMPreset.cmsModel] {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("实时模型状态（目录响应 \(probe.elapsedMS) ms · 密钥有效）")
+                                Text(
+                                    appState.endpointID == .cms
+                                        ? "实时状态（目录响应 \(probe.elapsedMS) ms · 密钥有效）"
+                                        : "实时模型状态（目录响应 \(probe.elapsedMS) ms · 密钥有效）"
+                                )
                                     .font(AppPalette.microFont(weight: .semibold))
                                     .foregroundStyle(palette.inkMuted)
-                                ModelStatusFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
-                                    ForEach(probe.models, id: \.self) { m in
-                                        let st = probe.status[m] ?? .unknown
-                                        let isCurrent = appState.modelID == m
-                                        let stColor = Self.modelStatusColor(for: st, isCurrent: isCurrent, palette: palette)
-                                        Button {
-                                            if DGXModel.find(m) != nil {
-                                                appState.modelID = m
-                                            }
-                                        } label: {
-                                            HStack(spacing: 5) {
-                                                Text(m)
-                                                    .font(AppPalette.codeFont(size: 11, weight: isCurrent ? .semibold : .medium))
-                                                    .foregroundStyle(isCurrent ? palette.textAccentHover : palette.inkPrimary)
-                                                    .lineLimit(1)
-                                                Text(st.rawValue)
-                                                    .font(AppPalette.microFont(weight: .medium))
-                                                    .foregroundStyle(stColor)
-                                                    .lineLimit(1)
-                                            }
-                                            .fixedSize(horizontal: true, vertical: false)
-                                            .padding(.horizontal, 9)
-                                            .frame(height: 26)
-                                            .background(isCurrent ? palette.primaryTint : palette.dataSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                    .strokeBorder(isCurrent ? palette.primary.opacity(0.45) : palette.borderSubtle, lineWidth: 0.8)
-                                            )
-                                        }
-                                        .buttonStyle(.plain)
-                                        .accessibilityIdentifier("settings.ai.modelStatus.\(m)")
+                                if appState.endpointID == .cms {
+                                    let st = probe.status[LLMPreset.cmsModel] ?? .resident
+                                    let stColor = Self.modelStatusColor(for: st, isCurrent: true, palette: palette)
+                                    HStack(spacing: 5) {
+                                        Text(LLMPreset.cmsModel)
+                                            .font(AppPalette.codeFont(size: 11, weight: .semibold))
+                                            .foregroundStyle(palette.textAccentHover)
+                                            .lineLimit(1)
+                                        Text(st == .resident ? "可用" : st.rawValue)
+                                            .font(AppPalette.microFont(weight: .medium))
+                                            .foregroundStyle(stColor)
+                                            .lineLimit(1)
                                     }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 26)
+                                    .background(palette.primaryTint, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .strokeBorder(palette.primary.opacity(0.45), lineWidth: 0.8)
+                                    )
+                                    .accessibilityIdentifier("settings.ai.modelStatus.\(LLMPreset.cmsModel)")
+                                } else {
+                                    ModelStatusFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                                        ForEach(probe.models, id: \.self) { m in
+                                            let st = probe.status[m] ?? .unknown
+                                            let isCurrent = appState.modelID == m
+                                            let stColor = Self.modelStatusColor(for: st, isCurrent: isCurrent, palette: palette)
+                                            Button {
+                                                if DGXModel.find(m) != nil {
+                                                    appState.modelID = m
+                                                }
+                                            } label: {
+                                                HStack(spacing: 5) {
+                                                    Text(m)
+                                                        .font(AppPalette.codeFont(size: 11, weight: isCurrent ? .semibold : .medium))
+                                                        .foregroundStyle(isCurrent ? palette.textAccentHover : palette.inkPrimary)
+                                                        .lineLimit(1)
+                                                    Text(st.rawValue)
+                                                        .font(AppPalette.microFont(weight: .medium))
+                                                        .foregroundStyle(stColor)
+                                                        .lineLimit(1)
+                                                }
+                                                .fixedSize(horizontal: true, vertical: false)
+                                                .padding(.horizontal, 9)
+                                                .frame(height: 26)
+                                                .background(isCurrent ? palette.primaryTint : palette.dataSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                        .strokeBorder(isCurrent ? palette.primary.opacity(0.45) : palette.borderSubtle, lineWidth: 0.8)
+                                                )
+                                            }
+                                            .buttonStyle(.plain)
+                                            .accessibilityIdentifier("settings.ai.modelStatus.\(m)")
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.vertical, 1)
+                                    .accessibilityIdentifier("settings.ai.modelStatusList")
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, 1)
-                                .accessibilityIdentifier("settings.ai.modelStatusList")
                             }
                         }
                     }
@@ -944,7 +1050,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("· 词典目录严格只读，本地词典缓存独立保存在系统缓存目录。")
                         Text("· 未开启 AI 时全程离线；开启后仅发送脱敏原话、域与最多 12 个本地候选。")
-                        Text("· 自动读取本机环境密钥或系统钥匙串覆盖密钥，不写入偏好设置或日志。")
+                        Text("· 自动读取本机环境与共享只读环境文件密钥，或使用系统钥匙串覆盖密钥；均不写入偏好设置或日志。")
                         Text("· 默认导出的编码 Excel 仅在原表最右侧追加 6 个纯临床 MedDRA 编码列并保留原表格式与公式；另可按需导出 16 列 WHODrug 互通 CSV。")
                     }
                     .font(AppPalette.compactFont())
@@ -979,7 +1085,9 @@ struct SettingsView: View {
                     self.catalogProbe = DisplayModelCatalog(probe: cat)
                     self.appState.aiAvailableModels = cat.models
                     let st = cat.status[client.preset.model]?.rawValue ?? "未知"
-                    self.appState.aiTestStatus = "目录已连通（\(cat.elapsedMS) ms · \(cat.models.count) 个对话模型 · 当前 \(client.preset.model)：\(st)），正在验证首字响应…"
+                    self.appState.aiTestStatus = self.appState.endpointID == .cms
+                        ? "目录已连通（\(cat.elapsedMS) ms · \(LLMPreset.cmsModel) 可用），正在验证首字响应…"
+                        : "目录已连通（\(cat.elapsedMS) ms · \(cat.models.count) 个对话模型 · 当前 \(client.preset.model)：\(st)），正在验证首字响应…"
                 }
                 let tok = try await client.probeFirstToken(confirmedEviction: false)
                 await MainActor.run {
@@ -1064,7 +1172,9 @@ struct SettingsView: View {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
                     self.catalogProbe = DisplayModelCatalog(probe: cat)
                     self.appState.aiAvailableModels = cat.models
-                    self.appState.aiTestStatus = "已刷新 \(cat.models.count) 个对话模型 · 目录 \(cat.elapsedMS) ms"
+                    self.appState.aiTestStatus = self.appState.endpointID == .cms
+                        ? "状态正常 · \(LLMPreset.cmsModel) 可用 · 目录 \(cat.elapsedMS) ms"
+                        : "已刷新 \(cat.models.count) 个对话模型 · 目录 \(cat.elapsedMS) ms"
                     self.appState.aiTesting = false
                 }
             } catch {

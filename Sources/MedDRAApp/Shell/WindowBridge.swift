@@ -952,6 +952,12 @@ struct WindowConfigurator: NSViewRepresentable {
                             }
                         }
                         logState(label)
+                    case "set_ai_endpoint":
+                        if let raw = step["endpoint"] as? String, let ep = EndpointID(rawValue: raw) {
+                            state.endpointID = ep
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 350))
+                        logState(label)
                     case "trigger_ai_probe":
                         NotificationCenter.default.post(name: Notification.Name("MedDRAVerifyRunAIProbe"), object: nil)
                         try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 3500))

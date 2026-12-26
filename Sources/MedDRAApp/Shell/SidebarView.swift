@@ -179,7 +179,7 @@ struct SidebarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("点击配置 AI 辅助")
+            .help("点击配置 AI 辅助（\(appState.aiStatusSummary)）")
             .accessibilityIdentifier("sidebar.aiStatus")
         }
         .padding(.horizontal, 10)

@@ -96,7 +96,7 @@ struct EmptyLibraryView: View {
 
                         if !appState.releases.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("已发现本地版本")
+                                Text(appState.isUsingSharedReadOnlyDictionary ? "已自动识别本机共享只读词典版本" : "已发现本地版本")
                                     .font(AppPalette.compactFont(weight: .medium))
                                     .foregroundStyle(palette.inkMuted)
                                 ForEach(appState.releases, id: \.sourceSignature) { rel in
