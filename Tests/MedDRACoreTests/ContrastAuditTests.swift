@@ -68,7 +68,13 @@ final class ContrastAuditTests: XCTestCase {
                 ("secondaryDisabledFg/Bg", p.nsSecondaryDisabledFg, p.nsSecondaryDisabledBg, 4.5),
                 ("ghostDisabledFg/dataSurface", NSColor(p.ghostDisabledFg), surface, 4.5),
                 ("ghostDisabledFg/dataSubtle", NSColor(p.ghostDisabledFg), subtle, 4.5),
-                ("highlightFg/Bg", NSColor(p.highlightFg), NSColor(p.highlightBg), 4.5)
+                ("highlightFg/Bg", NSColor(p.highlightFg), NSColor(p.highlightBg), 4.5),
+                ("modelChip.ok/primaryTint", p.nsSemantic(.ok).fg, primaryTint, 4.5),
+                ("modelChip.p3/primaryTint", p.nsSemantic(.p3).fg, primaryTint, 4.5),
+                ("modelChip.inkBody/primaryTint", p.nsInkBody, primaryTint, 4.5),
+                ("modelChip.ok/dataSubtle", p.nsSemantic(.ok).fg, subtle, 4.5),
+                ("modelChip.p3/dataSubtle", p.nsSemantic(.p3).fg, subtle, 4.5),
+                ("modelChip.inkMuted/dataSubtle", p.nsInkMuted, subtle, 4.5)
             ]
 
             for (label, fg, bg, minRatio) in pairs {
@@ -579,6 +585,48 @@ final class ContrastAuditTests: XCTestCase {
             8.0,
             "Dark RecodeSheet selected candidate code/PT ratio=\(String(format: "%.2f", recodeSelectedRatio))"
         )
+
+        // Verify ModelStatusFlowLayout stays 1 row when wide and wraps cleanly on narrower widths
+        let modelChips: [(String, String)] = [
+            ("qwen", "常驻在线"),
+            ("deepseek", "常驻在线"),
+            ("lingsante", "未加载"),
+            ("deepseek-x", "未加载"),
+            ("glm", "未加载"),
+            ("glm:fast", "未加载"),
+            ("inkling", "未加载")
+        ]
+        func wrappedHeight(for width: CGFloat) -> CGFloat {
+            let content = ModelStatusFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                ForEach(modelChips, id: \.0) { model, status in
+                    HStack(spacing: 5) {
+                        Text(model)
+                            .font(AppPalette.codeFont(size: 11, weight: .medium))
+                            .lineLimit(1)
+                        Text(status)
+                            .font(AppPalette.microFont(weight: .medium))
+                            .lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 9)
+                    .frame(height: 26)
+                }
+            }
+            .frame(width: width, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+
+            let host = NSHostingView(rootView: content)
+            host.frame = NSRect(x: 0, y: 0, width: width, height: 200)
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+
+        let wideHeight = wrappedHeight(for: 1100)
+        XCTAssertEqual(wideHeight, 26, accuracy: 2, "Wide 1100pt container should fit all 7 DGX chips on 1 row")
+        let sheetHeight = wrappedHeight(for: 768)
+        XCTAssertGreaterThanOrEqual(sheetHeight, 58, "768pt container (840pt SettingsSheet) must wrap 7 DGX chips onto >=2 rows")
+        let narrowHeight = wrappedHeight(for: 520)
+        XCTAssertGreaterThanOrEqual(narrowHeight, 58, "520pt container must wrap 7 DGX chips onto >=2 rows")
     }
 
     @MainActor

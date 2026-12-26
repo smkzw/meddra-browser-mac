@@ -18,7 +18,7 @@ struct SettingsView: View {
     @State private var keychainFeedback: (text: String, severity: SeverityLevel)? = nil
 
     private var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.3.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.3.1"
     }
 
     private var selectedDGXModel: DGXModel? {
@@ -602,46 +602,48 @@ struct SettingsView: View {
                                 Text("实时模型状态（目录响应 \(probe.elapsedMS) ms · 密钥有效）")
                                     .font(AppPalette.microFont(weight: .semibold))
                                     .foregroundStyle(palette.inkMuted)
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 6) {
-                                        ForEach(probe.models, id: \.self) { m in
-                                            let st = probe.status[m] ?? .unknown
-                                            let isCurrent = appState.modelID == m
-                                            let stColor: Color = {
-                                                switch st {
-                                                case .resident: return palette.semantic(.ok).fg
-                                                case .loaded: return palette.semantic(.p3).fg
-                                                case .unloaded, .unknown: return palette.inkMuted
-                                                }
-                                            }()
-                                            Button {
-                                                if DGXModel.find(m) != nil {
-                                                    appState.modelID = m
-                                                }
-                                            } label: {
-                                                HStack(spacing: 5) {
-                                                    Text(m)
-                                                        .font(AppPalette.codeFont(size: 11, weight: isCurrent ? .semibold : .medium))
-                                                        .foregroundStyle(isCurrent ? palette.textAccentHover : palette.inkPrimary)
-                                                    Text(st.rawValue)
-                                                        .font(AppPalette.microFont(weight: .medium))
-                                                        .foregroundStyle(stColor)
-                                                }
-                                                .padding(.horizontal, 9)
-                                                .frame(height: 26)
-                                                .background(isCurrent ? palette.rowSelected : palette.dataSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                        .strokeBorder(isCurrent ? palette.primary.opacity(0.45) : palette.borderSubtle, lineWidth: 0.8)
-                                                )
+                                ModelStatusFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                                    ForEach(probe.models, id: \.self) { m in
+                                        let st = probe.status[m] ?? .unknown
+                                        let isCurrent = appState.modelID == m
+                                        let stColor: Color = {
+                                            switch st {
+                                            case .resident: return palette.semantic(.ok).fg
+                                            case .loaded: return palette.semantic(.p3).fg
+                                            case .unloaded, .unknown: return isCurrent ? palette.inkBody : palette.inkMuted
                                             }
-                                            .buttonStyle(.plain)
+                                        }()
+                                        Button {
+                                            if DGXModel.find(m) != nil {
+                                                appState.modelID = m
+                                            }
+                                        } label: {
+                                            HStack(spacing: 5) {
+                                                Text(m)
+                                                    .font(AppPalette.codeFont(size: 11, weight: isCurrent ? .semibold : .medium))
+                                                    .foregroundStyle(isCurrent ? palette.textAccentHover : palette.inkPrimary)
+                                                    .lineLimit(1)
+                                                Text(st.rawValue)
+                                                    .font(AppPalette.microFont(weight: .medium))
+                                                    .foregroundStyle(stColor)
+                                                    .lineLimit(1)
+                                            }
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .padding(.horizontal, 9)
+                                            .frame(height: 26)
+                                            .background(isCurrent ? palette.primaryTint : palette.dataSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                    .strokeBorder(isCurrent ? palette.primary.opacity(0.45) : palette.borderSubtle, lineWidth: 0.8)
+                                            )
                                         }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("settings.ai.modelStatus.\(m)")
                                     }
-                                    .padding(.leading, 2)
-                                    .padding(.trailing, 2)
-                                    .padding(.vertical, 1)
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.vertical, 1)
+                                .accessibilityIdentifier("settings.ai.modelStatusList")
                             }
                         }
                     }
@@ -968,6 +970,65 @@ struct SettingsView: View {
                     self.appState.aiTesting = false
                 }
             }
+        }
+    }
+}
+
+struct ModelStatusFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 6
+    var verticalSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > 0 && currentX + horizontalSpacing + size.width > maxWidth {
+                currentY += rowHeight + verticalSpacing
+                currentX = 0
+                rowHeight = 0
+            }
+            let itemEndX = currentX == 0 ? size.width : currentX + horizontalSpacing + size.width
+            usedWidth = max(usedWidth, itemEndX)
+            currentX = itemEndX
+            rowHeight = max(rowHeight, size.height)
+        }
+
+        let totalHeight = currentY + rowHeight
+        let resolvedWidth: CGFloat
+        if let proposed = proposal.width, proposed.isFinite {
+            resolvedWidth = proposed
+        } else {
+            resolvedWidth = usedWidth
+        }
+        return CGSize(width: resolvedWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width > 0 ? bounds.width : .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > 0 && currentX + horizontalSpacing + size.width > maxWidth {
+                currentY += rowHeight + verticalSpacing
+                currentX = 0
+                rowHeight = 0
+            }
+            let xOffset = currentX == 0 ? 0 : currentX + horizontalSpacing
+            subview.place(
+                at: CGPoint(x: bounds.minX + xOffset, y: bounds.minY + currentY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(size)
+            )
+            currentX = xOffset + size.width
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }

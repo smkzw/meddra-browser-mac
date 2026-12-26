@@ -184,8 +184,8 @@ final class FinalBackendTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus,0)
         let info = try Data(contentsOf:app.appendingPathComponent("Contents/Info.plist"))
         let fields = try XCTUnwrap(PropertyListSerialization.propertyList(from:info,format:nil) as? [String:Any])
-        XCTAssertEqual(fields["CFBundleVersion"] as? String,"5")
-        XCTAssertEqual(fields["CFBundleShortVersionString"] as? String,"2.3.0")
+        XCTAssertEqual(fields["CFBundleVersion"] as? String,"6")
+        XCTAssertEqual(fields["CFBundleShortVersionString"] as? String,"2.3.1")
         XCTAssertEqual(fields["CFBundleDevelopmentRegion"] as? String,"zh-Hans")
         XCTAssertEqual(fields["CFBundleLocalizations"] as? [String],["zh-Hans","en"])
         for language in ["zh-Hans","en"] {
