@@ -60,22 +60,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let state = appState, MainActor.assumeIsolated({ state.coding.hasUnsavedHumanEdits }) else {
-            return .terminateNow
+        guard let state = appState else { return .terminateNow }
+        if MainActor.assumeIsolated({ state.coding.hasUnsavedHumanEdits }) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "仍有未保存的编码、审核或近期任务修改"
+            alert.informativeText = "关闭应用将丢失批量编码、编码审核以及本次会话近期任务中的未保存决定。建议先保存草稿或导出完整报告。"
+            alert.addButton(withTitle: "返回保存")
+            alert.addButton(withTitle: "直接退出")
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
         }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "仍有未保存的编码、审核或近期任务修改"
-        alert.informativeText = "关闭应用将丢失批量编码、编码审核以及本次会话近期任务中的未保存决定。建议先保存草稿或导出完整报告。"
-        alert.addButton(withTitle: "返回保存")
-        alert.addButton(withTitle: "直接退出")
-        return alert.runModal() == .alertSecondButtonReturn ? .terminateNow : .terminateCancel
+        MainActor.assumeIsolated { state.cancelBackgroundWorkForWindowCloseOrTermination() }
+        return .terminateNow
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { appState?.cancelBackgroundWorkForWindowCloseOrTermination() }
     }
 }
 
 final class MainWindowDelegate: NSObject, NSWindowDelegate {
     weak var appState: AppState?
     var onLayoutChange: ((NSWindow) -> Void)?
+
+    private func isLastManagedWindow(_ closingWindow: NSWindow) -> Bool {
+        let remaining = NSApp.windows.filter { win in
+            win !== closingWindow && win.isVisible && !win.isSheet && !(win is NSPanel) && win.delegate is MainWindowDelegate
+        }
+        return remaining.isEmpty
+    }
 
     func windowDidResize(_ notification: Notification) {
         if let window = notification.object as? NSWindow { onLayoutChange?(window) }
@@ -111,16 +124,26 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard let state = appState, MainActor.assumeIsolated({ state.coding.hasUnsavedHumanEdits }) else {
-            return true
+        guard let state = appState else { return true }
+        guard isLastManagedWindow(sender) else { return true }
+        if MainActor.assumeIsolated({ state.coding.hasUnsavedHumanEdits }) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "关闭窗口前请确认编码与审核决定"
+            alert.informativeText = "当前批量编码、编码审核或本次会话的近期任务包含尚未导出或保存草稿的人工修改，直接关闭后不会自动保留。"
+            alert.addButton(withTitle: "返回继续")
+            alert.addButton(withTitle: "放弃修改并关闭")
+            guard alert.runModal() == .alertSecondButtonReturn else { return false }
         }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "关闭窗口前请确认编码与审核决定"
-        alert.informativeText = "当前批量编码、编码审核或本次会话的近期任务包含尚未导出或保存草稿的人工修改，直接关闭后不会自动保留。"
-        alert.addButton(withTitle: "返回继续")
-        alert.addButton(withTitle: "放弃修改并关闭")
-        return alert.runModal() == .alertSecondButtonReturn
+        MainActor.assumeIsolated { state.cancelBackgroundWorkForWindowCloseOrTermination() }
+        return true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow,
+              isLastManagedWindow(window),
+              let state = appState else { return }
+        MainActor.assumeIsolated { state.cancelBackgroundWorkForWindowCloseOrTermination() }
     }
 }
 
@@ -285,6 +308,11 @@ struct WindowConfigurator: NSViewRepresentable {
             }
             configuredWindow = window
             window.delegate = delegate
+            if let appDelegate = NSApp.delegate as? AppDelegate {
+                MainActor.assumeIsolated {
+                    appDelegate.appState = appState
+                }
+            }
             window.styleMask.insert(.fullSizeContentView)
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden

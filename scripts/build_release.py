@@ -86,6 +86,27 @@ def write_bundle_metadata(app):
                     CFBundleTypeRole='Viewer', LSHandlerRank='Alternate', CFBundleTypeExtensions=['xlsx','xlsm','csv','tsv','meddra-draft.json','json'])])
     (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info))
 
+def normalize_bundle_permissions(app: Path):
+    run('chmod', '-R', 'a+rX', app)
+    executable = app / 'Contents/MacOS/MedDRAApp'
+    if executable.is_file():
+        os.chmod(executable, 0o755)
+
+def verify_bundle_permissions(app: Path):
+    for p in [app, *app.rglob('*')]:
+        if p.is_symlink():
+            continue
+        mode = p.stat().st_mode & 0o777
+        if p.is_dir():
+            if (mode & 0o555) != 0o555:
+                raise RuntimeError(f'Directory lacks a+rx ({oct(mode)}): {p}')
+        elif p.is_file():
+            if (mode & 0o444) != 0o444:
+                raise RuntimeError(f'File lacks a+r ({oct(mode)}): {p}')
+    executable = app / 'Contents/MacOS/MedDRAApp'
+    if executable.is_file() and (executable.stat().st_mode & 0o555) != 0o555:
+        raise RuntimeError(f'Executable lacks a+rx: {executable}')
+
 def build(arch):
     run('python3', ROOT / 'scripts/sync_tokens.py', '--check', cwd=ROOT)
     # Debug paths are excluded at compilation, not patched out of signed binaries.
@@ -111,9 +132,11 @@ def build(arch):
         icon = build_icon_assets(work, resources); profile = work / 'chrome'
         write_bundle_metadata(app)
         run('python3', ROOT / 'scripts/verify_icon.py', app)
+        normalize_bundle_permissions(app)
         run('xattr', '-cr', app)
         run('codesign', '--force', '--deep', '--sign', '-', app)
         run('codesign', '--verify', '--deep', '--strict', app)
+        verify_bundle_permissions(app)
         env = dict(os.environ, MEDDRA_EPHEMERAL_PREFS='1', MEDDRA_NO_ACTIVATE='1')
         probe = run(macos / 'MedDRAApp', '--verify-resources', env=env, capture_output=True, text=True, timeout=30)
         if 'MEDDRA_RESOURCES_OK' not in probe.stdout: raise RuntimeError('Resource probe failed')
@@ -133,6 +156,8 @@ def build(arch):
         (stage / 'Applications').symlink_to('/Applications')
         (stage / '放行入口.webloc').write_bytes(plistlib.dumps({'URL':'x-apple.systempreferences:com.apple.preference.security?General'}))
         (stage / '.DS_Store').write_bytes(layout('MedDRA 智能编码', '.background/background.png', {NAME:(150,190), 'Applications':(590,190), '安装指引.pdf':(650,350), '放行入口.webloc':(650,460), '.background':(1000,700)}, (100,100,800,588)))
+        for companion in (stage / '.background', stage / '安装指引.pdf', stage / '放行入口.webloc'):
+            run('chmod', '-R', 'a+rX', companion)
         scan(stage)
         rw = work / 'install.dmg'; mount = work / 'volume'; mount.mkdir()
         run('hdiutil','create','-srcfolder',stage,'-volname','MedDRA 智能编码','-format','UDRW',rw, stdout=subprocess.DEVNULL)
@@ -146,6 +171,7 @@ def build(arch):
         unpack = work / 'unpack'; run('ditto','-x','-k',archive,unpack)
         scan(unpack)
         run('codesign','--verify','--deep','--strict',unpack / NAME)
+        verify_bundle_permissions(unpack / NAME)
         run('lipo','-archs',macos / 'MedDRAApp')
         (DIST / 'SHA256SUMS.txt').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name + '\n' for p in (dmg, archive)))
         for p in (dmg,archive): print(f'ARTIFACT {p.name} bytes={p.stat().st_size}')

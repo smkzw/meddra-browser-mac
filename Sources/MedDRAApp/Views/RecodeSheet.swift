@@ -271,20 +271,31 @@ struct RecodeSheet: View {
                     }
 
                     if let ctx = target.rowScopeContext, let summary = ctx.affectedSheetsSummary {
-                        HStack(spacing: 6) {
-                            Image(systemName: "info.circle")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(palette.textAccent)
-                            if ctx.existingExceptionCount > 0 {
-                                Toggle("连同特例一并重置", isOn: $overwriteExistingExceptions)
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "info.circle")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(palette.textAccent)
+                                Text(summary)
+                                    .font(AppPalette.microFont(weight: .medium))
+                                    .foregroundStyle(palette.inkBody)
+                                Spacer()
                             }
-                            Text(summary)
-                                .font(AppPalette.microFont(weight: .medium))
-                                .foregroundStyle(palette.inkBody)
-                            Spacer()
+                            if ctx.existingExceptionCount > 0 {
+                                HStack(spacing: 10) {
+                                    Text("默认保留已有的 \(ctx.existingExceptionCount) 条单行特例，仅更新其余 \(max(0, ctx.matchingCountInSheet - ctx.existingExceptionCount)) 行")
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.inkMuted)
+                                    Spacer()
+                                    Toggle("连同特例一并重置", isOn: $overwriteExistingExceptions)
+                                        .toggleStyle(.checkbox)
+                                        .font(AppPalette.microFont(weight: .medium))
+                                        .foregroundStyle(palette.inkBody)
+                                }
+                            }
                         }
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 8)
                         .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
                     } else if let ctx = target.rowScopeContext, ctx.matchingCountInSheet > 1, ctx.originalRowNumber > 0 {
                         VStack(alignment: .leading, spacing: 6) {

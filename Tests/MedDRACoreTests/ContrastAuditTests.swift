@@ -1153,4 +1153,560 @@ final class ContrastAuditTests: XCTestCase {
         let queryItem: NSMenuItem = try XCTUnwrap(lockedMenu.items.first(where: { $0.title.hasPrefix("标记待质疑") }))
         XCTAssertFalse(queryItem.isEnabled)
     }
+
+    // MARK: - v2.4 Blind-Fix AppKit Regressions
+    private func makeBlindFixReader(in root: URL) throws -> Mdx2Reader {
+        let terms: [(String, String, String)] = [
+            ("10019211", "头痛", "Headache"),
+            ("10037660", "发热", "Pyrexia"),
+            ("10028813", "恶心", "Nausea"),
+            ("10033511", "偏头痛", "Migraine")
+        ]
+        for lang in ["English", "Chinese"] {
+            let d = root.appendingPathComponent("MedDRA_29_1_\(lang)")
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            let zh = lang == "Chinese"
+            var files = [
+                "soc": "10029205$\(zh ? "各类神经系统疾病" : "Nervous system disorders")$Nerv$\n",
+                "hlgt": "10000010$Group$\n",
+                "hlt": "10000020$High$\n",
+                "intl_ord": "1$10029205$\n",
+                "soc_hlgt": "10029205$10000010$\n",
+                "hlgt_hlt": "10000010$10000020$\n",
+                "smq_list": "",
+                "smq_content": ""
+            ]
+            files["pt"] = terms.map { "\($0.0)$\(zh ? $0.1 : $0.2)$\n" }.joined()
+            files["llt"] = terms.map { "\($0.0)$\(zh ? $0.1 : $0.2)$\($0.0)$$$$$$$Y$$\n" }.joined()
+            files["hlt_pt"] = terms.map { "10000020$\($0.0)$\n" }.joined()
+            files["mdhier"] = terms.map { "\($0.0)$10000020$10000010$10029205$Name$High$Group$Nerv$Nerv$$10029205$Y$\n" }.joined()
+            for (name, text) in files {
+                try text.write(to: d.appendingPathComponent(name + ".asc"), atomically: true, encoding: .utf8)
+            }
+        }
+        let release = try XCTUnwrap(DictionaryDiscovery.scan(roots: [root]).releases.first { $0.version == "29.1" })
+        let idx = root.appendingPathComponent("blindfix-\(UUID().uuidString).mdx2")
+        try Mdx2Builder.build(release: release, destination: idx)
+        return try Mdx2Reader(url: idx)
+    }
+
+    private func makeBlindFixCoordinator(
+        table: SheetTableModel,
+        visibleRowIndices: [Int]? = nil,
+        tableRevision: UInt64 = 1,
+        filters: [ColumnFilterSpec] = [],
+        sort: SheetSort = .original,
+        savedColumnWidths: [String: CGFloat] = [:],
+        expandCodingColumns: Bool = false,
+        frozenPaneWidth: CGFloat = 400,
+        triageBuckets: Set<CodingTriageBucket> = [],
+        searchQuery: String = "",
+        drillTermID: String? = nil,
+        savedScrollOriginProvider: (() -> CGPoint?)? = nil,
+        onSaveScrollOrigin: ((String, CGPoint) -> Void)? = nil,
+        onSaveColumnWidth: @escaping (String, CGFloat) -> Void = { _, _ in },
+        onSelectRow: @escaping (Int, String?) -> Void = { _, _ in },
+        onMultiSelectRows: @escaping (Set<Int>) -> Void = { _ in },
+        onBatchIgnoreRows: (([(originalRowNumber: Int, termID: String?)]) -> Void)? = nil
+    ) -> (DualFrozenContainerView, DualCodingTableCoordinator, NSWindow) {
+        let pal = AppPalette(scheme: .light)
+        let rep = DualFrozenCodingTableRepresentable(
+            table: table,
+            visibleRowIndices: visibleRowIndices ?? Array(table.rows.indices),
+            tableRevision: tableRevision,
+            filters: filters,
+            sort: sort,
+            hiddenColumnIndices: [],
+            savedColumnWidths: savedColumnWidths,
+            occurrenceCountByTerm: [:],
+            freezeCodingColumns: true,
+            expandCodingColumns: expandCodingColumns,
+            compactRowDensity: false,
+            frozenPaneWidth: frozenPaneWidth,
+            selectedOriginalRow: nil,
+            selectedOriginalRows: [],
+            scrollRequestNonce: nil,
+            scrollRequestRowNumber: nil,
+            pendingFilterPopoverColumnKey: nil,
+            language: .bilingual,
+            palette: pal,
+            isLocked: false,
+            triageBuckets: triageBuckets,
+            searchQuery: searchQuery,
+            drillTermID: drillTermID,
+            savedScrollOriginProvider: savedScrollOriginProvider,
+            onSaveScrollOrigin: onSaveScrollOrigin,
+            onSelectRow: onSelectRow,
+            onMultiSelectRows: onMultiSelectRows,
+            onClickLLT: { _, _ in },
+            onDoubleClickLLT: { _, _ in },
+            onCopyText: { _, _ in },
+            onCycleSort: { _ in },
+            onSetSort: { _, _ in },
+            onApplyFilter: { _, _ in },
+            onClearPendingFilterPopover: {},
+            onClearRowScrollRequest: {},
+            onFrozenWidthChange: { _ in },
+            onFreezeWidthReset: {},
+            onSaveColumnWidth: onSaveColumnWidth,
+            onFilterSameVerbatim: { _ in },
+            onLocateInUniqueView: { _ in },
+            onAcceptDisplayed: { _, _ in },
+            onRecodeRow: { _, _, _ in },
+            onRequestAI: { _ in },
+            onQueryRow: { _, _ in },
+            onIgnoreRow: { _, _ in },
+            onClearDecisionRow: { _, _ in },
+            onSaveDecision: { _ in },
+            onLocateInTree: { _ in },
+            onBatchQueryRows: nil,
+            onBatchIgnoreRows: onBatchIgnoreRows
+        )
+        let container = DualFrozenContainerView(frame: NSRect(x: 0, y: 0, width: 1148, height: 500))
+        container.expandCodingColumns = expandCodingColumns
+        container.requestedFrozenWidth = frozenPaneWidth
+        let coord = rep.makeCoordinator()
+        coord.container = container
+        container.leftTableView.delegate = coord
+        container.leftTableView.dataSource = coord
+        container.leftTableView.coordinator = coord
+        container.rightTableView.delegate = coord
+        container.rightTableView.dataSource = coord
+        container.rightTableView.coordinator = coord
+        container.onEffectiveFrozenChanged = { _ in coord.reconfigureColumns(preserveCurrentScroll: true) }
+        container.rightClipView.onScrollOriginChanged = { [weak coord] _ in coord?.handleUserScrollOriginChanged() }
+        container.leftClipView.onScrollOriginChanged = { [weak coord] _ in coord?.handleUserScrollOriginChanged() }
+        coord.applyAppearance(palette: pal)
+        coord.syncData(from: rep)
+
+        let win = NSWindow(
+            contentRect: container.frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        win.appearance = NSAppearance(named: .aqua)
+        win.contentView = container
+        container.layoutSubtreeIfNeeded()
+        win.displayIfNeeded()
+        return (container, coord, win)
+    }
+
+    @MainActor
+    func testV24ColumnResizeDelegateAndPerSheetScrollMemory() async throws {
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let xml = { (term: String, count: Int) -> String in
+            let header = "<row r=\"1\">" + XLSXFixture.inline("A1", "AETERM") + XLSXFixture.inline("B1", "SITEID") + "</row>"
+            let body = (0..<count).map { i in
+                "<row r=\"\(i + 2)\">" + XLSXFixture.inline("A\(i + 2)", term) + XLSXFixture.inline("B\(i + 2)", "\(i % 3 + 1)") + "</row>"
+            }.joined()
+            return XLSXFixture.sheet(header + body)
+        }
+        let xlsx = dir.appending(path: "twosheets.xlsx")
+        try XLSXFixture.zip(XLSXFixture.files(sheets: [("SheetA", xml("头痛", 30)), ("SheetB", xml("发热", 30))])).write(to: xlsx)
+        let listing = try ListingParser.extract(ListingParser.parse(url: xlsx))
+        let reader = try makeBlindFixReader(in: dir)
+        let session = try CodingSession(listing: listing, reader: reader)
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir)
+        app.activeReader = reader
+        try app.installCoding(session, count: listing.terms.count)
+
+        try await session.suggestBatch()
+        await app.coding.refreshFromSession(reader: reader)
+
+        let sheetA = try XCTUnwrap(app.coding.sheetTables.first(where: { $0.sheetName == "SheetA" }))
+        let sheetB = try XCTUnwrap(app.coding.sheetTables.first(where: { $0.sheetName == "SheetB" }))
+        let (container, coord, win) = makeBlindFixCoordinator(
+            table: sheetA,
+            tableRevision: app.coding.tableRevision,
+            savedColumnWidths: app.coding.columnWidthsBySheet["SheetA"] ?? [:],
+            savedScrollOriginProvider: { app.coding.scrollOriginBySheet["SheetA"] },
+            onSaveScrollOrigin: { s, pt in app.coding.scrollOriginBySheet[s] = pt },
+            onSaveColumnWidth: { col, w in
+                let name = coordSheetNameHolder.value
+                app.coding.columnWidthsBySheet[name, default: [:]][col] = w
+            }
+        )
+        defer { win.close() }
+        coordSheetNameHolder.value = "SheetA"
+
+        // SDK must recognize the real single-parameter delegate method!
+        XCTAssertTrue(coord.responds(to: NSSelectorFromString("tableViewColumnDidResize:")))
+
+        let rawCol = try XCTUnwrap(container.rightTableView.tableColumns.first(where: { $0.identifier.rawValue == "raw.0" }))
+        rawCol.width = 212
+        coord.tableViewColumnDidResize(Notification(name: NSTableView.columnDidResizeNotification, object: container.rightTableView, userInfo: ["NSTableColumn": rawCol]))
+        XCTAssertEqual(Double(app.coding.columnWidthsBySheet["SheetA"]?["raw.0"] ?? 0), 212, accuracy: 0.5)
+
+        // User scrolls SheetA to y=260; verify saved origin
+        container.rightClipView.scroll(to: CGPoint(x: 0, y: 260))
+        container.rightScrollView.reflectScrolledClipView(container.rightClipView)
+        let savedA = try XCTUnwrap(app.coding.scrollOriginBySheet["SheetA"])
+        XCTAssertGreaterThan(savedA.y, 100)
+
+        // Switch to SheetB
+        coordSheetNameHolder.value = "SheetB"
+        var repB = coord.parent
+        let nextRepB = DualFrozenCodingTableRepresentable(
+            table: sheetB, visibleRowIndices: Array(sheetB.rows.indices), tableRevision: app.coding.tableRevision + 1,
+            filters: [], sort: .original, hiddenColumnIndices: [],
+            savedColumnWidths: app.coding.columnWidthsBySheet["SheetB"] ?? [:],
+            occurrenceCountByTerm: [:], freezeCodingColumns: true, expandCodingColumns: false,
+            compactRowDensity: false, frozenPaneWidth: 400, selectedOriginalRow: nil, selectedOriginalRows: [],
+            scrollRequestNonce: nil, scrollRequestRowNumber: nil, pendingFilterPopoverColumnKey: nil,
+            language: .bilingual, palette: AppPalette(scheme: .light), isLocked: false,
+            savedScrollOriginProvider: { app.coding.scrollOriginBySheet["SheetB"] },
+            onSaveScrollOrigin: { s, pt in app.coding.scrollOriginBySheet[s] = pt },
+            onSelectRow: { _, _ in }, onMultiSelectRows: { _ in }, onClickLLT: { _, _ in }, onDoubleClickLLT: { _, _ in },
+            onCopyText: { _, _ in }, onCycleSort: { _ in }, onSetSort: { _, _ in }, onApplyFilter: { _, _ in },
+            onClearPendingFilterPopover: {}, onClearRowScrollRequest: {}, onFrozenWidthChange: { _ in },
+            onFreezeWidthReset: {}, onSaveColumnWidth: { col, w in app.coding.columnWidthsBySheet["SheetB", default: [:]][col] = w },
+            onFilterSameVerbatim: { _ in }, onLocateInUniqueView: { _ in }, onAcceptDisplayed: { _, _ in },
+            onRecodeRow: { _, _, _ in }, onRequestAI: { _ in }, onQueryRow: { _, _ in }, onIgnoreRow: { _, _ in },
+            onClearDecisionRow: { _, _ in }, onSaveDecision: { _ in }, onLocateInTree: { _ in }
+        )
+        repB = nextRepB
+        coord.parent = repB
+        coord.syncData(from: repB)
+        container.layoutSubtreeIfNeeded()
+        XCTAssertEqual(container.rightClipView.bounds.origin.y, -container.rightClipView.contentInsets.top, accuracy: 2.0)
+
+        // Return to SheetA -> column width (212pt) and scroll origin both restore!
+        coordSheetNameHolder.value = "SheetA"
+        let repA2 = DualFrozenCodingTableRepresentable(
+            table: sheetA, visibleRowIndices: Array(sheetA.rows.indices), tableRevision: app.coding.tableRevision + 2,
+            filters: [], sort: .original, hiddenColumnIndices: [],
+            savedColumnWidths: app.coding.columnWidthsBySheet["SheetA"] ?? [:],
+            occurrenceCountByTerm: [:], freezeCodingColumns: true, expandCodingColumns: false,
+            compactRowDensity: false, frozenPaneWidth: 400, selectedOriginalRow: nil, selectedOriginalRows: [],
+            scrollRequestNonce: nil, scrollRequestRowNumber: nil, pendingFilterPopoverColumnKey: nil,
+            language: .bilingual, palette: AppPalette(scheme: .light), isLocked: false,
+            savedScrollOriginProvider: { app.coding.scrollOriginBySheet["SheetA"] },
+            onSaveScrollOrigin: { s, pt in app.coding.scrollOriginBySheet[s] = pt },
+            onSelectRow: { _, _ in }, onMultiSelectRows: { _ in }, onClickLLT: { _, _ in }, onDoubleClickLLT: { _, _ in },
+            onCopyText: { _, _ in }, onCycleSort: { _ in }, onSetSort: { _, _ in }, onApplyFilter: { _, _ in },
+            onClearPendingFilterPopover: {}, onClearRowScrollRequest: {}, onFrozenWidthChange: { _ in },
+            onFreezeWidthReset: {}, onSaveColumnWidth: { col, w in app.coding.columnWidthsBySheet["SheetA", default: [:]][col] = w },
+            onFilterSameVerbatim: { _ in }, onLocateInUniqueView: { _ in }, onAcceptDisplayed: { _, _ in },
+            onRecodeRow: { _, _, _ in }, onRequestAI: { _ in }, onQueryRow: { _, _ in }, onIgnoreRow: { _, _ in },
+            onClearDecisionRow: { _, _ in }, onSaveDecision: { _ in }, onLocateInTree: { _ in }
+        )
+        coord.parent = repA2
+        coord.syncData(from: repA2)
+        container.layoutSubtreeIfNeeded()
+        let restoredCol = try XCTUnwrap(container.rightTableView.tableColumns.first(where: { $0.identifier.rawValue == "raw.0" }))
+        XCTAssertEqual(restoredCol.width, 212, accuracy: 0.5)
+        XCTAssertEqual(container.rightClipView.bounds.origin.y, savedA.y, accuracy: 2.0)
+    }
+
+    @MainActor
+    func testV24ExpandedFrozen1148ReachesSOCDragAndNarrowFallback() throws {
+        let cols = (0..<10).map { i in
+            SheetColumnSpec(index: i, title: "临床列\(i)", tooltip: "列\(i)", oid: "C\(i)", isSensitive: false)
+        }
+        let rows = (0..<12).map { r in
+            let s = CodingRowSummary(
+                id: "ae:\(r)", domain: .ae, rawTerm: "头痛", occurrenceCount: 1,
+                sourceKind: .local, reasonKind: .exact, status: .matched, risk: .ok, source: "精确匹配",
+                llt: CodingName(MedDRATerm(code: 10_019_211, level: .llt, zh: "头痛", en: "Headache", parentPT: 10_019_211, primarySOC: 10_029_205, current: true)),
+                pt: CodingName(MedDRATerm(code: 10_019_211, level: .pt, zh: "头痛", en: "Headache", parentPT: 0, primarySOC: 10_029_205, current: true)),
+                soc: CodingName(MedDRATerm(code: 10_029_205, level: .soc, zh: "各类神经系统疾病", en: "Nervous system disorders", parentPT: 0, primarySOC: 10_029_205, current: true)),
+                sameNameCodes: [10_019_211], samePTDuplicateCount: 1, change: nil
+            )
+            return SheetRowHandle(originalRowNumber: r + 2, cells: (0..<10).map { "V\(r)-\($0)" }, termIDs: [0: s.id], isException: false, coding: s)
+        }
+        let table = SheetTableModel(name: "AE", order: 0, columns: cols, headerRows: [1], rows: rows)
+        XCTAssertEqual(CodingState.frozenWidth(container: 1148, requested: 560, content: 802), 802)
+
+        let (container, _, win) = makeBlindFixCoordinator(table: table, expandCodingColumns: true, frozenPaneWidth: 560)
+        defer { win.close() }
+
+        XCTAssertTrue(container.effectiveFrozen)
+        XCTAssertEqual(container.leftScrollView.frame.width, 802, accuracy: 1.0)
+        XCTAssertGreaterThanOrEqual(container.rightScrollView.frame.width, 220)
+        let socIdx = try XCTUnwrap(container.leftTableView.tableColumns.firstIndex(where: { $0.identifier.rawValue == "socName" }))
+        let socRect = container.leftTableView.rect(ofColumn: socIdx)
+        XCTAssertLessThanOrEqual(socRect.maxX, container.leftScrollView.bounds.width + 0.5, "Expanded 主 SOC column must fit completely inside left frozen pane")
+
+        // Drag wider (+40) grows to 842; drag narrower (-300) clamps at 802 so 主 SOC is never clipped
+        container.freezeDivider.onDragDelta?(40)
+        XCTAssertEqual(container.leftScrollView.frame.width, 842, accuracy: 1.0)
+        container.freezeDivider.onDragDelta?(-300)
+        XCTAssertEqual(container.leftScrollView.frame.width, 802, accuracy: 1.0)
+
+        // Shrink to 960pt -> CodingState.frozenWidth(960, ..., 802) == nil -> unified horizontal scroll table
+        container.frame = NSRect(x: 0, y: 0, width: 960, height: 500)
+        container.layoutSubtreeIfNeeded()
+        XCTAssertFalse(container.effectiveFrozen)
+        XCTAssertTrue(container.leftScrollView.isHidden)
+        let rightSocIdx = try XCTUnwrap(container.rightTableView.tableColumns.firstIndex(where: { $0.identifier.rawValue == "socName" }))
+        container.rightTableView.scrollColumnToVisible(rightSocIdx)
+        container.layoutSubtreeIfNeeded()
+        let visSoc = container.rightTableView.rect(ofColumn: rightSocIdx)
+        XCTAssertTrue(container.rightTableView.visibleRect.intersects(visSoc), "主 SOC must be reachable by horizontal scroll when unfrozen")
+
+        // Widen back to 1148pt -> restores 8 left frozen coding columns
+        container.frame = NSRect(x: 0, y: 0, width: 1148, height: 500)
+        container.layoutSubtreeIfNeeded()
+        XCTAssertTrue(container.effectiveFrozen)
+        XCTAssertEqual(container.leftTableView.numberOfColumns, 8)
+    }
+
+    @MainActor
+    func testV24FacetsMatchTriageSearchDrilldownAndPerSheetUniqueExceptions() async throws {
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let xmlAE = XLSXFixture.sheet(
+            "<row r=\"1\">" + XLSXFixture.inline("A1", "AETERM") + XLSXFixture.inline("B1", "SITEID") + "</row>" +
+            "<row r=\"2\">" + XLSXFixture.inline("A2", "头痛") + XLSXFixture.inline("B2", "1") + "</row>" +
+            "<row r=\"3\">" + XLSXFixture.inline("A3", "头痛") + XLSXFixture.inline("B3", "2") + "</row>" +
+            "<row r=\"4\">" + XLSXFixture.inline("A4", "未知怪症") + XLSXFixture.inline("B4", "3") + "</row>"
+        )
+        let xmlAE2 = XLSXFixture.sheet(
+            "<row r=\"1\">" + XLSXFixture.inline("A1", "AETERM") + XLSXFixture.inline("B1", "SITEID") + "</row>" +
+            "<row r=\"2\">" + XLSXFixture.inline("A2", "头痛") + XLSXFixture.inline("B2", "2") + "</row>" +
+            "<row r=\"3\">" + XLSXFixture.inline("A3", "发热") + XLSXFixture.inline("B3", "3") + "</row>"
+        )
+        let xlsx = dir.appending(path: "facets.xlsx")
+        try XLSXFixture.zip(XLSXFixture.files(sheets: [("AE", xmlAE), ("AE2", xmlAE2)])).write(to: xlsx)
+        let reader = try makeBlindFixReader(in: dir)
+        let listing = try ListingParser.extract(ListingParser.parse(url: xlsx))
+        let session = try CodingSession(listing: listing, reader: reader)
+        try await session.suggestBatch()
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir)
+        app.activeReader = reader
+        try app.installCoding(session, count: listing.terms.count)
+        await app.coding.refreshFromSession(reader: reader)
+
+        let ae = try XCTUnwrap(app.coding.sheetTables.first(where: { $0.sheetName == "AE" }))
+        let headacheID = try XCTUnwrap(ae.rows.first?.coding?.id)
+        let (_, coord, win) = makeBlindFixCoordinator(
+            table: ae,
+            triageBuckets: [.localConfirmed],
+            searchQuery: "头痛",
+            drillTermID: headacheID
+        )
+        defer { win.close() }
+
+        let unfiltered = ae.facets(for: "raw.1").values
+        let scoped = coord.facetsForColumn("raw.1")
+        let expected = ae.facets(for: "raw.1", buckets: [.localConfirmed], search: "头痛", termID: headacheID).values
+        XCTAssertEqual(scoped.map(\.value), expected.map(\.value))
+        XCTAssertEqual(scoped.map(\.count), expected.map(\.count))
+        XCTAssertNotEqual(scoped.map(\.value), unfiltered.map(\.value))
+
+        // Add single-row exception on AE2 only -> AE shows 0, AE2 shows 1, whole workbook shows 1
+        app.coding.selectedSheetName = "AE2"
+        await app.coding.refreshTables()
+        try await app.applyRowDecision(
+            termID: headacheID,
+            input: DecisionInput(state: .modified, lltCode: 10_033_511, note: "AE2单行特例"),
+            scope: .singleRow(sheetName: "AE2", originalRowNumber: 2)
+        )
+        XCTAssertEqual(app.coding.exceptionCountBySheetTerm["AE"]?[headacheID] ?? 0, 0)
+        XCTAssertEqual(app.coding.exceptionCountBySheetTerm["AE2"]?[headacheID] ?? 0, 1)
+        XCTAssertEqual(app.coding.exceptionCountByTermID[headacheID] ?? 0, 1)
+    }
+
+    @MainActor
+    func testV24WindowShouldCloseCancelsInFlightTasks() async throws {
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: CodingEngineTests().root())
+        app.coding.hasUnsavedHumanEdits = false
+        let oldGen = app.coding.suggestionGeneration
+        let suggest = Task<Void, Never> {
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(20)) }
+        }
+        let supplement = Task<AIBatchResult, Error> {
+            while !Task.isCancelled { try await Task.sleep(for: .milliseconds(20)) }
+            throw CancellationError()
+        }
+        app.coding.suggestTask = suggest
+        app.coding.supplementTask = supplement
+        app.coding.isSuggesting = true
+        app.coding.supplementingAI = true
+
+        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        win.isReleasedWhenClosed = false
+        let delegate = MainWindowDelegate()
+        delegate.appState = app
+        win.delegate = delegate
+        defer { win.close() }
+
+        XCTAssertTrue(delegate.windowShouldClose(win))
+        XCTAssertGreaterThan(app.coding.suggestionGeneration, oldGen)
+        XCTAssertFalse(app.coding.isSuggesting)
+        XCTAssertFalse(app.coding.supplementingAI)
+        XCTAssertTrue(suggest.isCancelled)
+        XCTAssertTrue(supplement.isCancelled)
+    }
+
+    @MainActor
+    func testV24SyntheticCounterexampleAAppKitEndToEnd() async throws {
+        let dir = CodingEngineTests().root()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let csv = "AETERM,MHTERM,SITEID\n头痛,发热,1\n,发热,4\n头痛,恶心,2\n发热,发热,3"
+        let doc = try ListingParser.parse(data: Data(csv.utf8), filename: "A.csv")
+        let listing = try ListingParser.extract(doc)
+        let reader = try makeBlindFixReader(in: dir)
+        let session = try CodingSession(listing: listing, reader: reader)
+        try await session.suggestBatch()
+
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir)
+        app.activeReader = reader
+        app.activeTab = .coding
+        try app.installCoding(session, count: listing.terms.count)
+        await app.coding.refreshFromSession(reader: reader)
+
+        let c = app.coding
+        let sheetName = "Sheet1"
+        let aeHeadacheID = try XCTUnwrap(c.selectedTable?.rows[0].coding?.id)
+        let mhFeverID = try XCTUnwrap(c.selectedTable?.rows[1].termIDs[1])
+
+        // 1) Filter SITEID in {1,2,4} descending -> select blank AE row 3 + AE row 4 -> context menu batch ignore skips blank AE & ignores only AE row 4
+        c.setFilter(ColumnFilterSpec(columnKey: "raw.2", selectedValues: ["1", "2", "4"]), forColumn: "raw.2", in: sheetName)
+        c.setSort(.descending("raw.2"), in: sheetName)
+        let vis = c.visibleIndices()
+        XCTAssertEqual(vis, [1, 2, 0])
+
+        var capturedBatchTargets: [(originalRowNumber: Int, termID: String?)] = []
+        let sheetTable = try XCTUnwrap(c.selectedTable)
+        let (container, coord, win) = makeBlindFixCoordinator(
+            table: sheetTable,
+            visibleRowIndices: vis,
+            tableRevision: c.tableRevision,
+            filters: c.filters(for: sheetName),
+            sort: c.sort(for: sheetName),
+            onSelectRow: { rowNum, tid in
+                c.selectedOriginalRowBySheet[sheetName] = rowNum
+                c.selectedTermID = tid
+            },
+            onBatchIgnoreRows: { targets in capturedBatchTargets = targets }
+        )
+        defer { win.close() }
+
+        container.rightTableView.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+        let batchMenu = try XCTUnwrap(coord.buildContextMenu(forVisibleRow: 0, clickedTable: container.rightTableView, clickedColumnIndex: 0))
+        batchMenu.update()
+        let ignoreItem = try XCTUnwrap(batchMenu.items.first(where: { $0.title.hasPrefix("批量忽略") }))
+        _ = ignoreItem.target?.perform(ignoreItem.action, with: ignoreItem)
+        XCTAssertEqual(capturedBatchTargets.map(\.originalRowNumber), [3, 4])
+        XCTAssertNil(capturedBatchTargets[0].termID)
+        XCTAssertEqual(capturedBatchTargets[1].termID, aeHeadacheID)
+
+        let tok = try XCTUnwrap(c.revisionToken)
+        let res = try await app.applyRowBatch(
+            capturedBatchTargets.map { RowDecisionTarget(key: .init(sheet: sheetName, column: 0, row: $0.originalRowNumber), termID: $0.termID) },
+            input: DecisionInput(state: .rejected),
+            expected: tok
+        )
+        XCTAssertEqual(res.changed, 1)
+        XCTAssertEqual(res.skippedBlank, 1)
+        let mhDetail = try await session.detail(id: mhFeverID, position: OccurrenceKey(sheet: sheetName, column: 1, row: 3))
+        XCTAssertEqual(mhDetail.item.decision.state, .pending)
+        try await app.undoRowOverride()
+        XCTAssertFalse(c.canUndoRowOverride)
+
+        // 2) Filter SITEID=1 -> keyboard 'r' ignores ONLY row 2, hidden row 4 stays matched
+        c.setFilter(ColumnFilterSpec(columnKey: "raw.2", selectedValues: ["1"]), forColumn: "raw.2", in: sheetName)
+        c.selectedOriginalRowBySheet[sheetName] = 2
+        c.selectedTermID = aeHeadacheID
+        let revBeforeKey = c.revisionToken
+        app.handleCodingShortcut("r")
+        for _ in 0..<100 where c.revisionToken == revBeforeKey { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(c.selectedTable?.rows[0].coding?.status, .ignored)
+        XCTAssertEqual(c.selectedTable?.rows[2].coding?.status, .matched)
+        try await app.undoRowOverride()
+
+        // 3) Switch target column 0 -> 1: selectedTable nil before refresh; after refresh same coordinator renders MH "发热"
+        let staleMenu = try XCTUnwrap(coord.buildContextMenu(forVisibleRow: 0, clickedTable: container.rightTableView, clickedColumnIndex: 0))
+        let staleRev = c.tableRevision
+        c.targetColumns[sheetName] = 1
+        XCTAssertNil(c.selectedTable)
+        XCTAssertGreaterThan(c.tableRevision, staleRev)
+        await c.refreshTables()
+        let mhTable = try XCTUnwrap(c.selectedTable)
+        XCTAssertEqual(mhTable.targetColumnIndex, 1)
+
+        var mhRep = coord.parent
+        mhRep = DualFrozenCodingTableRepresentable(
+            table: mhTable, visibleRowIndices: c.visibleIndices(), tableRevision: c.tableRevision,
+            filters: c.filters(for: sheetName), sort: c.sort(for: sheetName), hiddenColumnIndices: [],
+            savedColumnWidths: [:], occurrenceCountByTerm: [:], freezeCodingColumns: true, expandCodingColumns: false,
+            compactRowDensity: false, frozenPaneWidth: 400, selectedOriginalRow: nil, selectedOriginalRows: [],
+            scrollRequestNonce: nil, scrollRequestRowNumber: nil, pendingFilterPopoverColumnKey: nil,
+            language: .bilingual, palette: AppPalette(scheme: .light), isLocked: false,
+            onSelectRow: { _, _ in }, onMultiSelectRows: { _ in }, onClickLLT: { _, _ in }, onDoubleClickLLT: { _, _ in },
+            onCopyText: { _, _ in }, onCycleSort: { _ in }, onSetSort: { _, _ in }, onApplyFilter: { _, _ in },
+            onClearPendingFilterPopover: {}, onClearRowScrollRequest: {}, onFrozenWidthChange: { _ in },
+            onFreezeWidthReset: {}, onSaveColumnWidth: { _, _ in }, onFilterSameVerbatim: { _ in },
+            onLocateInUniqueView: { _ in }, onAcceptDisplayed: { _, _ in }, onRecodeRow: { _, _, _ in },
+            onRequestAI: { _ in }, onQueryRow: { _, _ in }, onIgnoreRow: { _, _ in },
+            onClearDecisionRow: { _, _ in }, onSaveDecision: { _ in }, onLocateInTree: { _ in },
+            onBatchQueryRows: nil, onBatchIgnoreRows: { targets in capturedBatchTargets = targets }
+        )
+        coord.parent = mhRep
+        coord.syncData(from: mhRep)
+        container.layoutSubtreeIfNeeded()
+        let termColIdx = try XCTUnwrap(container.leftTableView.tableColumns.firstIndex(where: { $0.identifier.rawValue == "term" }))
+        let cellView = try XCTUnwrap(coord.tableView(container.leftTableView, viewFor: container.leftTableView.tableColumns[termColIdx], row: 0))
+        func collectLabels(in v: NSView) -> [String] {
+            var out = (v as? NSTextField).map { [$0.stringValue] } ?? []
+            for sub in v.subviews { out += collectLabels(in: sub) }
+            return out
+        }
+        XCTAssertTrue(collectLabels(in: cellView).contains("发热"), "Coordinator must display new MH column verbatim 发热, got \(collectLabels(in: cellView))")
+
+        // Stale menu closure captured before column switch must be a no-op
+        capturedBatchTargets = []
+        if let staleIgnore = staleMenu.items.first(where: { $0.title.hasPrefix("批量忽略") || $0.title.hasPrefix("忽略") }) {
+            _ = staleIgnore.target?.perform(staleIgnore.action, with: staleIgnore)
+        }
+        XCTAssertTrue(capturedBatchTargets.isEmpty)
+
+        // 4) Single-row exception, unique bulk preserve vs overwrite, drilldown & navigateBack restore
+        c.targetColumns[sheetName] = 0
+        c.clearAllColumnFilters(in: sheetName)
+        await c.refreshTables()
+        try await app.applyRowDecision(
+            termID: aeHeadacheID,
+            input: DecisionInput(state: .modified, lltCode: 10_033_511, note: "第4行特例"),
+            scope: .singleRow(sheetName: sheetName, originalRowNumber: 4)
+        )
+        c.showUniqueTerms = true
+        // Mixed unique group has no representative code; row 4 shows exception LLT
+        XCTAssertNil(c.displayedRow(aeHeadacheID)?.llt)
+        let keepRes = try await app.applyUniqueDecision(ids: [aeHeadacheID], sheets: [sheetName], overwriteExistingExceptions: false, input: DecisionInput(state: .rejected))
+        XCTAssertEqual(keepRes.changed, 1)
+        XCTAssertEqual(keepRes.preservedExceptions, 1)
+
+        // Restore row 4 exception visibility check & drilldown/back snapshot
+        c.triageFilter = .all
+        c.tableSearch = "头痛"
+        c.setFilter(ColumnFilterSpec(columnKey: "raw.2", selectedValues: ["1", "2"]), forColumn: "raw.2", in: sheetName)
+        c.setSort(.descending("raw.2"), in: sheetName)
+        c.scrollOriginBySheet[sheetName] = CGPoint(x: 12, y: 88)
+        c.drillDownToRowView(termID: aeHeadacheID, rawTerm: "头痛")
+        await c.refreshTables()
+        XCTAssertEqual(c.drillPositions.count, 2)
+        c.selectedOriginalRowBySheet[sheetName] = 4
+        XCTAssertEqual(c.displayedRow(aeHeadacheID)?.llt?.code, 10_033_511)
+        app.navigateBack()
+        await c.refreshTables()
+        XCTAssertTrue(c.showUniqueTerms)
+        XCTAssertEqual(c.tableSearch, "头痛")
+        XCTAssertEqual(c.filters(for: sheetName).first?.selectedValues, ["1", "2"])
+        XCTAssertEqual(c.scrollOriginBySheet[sheetName], CGPoint(x: 12, y: 88))
+
+        let overRes = try await app.applyUniqueDecision(ids: [aeHeadacheID], sheets: [sheetName], overwriteExistingExceptions: true, input: DecisionInput(state: .rejected))
+        XCTAssertEqual(overRes.changed, 1)
+        XCTAssertEqual(overRes.preservedExceptions, 0)
+    }
+}
+
+private enum coordSheetNameHolder {
+    @MainActor static var value: String = "SheetA"
 }

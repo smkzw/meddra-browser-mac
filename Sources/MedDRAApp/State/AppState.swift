@@ -1352,6 +1352,23 @@ final class CodingState {
         suggestTask = nil
     }
 
+    func cancelPendingOperationsForShutdown() {
+        cancelSuggestion()
+        cancelBaselineComparison()
+        cancelDetail()
+        cancelPendingWrites()
+        tableRefresh?.cancel()
+        tableRefresh = nil
+        activeImportTask?.cancel()
+        activeImportTask = nil
+        refreshGeneration &+= 1
+        isImporting = false
+        isPreparingSelection = false
+        isLoadingPage = false
+        aiBatchProgress = nil
+        aiBatchStartedAt = nil
+    }
+
     func cancelActiveImportOperation() {
         importGeneration &+= 1
         activeImportTask?.cancel()
@@ -2050,6 +2067,17 @@ final class AppState {
         quickTask?.cancel(); auditTask?.cancel()
         coding.cancelSuggestion()
         Task { [aiClient] in await aiClient.cancelAll() }
+    }
+
+    func cancelBackgroundWorkForWindowCloseOrTermination() {
+        cancelDictionaryWork()
+        coding.cancelPendingOperationsForShutdown()
+        scanTask?.cancel(); scanTask = nil
+        buildTask?.cancel(); buildTask = nil
+        toastTask?.cancel(); toastTask = nil
+        rootSheetTransitionTask?.cancel(); rootSheetTransitionTask = nil
+        search.searchTask?.cancel(); search.searchTask = nil
+        lastAIBatch = nil
     }
     var buildProgress: UIBuildProgress?
     var buildError: String?

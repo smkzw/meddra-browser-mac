@@ -793,6 +793,11 @@ final class FrozenCodingNSTableView: NSTableView {
 }
 
 final class DualFrozenContainerView: NSView {
+    static let codingColumnIDs: Set<String> = [
+        "dot", "term", "codingCompact",
+        "lltCode", "lltName", "ptCode", "ptName", "socCode", "socName"
+    ]
+
     let leftScrollView = NSScrollView()
     let leftClipView = SyncedClipView()
     let leftTableView = FrozenCodingNSTableView(isLeftPane: true)
@@ -815,6 +820,16 @@ final class DualFrozenContainerView: NSView {
 
     private var isSyncingScroll = false
     private var scrollerObserver: NSObjectProtocol?
+
+    func currentFrozenContentWidth() -> CGFloat {
+        for tv in [leftTableView, rightTableView] {
+            let matching = tv.tableColumns.filter { Self.codingColumnIDs.contains($0.identifier.rawValue) }
+            if !matching.isEmpty {
+                return matching.reduce(CGFloat(0)) { $0 + $1.width + tv.intercellSpacing.width }
+            }
+        }
+        return expandCodingColumns ? 802 : 396
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -874,9 +889,14 @@ final class DualFrozenContainerView: NSView {
 
         freezeDivider.onDragDelta = { [weak self] dx in
             guard let self else { return }
-            let next = min(max(self.requestedFrozenWidth + dx, 300), min(640, self.bounds.width - 260))
+            let content = self.currentFrozenContentWidth()
+            let available = max(300, self.bounds.width - 220)
+            let minW = min(available, max(300, content))
+            let currentW = max(minW, self.leftScrollView.frame.width > 0 ? self.leftScrollView.frame.width : self.requestedFrozenWidth)
+            let next = min(max(currentW + dx, minW), available)
             self.requestedFrozenWidth = next
             self.onFrozenWidthChanged?(next)
+            self.needsLayout = true
             self.layoutSubtreeIfNeeded()
         }
         freezeDivider.onDoubleClick = { [weak self] in
@@ -915,16 +935,18 @@ final class DualFrozenContainerView: NSView {
 
     override func layout() {
         super.layout()
-        let minWidth: CGFloat = expandCodingColumns ? 780 : 640
-        let shouldFreeze = wantsFreeze && bounds.width >= minWidth
+        guard bounds.width > 0 else { return }
+        let content = currentFrozenContentWidth()
+        let computedWidth: CGFloat? = wantsFreeze
+            ? CodingState.frozenWidth(container: bounds.width, requested: requestedFrozenWidth, content: content)
+            : nil
+        let shouldFreeze = computedWidth != nil
         if shouldFreeze != effectiveFrozen {
             effectiveFrozen = shouldFreeze
             onEffectiveFrozenChanged?(shouldFreeze)
         }
 
-        if effectiveFrozen {
-            let maxAllowed = max(300, bounds.width - 220)
-            let leftW = min(max(300, requestedFrozenWidth), maxAllowed)
+        if let leftW = computedWidth {
             leftScrollView.isHidden = false
             freezeDivider.isHidden = false
             leftScrollView.frame = NSRect(x: 0, y: 0, width: leftW, height: bounds.height)
@@ -962,6 +984,11 @@ struct DualFrozenCodingTableRepresentable: NSViewRepresentable {
     let language: TermLanguage
     let palette: AppPalette
     let isLocked: Bool
+    var triageBuckets: Set<CodingTriageBucket> = []
+    var searchQuery: String = ""
+    var drillTermID: String? = nil
+    var savedScrollOriginProvider: (() -> CGPoint?)? = nil
+    var onSaveScrollOrigin: ((_ sheetName: String, _ origin: CGPoint) -> Void)? = nil
 
     let onSelectRow: (_ originalRowNumber: Int, _ termID: String?) -> Void
     let onMultiSelectRows: (_ originalRowNumbers: Set<Int>) -> Void
@@ -1022,10 +1049,16 @@ struct DualFrozenCodingTableRepresentable: NSViewRepresentable {
 
         container.onEffectiveFrozenChanged = { [weak coord] _ in
             guard let coord else { return }
-            coord.reconfigureColumns()
+            coord.reconfigureColumns(preserveCurrentScroll: true)
         }
         container.onFrozenWidthChanged = { [weak coord] w in coord?.parent.onFrozenWidthChange(w) }
         container.onFreezeWidthReset = { [weak coord] in coord?.parent.onFreezeWidthReset() }
+        container.rightClipView.onScrollOriginChanged = { [weak coord] _ in
+            coord?.handleUserScrollOriginChanged()
+        }
+        container.leftClipView.onScrollOriginChanged = { [weak coord] _ in
+            coord?.handleUserScrollOriginChanged()
+        }
 
         coord.applyAppearance(palette: palette)
         coord.syncData(from: self)
@@ -1052,6 +1085,9 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
     private var rawRowToVisible: [Int: Int] = [:]
     private var hoveredRow: Int = -1
     private var isSyncingSelection = false
+    private var isReconfiguringColumns = false
+    private var isRestoringScroll = false
+    private var didAttachInitialScroll = false
     private var previousSelectedIndexes = IndexSet()
     private var lastSheetName: String = ""
     private var lastRevision: UInt64 = .max
@@ -1146,7 +1182,9 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         lastIsLocked = next.isLocked
 
         if needColumnRebuild {
-            reconfigureColumns()
+            reconfigureColumns(preserveCurrentScroll: !sheetChanged && didAttachInitialScroll)
+            container.needsLayout = true
+            container.layoutSubtreeIfNeeded()
         }
 
         if rowOrderChanged || sheetChanged || paletteChanged || langChanged || lockChanged || densityChanged || needColumnRebuild {
@@ -1189,6 +1227,10 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         container.rightHeaderView.needsDisplay = true
         container.syncScrollInsets()
 
+        if sheetChanged || !didAttachInitialScroll {
+            restoreScrollOrigin()
+        }
+
         // Sync selection
         syncSelection(selectedRow: next.selectedOriginalRow, selectedRows: next.selectedOriginalRows)
 
@@ -1222,9 +1264,37 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         rawRowToVisible = map
     }
 
-    func reconfigureColumns() {
+    func handleUserScrollOriginChanged() {
+        guard !isRestoringScroll, !isReconfiguringColumns, let container else { return }
+        parent.onSaveScrollOrigin?(table.sheetName, container.rightClipView.bounds.origin)
+    }
+
+    func restoreScrollOrigin() {
         guard let container else { return }
-        let savedY = container.rightClipView.bounds.origin.y
+        isRestoringScroll = true
+        defer { isRestoringScroll = false }
+        container.rightScrollView.tile()
+        let topInset = container.rightClipView.contentInsets.top
+        let bottomInset = container.rightClipView.contentInsets.bottom
+        let saved = parent.savedScrollOriginProvider?() ?? CGPoint(x: 0, y: -topInset)
+        let docSize = container.rightTableView.bounds.size
+        let clipSize = container.rightClipView.bounds.size
+        let maxX = max(0, docSize.width - clipSize.width)
+        let maxY = max(-topInset, docSize.height - clipSize.height + bottomInset)
+        let clamped = CGPoint(
+            x: min(max(saved.x, 0), maxX),
+            y: min(max(saved.y, -topInset), maxY)
+        )
+        container.rightClipView.scroll(to: clamped)
+        container.rightScrollView.reflectScrolledClipView(container.rightClipView)
+        didAttachInitialScroll = true
+    }
+
+    func reconfigureColumns(preserveCurrentScroll: Bool = true) {
+        guard let container, !isReconfiguringColumns else { return }
+        isReconfiguringColumns = true
+        defer { isReconfiguringColumns = false }
+        let savedOrigin = preserveCurrentScroll ? container.rightClipView.bounds.origin : nil
         let frozen = container.effectiveFrozen
         let expanded = parent.expandCodingColumns
         lastEffectiveFrozen = frozen
@@ -1289,10 +1359,12 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         container.rightHeaderView.needsDisplay = true
         container.syncScrollInsets()
 
-        if savedY > -container.rightClipView.contentInsets.top {
-            var pt = container.rightClipView.bounds.origin
-            pt.y = savedY
-            container.rightClipView.scroll(to: pt)
+        if let savedOrigin, savedOrigin.y > -container.rightClipView.contentInsets.top || savedOrigin.x > 0 {
+            let wasRestoring = isRestoringScroll
+            isRestoringScroll = true
+            container.rightClipView.scroll(to: savedOrigin)
+            container.rightScrollView.reflectScrolledClipView(container.rightClipView)
+            isRestoringScroll = wasRestoring
         }
     }
 
@@ -1377,9 +1449,19 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         }
     }
 
+    func facetsForColumn(_ columnKey: String) -> [(value: String, count: Int)] {
+        table.facets(
+            for: columnKey,
+            filters: parent.filters,
+            buckets: parent.triageBuckets,
+            search: parent.searchQuery,
+            termID: parent.drillTermID
+        ).values
+    }
+
     func openFilterPopover(for columnKey: String, rect: NSRect, in headerView: NSView) {
         activePopover?.performClose(nil)
-        let facets = table.facets(for: columnKey, filters: parent.filters).values
+        let facets = facetsForColumn(columnKey)
         let title: String
         let oid: String?
         if columnKey.hasPrefix("raw."), let idx = Int(columnKey.dropFirst(4)),
@@ -1455,9 +1537,14 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         return rv
     }
 
-    func tableView(_ tableView: NSTableView, columnDidResize notification: Notification) {
-        guard let col = notification.userInfo?["NSTableColumn"] as? NSTableColumn else { return }
+    func tableViewColumnDidResize(_ notification: Notification) {
+        guard !isReconfiguringColumns,
+              let col = notification.userInfo?["NSTableColumn"] as? NSTableColumn else { return }
         parent.onSaveColumnWidth(col.identifier.rawValue, col.width)
+        if DualFrozenContainerView.codingColumnIDs.contains(col.identifier.rawValue) {
+            container?.needsLayout = true
+            container?.layoutSubtreeIfNeeded()
+        }
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -1647,6 +1734,9 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             container?.rightTableView.selectRowIndexes(IndexSet(integer: visibleRow), byExtendingSelection: false)
             isSyncingSelection = false
             previousSelectedIndexes = IndexSet(integer: visibleRow)
+            let picked = table.rows[visibleIndices[visibleRow]]
+            parent.onMultiSelectRows([])
+            parent.onSelectRow(picked.originalRowNumber, picked.coding?.id)
         }
 
         let menu = NSMenu()

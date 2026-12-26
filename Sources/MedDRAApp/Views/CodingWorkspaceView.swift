@@ -9,6 +9,9 @@ struct CodingWorkspaceView: View {
     @State private var inspectorDragStart: Double?
     @State private var batchNoteText: String = ""
     @State private var batchNoteState: ReviewState = .querySplit
+    @State private var batchSelectedSheets: Set<String> = []
+    @State private var batchOverwriteExceptions: Bool = false
+    @State private var batchExpectedToken: CodingRevision? = nil
     @State private var exportRange: CodingState.ResultRange = .filtered
     @State private var exportReceipt: ExportReceipt? = nil
     @State private var exportWasPartial: Bool = false
@@ -32,8 +35,12 @@ struct CodingWorkspaceView: View {
         appState.coding.selectedTable
     }
 
+    private var isRowMode: Bool {
+        appState.coding.rowMode
+    }
+
     private var isRowViewActive: Bool {
-        !appState.coding.showUniqueTerms && currentSheet != nil
+        isRowMode && currentSheet != nil
     }
 
     private var rowQuerySignature: String {
@@ -541,143 +548,167 @@ struct CodingWorkspaceView: View {
             // Layer 4: Pure Opaque Data Reading Surface (LG-01)
             DataReadingSurface(cornerRadius: AppPalette.radiusLG) {
                 VStack(spacing: 0) {
-                    if let sheet = currentSheet, isRowViewActive {
-                        if visibleRowIndices.isEmpty && !sheet.rows.isEmpty {
-                            emptyFilterState {
-                                appState.coding.triageFilter = .all
-                                appState.coding.tableSearch = ""
-                                appState.coding.clearAllColumnFilters(in: sheet.sheetName)
+                    if isRowMode {
+                        if let sheet = currentSheet {
+                            if visibleRowIndices.isEmpty && !sheet.rows.isEmpty {
+                                emptyFilterState {
+                                    appState.coding.triageFilter = .all
+                                    appState.coding.tableSearch = ""
+                                    appState.coding.clearAllColumnFilters(in: sheet.sheetName)
+                                }
+                            } else {
+                                DualFrozenCodingTableRepresentable(
+                                    table: sheet,
+                                    visibleRowIndices: visibleRowIndices,
+                                    tableRevision: appState.coding.tableRevision,
+                                    filters: appState.coding.filters(for: sheet.sheetName),
+                                    sort: appState.coding.sort(for: sheet.sheetName),
+                                    hiddenColumnIndices: appState.coding.hiddenColumnsBySheet[sheet.sheetName] ?? [],
+                                    savedColumnWidths: appState.coding.columnWidthsBySheet[sheet.sheetName] ?? [:],
+                                    occurrenceCountByTerm: appState.coding.occurrenceCountBySheetTerm[sheet.sheetName] ?? [:],
+                                    freezeCodingColumns: appState.coding.freezeCodingColumns,
+                                    expandCodingColumns: appState.coding.expandCodingColumns,
+                                    compactRowDensity: appState.coding.compactRowDensity,
+                                    frozenPaneWidth: appState.coding.frozenPaneWidth,
+                                    selectedOriginalRow: appState.coding.selectedOriginalRowBySheet[sheet.sheetName],
+                                    selectedOriginalRows: appState.coding.selectedOriginalRowsBySheet[sheet.sheetName] ?? [],
+                                    scrollRequestNonce: appState.coding.rowScrollRequest?.sheetName == sheet.sheetName ? appState.coding.rowScrollRequest?.nonce : nil,
+                                    scrollRequestRowNumber: appState.coding.rowScrollRequest?.sheetName == sheet.sheetName ? appState.coding.rowScrollRequest?.originalRowNumber : nil,
+                                    pendingFilterPopoverColumnKey: appState.coding.pendingFilterPopoverColumnKey,
+                                    language: appState.language,
+                                    palette: palette,
+                                    isLocked: isLocked,
+                                    triageBuckets: appState.coding.triageFilter.buckets,
+                                    searchQuery: appState.coding.tableSearch.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    drillTermID: appState.coding.drillTermID,
+                                    savedScrollOriginProvider: { appState.coding.scrollOriginBySheet[sheet.sheetName] },
+                                    onSaveScrollOrigin: { sheetName, origin in
+                                        appState.coding.scrollOriginBySheet[sheetName] = origin
+                                    },
+                                    onSelectRow: { rowNum, termID in
+                                        appState.coding.selectedOriginalRowBySheet[sheet.sheetName] = rowNum
+                                        appState.coding.selectedTermID = termID
+                                        if appState.coding.showEmbeddedInspector {
+                                            if let termID {
+                                                appState.coding.inspectorOwnerTermID = termID
+                                                if let code = sheet.rows.first(where: { $0.originalRowNumber == rowNum })?.coding?.llt?.code,
+                                                   let term = appState.activeReader?.term(code: code, level: .llt) {
+                                                    appState.inspect(term: term, recordHistoryEntry: false)
+                                                } else {
+                                                    appState.inspectorSelection = nil
+                                                }
+                                                Task { await appState.loadCodingRowDetail(id: termID) }
+                                            } else {
+                                                appState.coding.inspectorOwnerTermID = nil
+                                                appState.inspectorSelection = nil
+                                                appState.coding.cancelDetail()
+                                            }
+                                        }
+                                    },
+                                    onMultiSelectRows: { nums in
+                                        appState.coding.selectedOriginalRowsBySheet[sheet.sheetName] = nums
+                                    },
+                                    onClickLLT: { rowNum, termID in
+                                        appState.coding.selectedOriginalRowBySheet[sheet.sheetName] = rowNum
+                                        appState.toggleCodingLLTInspector(rowID: termID)
+                                    },
+                                    onDoubleClickLLT: { rowNum, termID in
+                                        guard !isLocked,
+                                              let row = sheet.rows.first(where: { $0.originalRowNumber == rowNum }),
+                                              let code = row.coding?.llt?.code,
+                                              let term = appState.activeReader?.term(code: code, level: .llt) else { return }
+                                        appState.coding.selectedOriginalRowBySheet[sheet.sheetName] = rowNum
+                                        appState.coding.selectedTermID = termID
+                                        appState.navigate(to: .term(term), from: .locateInTree)
+                                    },
+                                    onCopyText: { text, toast in
+                                        appState.copyToPasteboard(text, toastMessage: toast)
+                                    },
+                                    onCycleSort: { key in
+                                        appState.coding.cycleSort(columnKey: key, in: sheet.sheetName)
+                                    },
+                                    onSetSort: { asc, key in
+                                        appState.coding.setSort(asc ? .ascending(key) : .descending(key), in: sheet.sheetName)
+                                    },
+                                    onApplyFilter: { spec, key in
+                                        appState.coding.setFilter(spec, forColumn: key, in: sheet.sheetName)
+                                    },
+                                    onClearPendingFilterPopover: {
+                                        appState.coding.pendingFilterPopoverColumnKey = nil
+                                    },
+                                    onClearRowScrollRequest: {
+                                        appState.coding.rowScrollRequest = nil
+                                    },
+                                    onFrozenWidthChange: { w in
+                                        appState.coding.frozenPaneWidth = w
+                                    },
+                                    onFreezeWidthReset: {
+                                        appState.coding.frozenPaneWidth = appState.coding.expandCodingColumns ? 802 : 400
+                                    },
+                                    onSaveColumnWidth: { colKey, width in
+                                        appState.coding.columnWidthsBySheet[sheet.sheetName, default: [:]][colKey] = width
+                                    },
+                                    onFilterSameVerbatim: { rawTerm in
+                                        appState.coding.setFilter(ColumnFilterSpec(columnKey: "term", selectedValues: [rawTerm]), forColumn: "term", in: sheet.sheetName)
+                                    },
+                                    onLocateInUniqueView: { termID in
+                                        appState.coding.locateTermInUniqueView(termID: termID)
+                                    },
+                                    onAcceptDisplayed: { termID, expectedLLT in
+                                        guard let key = appState.coding.focusedKey(for:termID),
+                                              let token = appState.coding.revisionToken else { return }
+                                        Task {
+                                            do {
+                                                try await appState.applyRowBatch([.init(key:key,termID:termID)],
+                                                    input:.init(state:.accepted,lltCode:expectedLLT),expected:token)
+                                                appState.showToast("已采纳 LLT \(String(expectedLLT))", severity: .ok)
+                                            } catch {
+                                                appState.showToast(error.localizedDescription, severity: .p1)
+                                            }
+                                        }
+                                    },
+                                    onRecodeRow: { rowNum, termID, isExc in
+                                        openScopedRecode(sheetName: sheet.sheetName, originalRowNumber: rowNum, termID: termID, isException: isExc)
+                                    },
+                                    onRequestAI: { termID in
+                                        triggerSingleAI(rowID: termID)
+                                    },
+                                    onQueryRow: { rowNum, termID in
+                                        markRowScoped(sheetName: sheet.sheetName, originalRowNumber: rowNum, termID: termID, state: .querySplit, note: "待核查或拆分", toast: "已标记待质疑")
+                                    },
+                                    onIgnoreRow: { rowNum, termID in
+                                        markRowScoped(sheetName: sheet.sheetName, originalRowNumber: rowNum, termID: termID, state: .rejected, note: "", toast: "已忽略")
+                                    },
+                                    onClearDecisionRow: { rowNum, termID in
+                                        markRowScoped(sheetName: sheet.sheetName, originalRowNumber: rowNum, termID: termID, state: .pending, note: "", toast: "已清除人工决定")
+                                    },
+                                    onSaveDecision: { termID in
+                                        saveDecisionToStore(rowID: termID)
+                                    },
+                                    onLocateInTree: { termID in
+                                        guard !isLocked,
+                                              let row = appState.coding.displayedRow(termID),
+                                              let code = row.llt?.code,
+                                              let term = appState.activeReader?.term(code: code, level: .llt) else { return }
+                                        appState.coding.selectedTermID = termID
+                                        appState.navigate(to: .term(term), from: .locateInTree)
+                                    },
+                                    onBatchQueryRows: { targets in
+                                        batchApplyRowDecisions(sheetName: sheet.sheetName, targets: targets, state: .querySplit, note: "待核查或拆分", toast: "已批量标记待质疑")
+                                    },
+                                    onBatchIgnoreRows: { targets in
+                                        batchApplyRowDecisions(sheetName: sheet.sheetName, targets: targets, state: .rejected, note: "", toast: "已批量忽略")
+                                    }
+                                )
                             }
                         } else {
-                            DualFrozenCodingTableRepresentable(
-                                table: sheet,
-                                visibleRowIndices: visibleRowIndices,
-                                tableRevision: appState.coding.tableRevision,
-                                filters: appState.coding.filters(for: sheet.sheetName),
-                                sort: appState.coding.sort(for: sheet.sheetName),
-                                hiddenColumnIndices: appState.coding.hiddenColumnsBySheet[sheet.sheetName] ?? [],
-                                savedColumnWidths: appState.coding.columnWidthsBySheet[sheet.sheetName] ?? [:],
-                                occurrenceCountByTerm: appState.coding.occurrenceCountBySheetTerm[sheet.sheetName] ?? [:],
-                                freezeCodingColumns: appState.coding.freezeCodingColumns,
-                                expandCodingColumns: appState.coding.expandCodingColumns,
-                                compactRowDensity: appState.coding.compactRowDensity,
-                                frozenPaneWidth: appState.coding.frozenPaneWidth,
-                                selectedOriginalRow: appState.coding.selectedOriginalRowBySheet[sheet.sheetName],
-                                selectedOriginalRows: appState.coding.selectedOriginalRowsBySheet[sheet.sheetName] ?? [],
-                                scrollRequestNonce: appState.coding.rowScrollRequest?.sheetName == sheet.sheetName ? appState.coding.rowScrollRequest?.nonce : nil,
-                                scrollRequestRowNumber: appState.coding.rowScrollRequest?.sheetName == sheet.sheetName ? appState.coding.rowScrollRequest?.originalRowNumber : nil,
-                                pendingFilterPopoverColumnKey: appState.coding.pendingFilterPopoverColumnKey,
-                                language: appState.language,
-                                palette: palette,
-                                isLocked: isLocked,
-                                onSelectRow: { rowNum, termID in
-                                    appState.coding.selectedOriginalRowBySheet[sheet.sheetName] = rowNum
-                                    appState.coding.selectedTermID = termID
-                                    if let termID {
-                                        if appState.coding.showEmbeddedInspector {
-                                            appState.coding.inspectorOwnerTermID = termID
-                                            if let code = sheet.rows.first(where: { $0.originalRowNumber == rowNum })?.coding?.llt?.code,
-                                               let term = appState.activeReader?.term(code: code, level: .llt) {
-                                                appState.inspect(term: term, recordHistoryEntry: false)
-                                            }
-                                            Task { await appState.loadCodingRowDetail(id: termID) }
-                                        }
-                                    }
-                                },
-                                onMultiSelectRows: { nums in
-                                    appState.coding.selectedOriginalRowsBySheet[sheet.sheetName] = nums
-                                },
-                                onClickLLT: { rowNum, termID in
-                                    appState.coding.selectedOriginalRowBySheet[sheet.sheetName] = rowNum
-                                    appState.toggleCodingLLTInspector(rowID: termID)
-                                },
-                                onDoubleClickLLT: { rowNum, termID in
-                                    guard !isLocked,
-                                          let row = sheet.rows.first(where: { $0.originalRowNumber == rowNum }),
-                                          let code = row.coding?.llt?.code,
-                                          let term = appState.activeReader?.term(code: code, level: .llt) else { return }
-                                    appState.coding.selectedTermID = termID
-                                    appState.navigate(to: .term(term), from: .locateInTree)
-                                },
-                                onCopyText: { text, toast in
-                                    appState.copyToPasteboard(text, toastMessage: toast)
-                                },
-                                onCycleSort: { key in
-                                    appState.coding.cycleSort(columnKey: key, in: sheet.sheetName)
-                                },
-                                onSetSort: { asc, key in
-                                    appState.coding.setSort(asc ? .ascending(key) : .descending(key), in: sheet.sheetName)
-                                },
-                                onApplyFilter: { spec, key in
-                                    appState.coding.setFilter(spec, forColumn: key, in: sheet.sheetName)
-                                },
-                                onClearPendingFilterPopover: {
-                                    appState.coding.pendingFilterPopoverColumnKey = nil
-                                },
-                                onClearRowScrollRequest: {
-                                    appState.coding.rowScrollRequest = nil
-                                },
-                                onFrozenWidthChange: { w in
-                                    appState.coding.frozenPaneWidth = w
-                                },
-                                onFreezeWidthReset: {
-                                    appState.coding.frozenPaneWidth = appState.coding.expandCodingColumns ? 560 : 400
-                                },
-                                onSaveColumnWidth: { colKey, width in
-                                    appState.coding.columnWidthsBySheet[sheet.sheetName, default: [:]][colKey] = width
-                                },
-                                onFilterSameVerbatim: { rawTerm in
-                                    appState.coding.setFilter(ColumnFilterSpec(columnKey: "term", selectedValues: [rawTerm]), forColumn: "term", in: sheet.sheetName)
-                                },
-                                onLocateInUniqueView: { termID in
-                                    appState.coding.locateTermInUniqueView(termID: termID)
-                                },
-                                onAcceptDisplayed: { termID, expectedLLT in
-                                    guard let key = appState.coding.focusedKey(for:termID),
-                                          let token = appState.coding.revisionToken else { return }
-                                    Task {
-                                        do {
-                                            try await appState.applyRowBatch([.init(key:key,termID:termID)],
-                                                input:.init(state:.accepted,lltCode:expectedLLT),expected:token)
-                                            appState.showToast("已采纳 LLT \(String(expectedLLT))", severity: .ok)
-                                        } catch {
-                                            appState.showToast(error.localizedDescription, severity: .p1)
-                                        }
-                                    }
-                                },
-                                onRecodeRow: { rowNum, termID, isExc in
-                                    openScopedRecode(sheetName: sheet.sheetName, originalRowNumber: rowNum, termID: termID, isException: isExc)
-                                },
-                                onRequestAI: { termID in
-                                    triggerSingleAI(rowID: termID)
-                                },
-                                onQueryRow: { rowNum, termID in
-                                    markRowScoped(sheetName: sheet.sheetName, originalRowNumber: rowNum, termID: termID, state: .querySplit, note: "待核查或拆分", toast: "已标记待质疑")
-                                },
-                                onIgnoreRow: { rowNum, termID in
-                                    markRowScoped(sheetName: sheet.sheetName, originalRowNumber: rowNum, termID: termID, state: .rejected, note: "", toast: "已忽略")
-                                },
-                                onClearDecisionRow: { rowNum, termID in
-                                    markRowScoped(sheetName: sheet.sheetName, originalRowNumber: rowNum, termID: termID, state: .pending, note: "", toast: "已清除人工决定")
-                                },
-                                onSaveDecision: { termID in
-                                    saveDecisionToStore(rowID: termID)
-                                },
-                                onLocateInTree: { termID in
-                                    guard !isLocked,
-                                          let row = appState.coding.displayedRow(termID),
-                                          let code = row.llt?.code,
-                                          let term = appState.activeReader?.term(code: code, level: .llt) else { return }
-                                    appState.coding.selectedTermID = termID
-                                    appState.navigate(to: .term(term), from: .locateInTree)
-                                },
-                                onBatchQueryRows: { targets in
-                                    batchApplyRowDecisions(sheetName: sheet.sheetName, targets: targets, state: .querySplit, note: "待核查或拆分", toast: "已批量标记待质疑")
-                                },
-                                onBatchIgnoreRows: { targets in
-                                    batchApplyRowDecisions(sheetName: sheet.sheetName, targets: targets, state: .rejected, note: "", toast: "已批量忽略")
-                                }
-                            )
+                            VStack(spacing: 10) {
+                                ProgressView().controlSize(.small)
+                                Text("正在切换原话列…")
+                                    .font(AppPalette.compactFont())
+                                    .foregroundStyle(palette.inkMuted)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     } else {
                         if uniqueRows.isEmpty {
@@ -686,6 +717,12 @@ struct CodingWorkspaceView: View {
                                 appState.coding.tableSearch = ""
                             }
                         } else {
+                            let uniqueExceptionCounts: [String: Int] = {
+                                if let scope = appState.coding.uniqueSheetScope {
+                                    return appState.coding.exceptionCountBySheetTerm[scope] ?? [:]
+                                }
+                                return appState.coding.exceptionCountByTermID
+                            }()
                             CodingTableRepresentable(
                                 rows: uniqueRows,
                                 structureToken: appState.coding.tableStructureToken &+ appState.coding.tableRevision,
@@ -699,7 +736,7 @@ struct CodingWorkspaceView: View {
                                 language: appState.language,
                                 palette: palette,
                                 isLocked: isLocked,
-                                exceptionCountsByTermID: appState.coding.exceptionCountByTermID,
+                                exceptionCountsByTermID: uniqueExceptionCounts,
                                 canInheritRow: { rowID in
                                     appState.coding.diffSummary != nil
                                         && appState.coding.diffs[rowID]?.category == .unchangedInherited
@@ -766,14 +803,10 @@ struct CodingWorkspaceView: View {
                                     }
                                 },
                                 onBatchQuery: { ids in
-                                    appState.coding.selectedRowIDs = Set(ids)
-                                    batchNoteState = .querySplit
-                                    batchNoteText = ""
-                                    appState.coding.showBatchNoteSheet = true
+                                    openUniqueBatchSheet(state: .querySplit, termIDs: ids)
                                 },
                                 onBatchIgnore: { ids in
-                                    appState.coding.selectedRowIDs = Set(ids)
-                                    Task { await appState.applyBatchDecisionToSelected(state: .rejected, note: "") }
+                                    openUniqueBatchSheet(state: .rejected, termIDs: ids)
                                 },
                                 onExportSelected: { ids in
                                     appState.coding.selectedRowIDs = Set(ids)
@@ -865,7 +898,7 @@ struct CodingWorkspaceView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
 
             // Multi-target column picker if current sheet has >1 mapped verbatim column
-            if isRowViewActive, let sheet = currentSheet {
+            if isRowMode, let sheet = currentSheet ?? appState.coding.sheetTables.first(where: { $0.sheetName == appState.coding.selectedSheetName }) {
                 let options = appState.coding.columnOverrides.filter { $0.sheetName == sheet.sheetName }
                 if options.count > 1 {
                     let activeColIdx = appState.coding.targetColumns[sheet.sheetName] ?? options[0].columnIndex
@@ -1005,7 +1038,7 @@ struct CodingWorkspaceView: View {
                         get: { appState.coding.expandCodingColumns },
                         set: { expanded in
                             appState.coding.expandCodingColumns = expanded
-                            appState.coding.frozenPaneWidth = expanded ? 560 : 400
+                            appState.coding.frozenPaneWidth = expanded ? 802 : 400
                         }
                     ),
                     height: 26,
@@ -1328,7 +1361,7 @@ struct CodingWorkspaceView: View {
         return HStack(spacing: 6) {
             if appState.coding.drilldownReturnState != nil {
                 Button {
-                    appState.coding.returnToUniqueViewFromDrilldown()
+                    appState.navigateBack()
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.uturn.backward")
@@ -1342,6 +1375,14 @@ struct CodingWorkspaceView: View {
                     .background(palette.primaryTint, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 }
                 .buttonStyle(.plain)
+
+                let drillSheets = Set(appState.coding.drillPositions.map(\.sheet))
+                if drillSheets.count > 1 {
+                    Text("共 \(appState.coding.drillPositions.count) 处 · 分布 \(drillSheets.count) 张表")
+                        .font(AppPalette.microFont(weight: .medium))
+                        .foregroundStyle(palette.inkMuted)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
 
             if appState.coding.triageFilter.isSubFilter {
@@ -1534,12 +1575,10 @@ struct CodingWorkspaceView: View {
                 .foregroundStyle(palette.textAccentHover)
             Spacer()
             SecondaryActionButton(title: "批量质疑", icon: "exclamationmark.bubble", isEnabled: !isLocked) {
-                batchNoteState = .querySplit
-                batchNoteText = ""
-                appState.coding.showBatchNoteSheet = true
+                openUniqueBatchSheet(state: .querySplit)
             }
             SecondaryActionButton(title: "批量忽略", icon: "nosign", isEnabled: !isLocked) {
-                Task { await appState.applyBatchDecisionToSelected(state: .rejected, note: "") }
+                openUniqueBatchSheet(state: .rejected)
             }
             SecondaryActionButton(title: "导出选中 (\(count))", icon: "square.and.arrow.up", isEnabled: !isLocked) {
                 exportReceipt = nil
@@ -2248,10 +2287,56 @@ struct CodingWorkspaceView: View {
         }
     }
 
-    // MARK: - Secondary Export Sheets
+    // MARK: - Secondary Export & Unique Batch Sheets
+    private func openUniqueBatchSheet(state: ReviewState, termIDs: [String]? = nil) {
+        let targetIDs: [String]
+        if let termIDs {
+            appState.coding.selectedRowIDs = Set(termIDs)
+            targetIDs = termIDs
+        } else {
+            targetIDs = appState.coding.snapshotIDs(.selected)
+        }
+        guard !targetIDs.isEmpty else { return }
+        let idSet = Set(targetIDs)
+        let allowed = appState.coding.uniqueScopeSheets
+        let matchedSheets = Set(appState.coding.effectiveRows.compactMap { eff -> String? in
+            guard idSet.contains(eff.row.id), allowed.contains(eff.occurrence.sheet) else { return nil }
+            return eff.occurrence.sheet
+        })
+        batchNoteState = state
+        batchNoteText = ""
+        batchOverwriteExceptions = false
+        batchExpectedToken = appState.coding.revisionToken
+        batchSelectedSheets = matchedSheets.isEmpty ? allowed : matchedSheets
+        appState.coding.showBatchNoteSheet = true
+    }
+
     private var batchNoteSheet: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("批量标记（已选 \(appState.coding.snapshotIDs(.selected).count) 条）")
+        let ids = appState.coding.snapshotIDs(.selected)
+        let idSet = Set(ids)
+        let isScopedUnique = appState.coding.showUniqueTerms && !appState.coding.effectiveRows.isEmpty
+        let allowedSheets = appState.coding.uniqueScopeSheets
+        let orderedCandidateSheets: [String] = appState.coding.sheetTables
+            .map(\.sheetName)
+            .filter { name in
+                allowedSheets.contains(name) && appState.coding.effectiveRows.contains {
+                    $0.occurrence.sheet == name && idSet.contains($0.row.id)
+                }
+            }
+        let activeSheets: Set<String> = {
+            if let locked = appState.coding.uniqueSheetScope { return [locked] }
+            let picked = batchSelectedSheets.intersection(allowedSheets)
+            return picked
+        }()
+        let matchingRows = appState.coding.effectiveRows.filter {
+            idSet.contains($0.row.id) && activeSheets.contains($0.occurrence.sheet)
+        }
+        let affectedCount = matchingRows.count
+        let existingExceptions = matchingRows.filter(\.isException).count
+        let canConfirm = !isLocked && !ids.isEmpty && (!isScopedUnique || !activeSheets.isEmpty)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            Text(isScopedUnique ? "去重批量操作（已选 \(ids.count) 条唯一原话）" : "批量标记（已选 \(ids.count) 条）")
                 .font(AppPalette.titleFont(weight: .semibold))
                 .foregroundStyle(palette.inkPrimary)
             RefinedSegmentedControl(
@@ -2263,6 +2348,60 @@ struct CodingWorkspaceView: View {
                 height: AppPalette.formControlHeight,
                 outerRadius: AppPalette.formControlRadius
             )
+
+            if isScopedUnique {
+                DataReadingSurface(cornerRadius: AppPalette.radiusSM, subtle: true) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let lockedSheet = appState.coding.uniqueSheetScope {
+                            Text("作用工作表：仅限「\(lockedSheet)」")
+                                .font(AppPalette.compactFont(weight: .medium))
+                                .foregroundStyle(palette.inkPrimary)
+                        } else if orderedCandidateSheets.count > 1 {
+                            Text("选择受影响工作表（默认勾选全部命中表）：")
+                                .font(AppPalette.microFont(weight: .semibold))
+                                .foregroundStyle(palette.inkBody)
+                            ForEach(orderedCandidateSheets, id: \.self) { sheetName in
+                                let sRows = appState.coding.effectiveRows.filter {
+                                    $0.occurrence.sheet == sheetName && idSet.contains($0.row.id)
+                                }
+                                let sExc = sRows.filter(\.isException).count
+                                Toggle(isOn: Binding(
+                                    get: { batchSelectedSheets.contains(sheetName) },
+                                    set: { on in
+                                        if on { batchSelectedSheets.insert(sheetName) } else { batchSelectedSheets.remove(sheetName) }
+                                    }
+                                )) {
+                                    Text("\(sheetName) · \(sRows.count) 行\(sExc > 0 ? "（含 \(sExc) 条单行特例）" : "")")
+                                        .font(AppPalette.compactFont())
+                                        .foregroundStyle(palette.inkPrimary)
+                                }
+                                .toggleStyle(.checkbox)
+                            }
+                        } else if let soleSheet = orderedCandidateSheets.first {
+                            Text("作用工作表：「\(soleSheet)」")
+                                .font(AppPalette.compactFont(weight: .medium))
+                                .foregroundStyle(palette.inkPrimary)
+                        }
+
+                        if existingExceptions > 0 {
+                            Text("当前范围内含 \(existingExceptions) 条单行特例；默认保留特例，仅更新其余 \(max(0, affectedCount - existingExceptions)) 行。")
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkMuted)
+                            Toggle("连同已有单行特例一并覆盖", isOn: $batchOverwriteExceptions)
+                                .toggleStyle(.checkbox)
+                                .font(AppPalette.microFont(weight: .medium))
+                                .foregroundStyle(palette.inkBody)
+                        } else {
+                            Text("将更新所选工作表内共 \(affectedCount) 行（当前无单行特例）。")
+                                .font(AppPalette.microFont())
+                                .foregroundStyle(palette.inkMuted)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
             TextEditor(text: $batchNoteText)
                 .font(AppPalette.bodyFont())
                 .scrollContentBackground(.hidden)
@@ -2275,16 +2414,40 @@ struct CodingWorkspaceView: View {
                 SecondaryActionButton(title: "取消", form: true) {
                     appState.coding.showBatchNoteSheet = false
                 }
-                PrimaryActionButton(title: "确认应用", form: true) {
-                    let note = batchNoteText
+                PrimaryActionButton(title: "确认应用", form: true, isEnabled: canConfirm) {
+                    let trimmed = batchNoteText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let finalNote = (batchNoteState == .querySplit && trimmed.isEmpty) ? "待核查或拆分" : trimmed
                     let st = batchNoteState
+                    let sheets = activeSheets
+                    let overwrite = batchOverwriteExceptions
+                    let expected = batchExpectedToken
                     appState.coding.showBatchNoteSheet = false
-                    Task { await appState.applyBatchDecisionToSelected(state: st, note: note) }
+                    Task {
+                        if isScopedUnique {
+                            do {
+                                let result = try await appState.applyUniqueDecision(
+                                    ids: Set(ids),
+                                    sheets: sheets,
+                                    overwriteExistingExceptions: overwrite,
+                                    input: DecisionInput(state: st, note: finalNote),
+                                    expected: expected
+                                )
+                                appState.coding.selectedRowIDs.removeAll()
+                                let suffix = result.preservedExceptions > 0 ? "，保留 \(result.preservedExceptions) 条特例" : ""
+                                appState.showToast("已更新 \(result.changed) 行\(suffix)", severity: .ok)
+                            } catch {
+                                appState.coding.diagnosticBanner = (title: "批量操作失败（整批未变更）", detail: error.localizedDescription, severity: .p1)
+                                appState.showToast(error.localizedDescription, severity: .p0)
+                            }
+                        } else {
+                            await appState.applyBatchDecisionToSelected(state: st, note: finalNote)
+                        }
+                    }
                 }
             }
         }
         .padding(20)
-        .frame(width: 480)
+        .frame(width: 500)
         .background(palette.canvas)
     }
 
