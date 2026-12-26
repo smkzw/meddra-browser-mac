@@ -1508,3 +1508,57 @@ extension LLMClientTests {
     }
   }
 }
+
+extension LLMClientTests {
+  func testGenericLesionMustPreserveAnatomicalSite() {
+    func passes(_ raw: String, _ llt: String, _ pt: String? = nil, english: [String] = []) -> Bool {
+      ClinicalLinguistics.preservesQualifiers(raw,llt:llt,pt:pt ?? llt,english:english,domain:.mh)
+    }
+    for (raw, generic) in [
+      ("左肺上叶下舌段结节","结节"), ("右肺中叶结节","结节"), ("肝右叶结节","结节"), ("左肾囊肿","囊肿"),
+      ("甲状旁腺增生","增生"), ("颅内出血","出血"), ("睾丸肿物","肿物"), ("动脉狭窄","狭窄"),
+      ("pulmonary nodule","nodule")
+    ] {
+      XCTAssertFalse(passes(raw,generic),raw)
+    }
+    for (raw, specific) in [
+      ("右肺下叶点状钙化灶","肺钙化"), ("左肺上叶钙化灶","肺钙化"), ("肝脏小囊肿","肝囊肿"),
+      ("左肾小囊肿","肾囊肿"), ("双肺弥漫性小气道病变","小气道疾病"), ("双肺门多发淋巴结影","肺门淋巴结病"),
+      ("肝右叶低密度灶","肝病损"), ("左肺下叶支气管限局性扩张","支气管扩张"), ("心包少许积液","心包积液"),
+      ("结节","结节")
+    ] {
+      XCTAssertTrue(passes(raw,specific),raw)
+    }
+    XCTAssertTrue(passes("右肺结节","肺结节","结节"))
+    XCTAssertTrue(passes("右肺结节","结节","肺结节"))
+    XCTAssertTrue(passes("右肺结节","结节",english:["pulmonary nodule"]))
+  }
+}
+
+extension LLMClientTests {
+  func testBothAIStagesKeepSiteFreeNoduleAsSuggestionOnly() async throws {
+    let reader = try V22Tests().licensed()
+    let bare = try QuickCoding("结节",domain:.mh,reader:reader)
+    let local = try await bare.run()
+    XCTAssertEqual(local.first?.triage,.localConfirmed)
+    for raw in ["左肺上叶下舌段结节","右肺中叶结节"] {
+      let run = try QuickCoding(raw,domain:.mh,reader:reader)
+      _ = try await run.run()
+      let ai = LLMClient(enabled:true,preset:.cms,apiKey:"test",protocolClasses:[StubHTTP.self])
+      let pipeline = TwoStageCodingOrchestrator(stage2:ai,endpointID:.cms,
+        stage1:Clef2Stage1Judge(key:"test",protocolClasses:[StubHTTP.self]),internalOptIn:true)
+      StubHTTP.reset([cmsCatalog,ordinary(#"{"1":"结节"}"#),.body(200,"application/json",clefAnswer(1,0)),
+                      ordinary(#"{"1":["10054107",1]}"#)])
+      let result = try await run.session.supplementAI(ai,pipeline:pipeline)
+      XCTAssertFalse(result.metrics.stage1Fallback)
+      XCTAssertEqual(result.metrics.recalledTop.items,1)
+      XCTAssertEqual(result.metrics.stage1FastPass,0)
+      XCTAssertEqual(result.metrics.secondItems,1)
+      XCTAssertEqual(result.matched,0)
+      XCTAssertEqual(result.attention,1)
+      let rows = await run.rows()
+      XCTAssertEqual(rows.first?.llt?.code,10054107)
+      XCTAssertEqual(rows.first?.triage,.aiSuggestion)
+    }
+  }
+}

@@ -163,9 +163,13 @@ extension ClinicalLinguistics {
         if matches(candidate,post) && !matches(text,post + #"|后(?:$|[，。 、])|之后|以后|\bafter\b|\bfollowing\b"#) { return false }
         let ratio = #"千分率|‰|比值|比率|比例|百分比|百分率|%|\b(?:ratio|percentage|percent|fraction)\b"#
         if matches(text,ratio) && matches(candidate,#"计数|\bcounts?\b"#) && !matches(candidate,ratio) { return false }
+        let anatomy = #"皮肤|皮下|表皮|真皮|眼|耳|鼻|喉|口腔|牙|舌|咽|肺|气道|气管|心|肝|胆|脾|肾|胃|肠|食管|胰|子宫|宫颈|卵巢|阴道|前列腺|膀胱|尿道|甲状腺|甲状旁腺|睾丸|乳房|乳腺|骨|关节|脊柱|血管|动脉|静脉|脑|颅|神经|淋巴|头部|面部|颈部|胸|腹|四肢|手部|足部|\b(?:skin|cutaneous|dermal|eye|ocular|ear|nasal|throat|oral|lung|pulmonary|bronchial|airway|heart|cardiac|liver|hepatic|kidney|renal|gastric|intestinal|uterine|prostate|bone|joint|vascular|brain|cerebral|thyroid|breast|lymph node)\b"#
+        // A specific LLT may have a generic PT (or vice versa). Check both before withholding a match.
+        let genericLesion = #"^(?:结节|肿块|包块|肿物|囊肿|钙化灶?|积液|息肉|溃疡|占位(?:性病变)?|病变|病损|出血|炎症|肿瘤|增生|肥大|萎缩|梗死|狭窄|扩张|穿孔|裂伤|水肿|nodule|mass|cyst|calcification|effusion|polyp|ulcer|lesion|ha?emorrhage|inflammation|tumou?r|hyperplasia|hypertrophy|atrophy|infarction|stenosis|dilatation|perforation|laceration|oedema|edema)$"#
+        if names.contains(where: { matches($0,genericLesion) }),
+           matches(text,anatomy), !matches(candidate,anatomy) { return false }
         if domain == .pr || domain == .procedure ||
             matches(text,#"术|治疗|操作|冷冻|切除|修复|置入|消融|穿刺|注射|放疗|化疗|理疗|照射|移植|活检|引流|缝合|\b(?:therapy|treatment|surgery|procedure|cryotherapy)\b"#) {
-            let anatomy = #"皮肤|皮下|表皮|真皮|眼|耳|鼻|喉|口腔|牙|舌|咽|肺|气管|心|肝|胆|脾|肾|胃|肠|食管|胰|子宫|宫颈|卵巢|阴道|前列腺|膀胱|尿道|甲状腺|乳房|乳腺|骨|关节|脊柱|血管|动脉|静脉|脑|神经|淋巴|头部|面部|颈部|胸|腹|四肢|手部|足部|\b(?:skin|cutaneous|dermal|eye|ocular|ear|nasal|throat|oral|lung|heart|cardiac|liver|kidney|renal|gastric|intestinal|uterine|prostate|bone|joint|vascular|brain)\b"#
             if !matches(text,anatomy) && matches(candidate,anatomy) { return false }
         }
         let direction = SearchEngine.direction(text)
