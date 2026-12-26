@@ -697,7 +697,7 @@ struct SettingsView: View {
                                         Spacer()
                                     }
 
-                                    Text("先核对本地首选术语，不能确定的继续交给所选模型；启用后向本机集群初判服务发送脱敏原话、分类与首选术语，服务不可用时自动静默跳过。")
+                                    Text("启用后，本机集群初判服务会收到脱敏原话、分类和本地首选术语；若首选不匹配且无需拆分，会再核对最多五个不同首选术语（PT）对应的候选；所选模型返回检索词后，查到的候选也会按同样步骤核对；初判服务不可用时，由所选模型继续处理。")
                                         .font(AppPalette.microFont())
                                         .foregroundStyle(palette.inkMuted)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -706,6 +706,7 @@ struct SettingsView: View {
                                         Text("当前未检测到可用本机集群凭据，快速初判未启用。")
                                             .font(AppPalette.microFont())
                                             .foregroundStyle(palette.inkMuted)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                             }

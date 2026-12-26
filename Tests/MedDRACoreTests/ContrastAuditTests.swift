@@ -2616,16 +2616,18 @@ final class ContrastAuditTests: XCTestCase {
         let app = AppState(prefsStore: .init(ephemeral: true), cache: CodingEngineTests().root())
         app.settingsSection = .ai
         app.endpointID = .cms
-        for scheme in [ColorScheme.light, .dark] {
-            let host = NSHostingView(
-                rootView: SettingsView(appState: app)
-                    .environment(\.palette, AppPalette(scheme: scheme))
-                    .environment(\.colorScheme, scheme)
-                    .frame(width: 960, height: 720)
-            )
-            host.frame = NSRect(x: 0, y: 0, width: 960, height: 720)
-            host.layoutSubtreeIfNeeded()
-            XCTAssertEqual(host.bounds.width, 960, accuracy: 0.5)
+        for size in [CGSize(width: 960, height: 720), CGSize(width: 1380, height: 860)] {
+            for scheme in [ColorScheme.light, .dark] {
+                let host = NSHostingView(
+                    rootView: SettingsView(appState: app)
+                        .environment(\.palette, AppPalette(scheme: scheme))
+                        .environment(\.colorScheme, scheme)
+                        .frame(width: size.width, height: size.height)
+                )
+                host.frame = NSRect(origin: .zero, size: size)
+                host.layoutSubtreeIfNeeded()
+                XCTAssertEqual(host.bounds.width, size.width, accuracy: 0.5)
+            }
         }
 
         // Verify preference preservation when AI master switch toggles off/on
@@ -2643,6 +2645,15 @@ final class ContrastAuditTests: XCTestCase {
             guard url.pathExtension == "swift" else { continue }
             let text = try String(contentsOf: url, encoding: .utf8)
             XCTAssertFalse(text.contains("JEV"), "Found banned JEV copy in \(url.lastPathComponent)")
+        }
+
+        // Verify updated two-step hybrid fast-triage disclosure copy and zero engineering jargon
+        let settingsText = try String(contentsOf: root.appending(path: "Sources/MedDRAApp/Views/SettingsSheet.swift"), encoding: .utf8)
+        XCTAssertTrue(settingsText.contains("启用后，本机集群初判服务会收到脱敏原话、分类和本地首选术语；若首选不匹配且无需拆分，会再核对最多五个不同首选术语（PT）对应的候选；所选模型返回检索词后，查到的候选也会按同样步骤核对；初判服务不可用时，由所选模型继续处理。"))
+        XCTAssertFalse(settingsText.contains("发送脱敏原话、分类与首选术语，服务不可用时自动静默跳过"))
+        let settingsLower = settingsText.lowercased()
+        for banned in ["jev", "noul", "choice", "clef"] {
+            XCTAssertFalse(settingsLower.contains(banned), "Found banned engineering term '\(banned)' in SettingsSheet.swift")
         }
 
         // Verify aiCompletionStrip copy presents stage1FastPass as subset of matched (never additive)
