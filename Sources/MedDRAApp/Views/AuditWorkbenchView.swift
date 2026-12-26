@@ -1168,6 +1168,8 @@ struct AuditWorkbenchView: View {
                     appState.notifyDecisionStoreChanged()
                     appState.showToast("已存入决策库", severity: .ok)
                 }
+            } catch let conflict as DecisionConflict {
+                appState.presentGlobalConflict(.conflict(existing:conflict.existing,proposed:conflict.proposed))
             } catch {
                 await MainActor.run { appState.showToast(error.localizedDescription, severity: .p0) }
             }

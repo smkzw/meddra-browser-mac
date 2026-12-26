@@ -108,6 +108,7 @@ struct ClinicalWorksheet {
     .replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
     .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\r", with: "&#13;")
     let format = style.map { " s=\"\($0)\"" } ?? ""
+    if text.isEmpty { return "<\(p)c r=\"\(ref)\"\(format)/>" }
     return
       "<\(p)c r=\"\(ref)\"\(format) t=\"inlineStr\"><\(p)is><\(p)t xml:space=\"preserve\">\(escaped)</\(p)t></\(p)is></\(p)c>"
   }
@@ -263,7 +264,7 @@ final class WorksheetCheck: NSObject, XMLParserDelegate {
     guard elementName.split(separator: ":").last == "c", let ref = attributes["r"],
       let cell = expected.removeValue(forKey: ref)
     else { return }
-    if attributes["s"] != cell.style || attributes["t"] != "inlineStr" { failed = true }
+    if attributes["s"] != cell.style || attributes["t"] != (cell.text.isEmpty ? nil : "inlineStr") { failed = true }
     text = ""
     current = cell
   }

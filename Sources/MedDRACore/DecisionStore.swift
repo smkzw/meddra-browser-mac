@@ -4,7 +4,12 @@ public struct SavedDecision: Codable, Equatable, Sendable, Identifiable {
     public let domain: CodingType, normalizedRawTerm: String, dictionaryVersion: String
     public let lltCode: UInt32, ptCode: UInt32, socCode: UInt32, rationale: String, updatedAt: Date
     public internal(set) var sourceSignature: String?
-    public var id: String { dictionaryVersion + ":" + ListingTerm.key(normalizedRawTerm, domain) }
+    public var id: String { dictionaryVersion + ":" + ListingTerm.key(normalizedRawTerm, domain) + (sourceSignature.map { ":" + $0 } ?? "") }
+}
+
+public struct DecisionConflict: LocalizedError, Sendable {
+    public let existing, proposed: SavedDecision
+    public var errorDescription: String? { "全局决策库已有不同编码，请对比确认后再保存。" }
 }
 
 public actor DecisionStore {
@@ -85,10 +90,45 @@ public actor DecisionStore {
         let row = SavedDecision(
             domain: domain, normalizedRawTerm: raw, dictionaryVersion: reader.dictionaryVersion,
             lltCode: lltCode, ptCode: pt.code, socCode: soc.code, rationale: rationale, updatedAt: Date(), sourceSignature: DictionaryIdentity(reader:reader).sourceSignature)
+        try commit(row)
+        return row
+    }
+
+    // The comparison and replace must share the same process-wide commit lock.
+    private nonisolated func commit(_ row:SavedDecision, replacing expected:SavedDecision? = nil) throws {
+        if let bound, bound.version != row.dictionaryVersion || bound.sourceSignature != row.sourceSignature {
+            throw CodingError.superseded
+        }
         var all = try read()
+        if fallback == nil, let current = all[row.id], current != expected,
+           expected != nil || current.lltCode != row.lltCode || current.ptCode != row.ptCode || current.socCode != row.socCode {
+            throw DecisionConflict(existing:current,proposed:row)
+        }
+        if let expected, all[row.id] != expected { throw CodingError.superseded }
+        try Task.checkCancellation()
         all[row.id] = row
         try persist(all)
-        return row
+    }
+
+    public func saveComparing(domain:CodingType, rawTerm:String, lltCode:UInt32, rationale:String,
+                               reader:Mdx2Reader) throws -> Promotion {
+        do {
+            try saveValidated(domain:domain,rawTerm:rawTerm,lltCode:lltCode,rationale:rationale,reader:reader)
+            return .saved
+        } catch let conflict as DecisionConflict {
+            return .conflict(existing:conflict.existing,proposed:conflict.proposed)
+        }
+    }
+
+    public func confirmGlobal(_ proposed:SavedDecision, replacing expected:SavedDecision, reader:Mdx2Reader) throws -> Promotion {
+        try lock.withLock {
+            guard fallback == nil, proposed.id == expected.id,
+                  proposed.sourceSignature == reader.sourceSignature, proposed.dictionaryVersion == reader.dictionaryVersion,
+                  try CodingSession.validatedCodes(llt:proposed.lltCode,pt:proposed.ptCode,reader:reader).2.code == proposed.socCode
+            else { throw CodingError.superseded }
+            do { try commit(proposed,replacing:expected); return .saved }
+            catch let conflict as DecisionConflict { return .conflict(existing:conflict.existing,proposed:proposed) }
+        }
     }
     public func delete(id: String) throws {
         lock.lock(); defer { lock.unlock() }
@@ -100,7 +140,13 @@ public actor DecisionStore {
     public func importJSON(_ data: Data) throws {
         lock.lock(); defer { lock.unlock() }
         let incoming = try decode(data)
-        try persist(read().merging(incoming) { old, new in old.updatedAt > new.updatedAt ? old : new })
+        let merged = try read().merging(incoming) { old, new in
+            if fallback == nil, old.lltCode != new.lltCode || old.ptCode != new.ptCode || old.socCode != new.socCode {
+                throw DecisionConflict(existing:old,proposed:new)
+            }
+            return old.updatedAt > new.updatedAt ? old : new
+        }
+        try persist(merged)
     }
     public func lookup(for dictionary: DictionaryIdentity) throws -> DecisionLookup {
         try lock.withLock {
@@ -123,14 +169,8 @@ public actor DecisionStore {
                   proposed.sourceSignature == reader.sourceSignature, proposed.dictionaryVersion == reader.dictionaryVersion,
                   try CodingSession.validatedCodes(llt:proposed.lltCode,pt:proposed.ptCode,reader:reader).2.code == proposed.socCode
             else { throw CodingError.superseded }
-            var all = try global.read()
-            if let current = all[proposed.id], current != proposed, expected != current {
-                return .conflict(existing:current, proposed:proposed)
-            }
-            if let expected, expected != all[proposed.id] { throw CodingError.superseded }
-            all[proposed.id] = proposed
-            try global.persist(all)
-            return .saved
+            do { try global.commit(proposed,replacing:expected); return .saved }
+            catch let conflict as DecisionConflict { return .conflict(existing:conflict.existing,proposed:proposed) }
         }
     }
 }
@@ -146,9 +186,10 @@ public struct DecisionLookup: Sendable {
     fileprivate mutating func add(_ row: SavedDecision, dictionary: DictionaryIdentity, project: Bool) {
         let key = ListingTerm.key(row.normalizedRawTerm,row.domain)
         guard row.dictionaryVersion == dictionary.version, row.sourceSignature == dictionary.sourceSignature else {
-            incompatible.insert(key)
+            if matches[key] == nil { incompatible.insert(key) }
             return
         }
+        incompatible.remove(key)
         matches[key] = row
         if project { projectKeys.insert(key) }
     }

@@ -681,16 +681,13 @@ struct ColumnMapperSheet: View {
 
     private func seedFromDocument() {
         guard let doc = appState.coding.document else { return }
-        let hasAuditSheets = !doc.focusGroup.auditCoreSheets.isEmpty
         let autoMode: WorkbenchMode
         if appState.coding.mapperMode == .auditImport {
             autoMode = .review
         } else if appState.coding.mapperMode == .reconfigureCurrentFile {
             autoMode = appState.workbenchMode
         } else {
-            let defaultCodingSheets = Set(doc.defaultCodingSelection().map(\.sheetName))
-            let hasPopulatedCodingInDefault = doc.focusGroup.auditCoreSheets.contains { defaultCodingSheets.contains($0.name) }
-            autoMode = (hasPopulatedCodingInDefault || (defaultCodingSheets.isEmpty && hasAuditSheets)) ? .review : .coding
+            autoMode = doc.defaultWorkbenchMode
         }
         detectedMode = autoMode
         selectedMode = autoMode

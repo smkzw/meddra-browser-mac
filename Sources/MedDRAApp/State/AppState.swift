@@ -877,10 +877,11 @@ final class CodingState {
     var selectedOriginalRowsBySheet = [String: Set<Int>]()
     var rowScrollRequest: (sheetName: String, originalRowNumber: Int, nonce: UUID)? = nil
     var rowPulseRequest: (sheetName: String, originalRowNumber: Int, severity: SeverityLevel, nonce: UUID)? = nil
-    var reviewFilter: ReviewTriageFilter = .all
-    var reviewSeveritySubFilter: ReviewSeveritySubFilter = .all
+    var workbenchMode: WorkbenchMode = .coding { didSet { if oldValue != workbenchMode { reviewFiltersChanged() } } }
+    var reviewFilter: ReviewTriageFilter = .all { didSet { reviewFiltersChanged() } }
+    var reviewSeveritySubFilter: ReviewSeveritySubFilter = .all { didSet { reviewFiltersChanged() } }
     var showConsistencyDrawer: Bool = false
-    var consistencyFilterGroup: (title: String, keys: Set<OccurrenceKey>)? = nil
+    var consistencyFilterGroup: (title: String, keys: Set<OccurrenceKey>)? = nil { didSet { reviewFiltersChanged() } }
     var lastBackfilledRowNumbersBySheet: [String: Set<Int>] = [:]
     var lastBackfilledNonce: UUID = UUID()
     var lastAIBatchFailedIDs: [String] = []
@@ -933,10 +934,59 @@ final class CodingState {
         selectedOriginalRowsBySheet.removeAll()
         invalidateFocus()
     }
+    private var filtersReviewPositions: Bool {
+        rowMode && workbenchMode == .review && (reviewFilter != .all || consistencyFilterGroup != nil)
+    }
+
+    private func reviewFiltersChanged() {
+        tableRevision &+= 1
+        checkFocus()
+        guard rowMode, let table = selectedTable else { return }
+        let name = table.sheetName
+        let numbers = Set(visibleIndices().map { table.rows[$0].originalRowNumber })
+        if let n = selectedOriginalRowBySheet[name], !numbers.contains(n) { selectedOriginalRowBySheet[name] = nil }
+        selectedOriginalRowsBySheet[name]?.formIntersection(numbers)
+    }
+
+    // Capture immutable filter values so the table can run the same query off the main thread.
+    func rowQuery() -> @Sendable (SheetTableModel) -> [Int] {
+        let mode = workbenchMode, triage = triageFilter, filter = reviewFilter
+        let severity = reviewSeveritySubFilter, keys = consistencyFilterGroup?.keys
+        let search = tableSearch, drill = drillTermID, name = selectedSheetName ?? ""
+        let filters = filters(for:name), sort = sort(for:name)
+        return { table in
+            guard table.sheetName == name else { return [] }
+            let indices = table.rowIndices(filters:filters,sort:sort,buckets:mode == .coding ? triage.buckets : [],
+                                           search:search,termID:drill)
+            return indices.filter { i in
+                let row = table.rows[i]
+                if mode == .coding { return triage != .fastPass || row.coding?.source == "快速匹配" }
+                if let keys {
+                    let key = OccurrenceKey(sheet:name,column:row.submitted?.id.column ?? table.targetColumnIndex ?? -1,
+                                            row:row.originalRowNumber)
+                    guard keys.contains(key) else { return false }
+                }
+                switch filter {
+                case .all: return true
+                case .consistent: return row.reviewStatus == .consistent
+                case .query: return row.reviewStatus == .query
+                case .resolved: return row.reviewStatus == .resolved
+                case .needsReview:
+                    guard row.reviewStatus == .needsReview else { return false }
+                    switch severity {
+                    case .all: return true
+                    case .critical: return row.reviewRisk == .p0
+                    case .major: return row.reviewRisk == .p1
+                    case .minor: return row.reviewRisk == .p2
+                    case .candidateDifference: return row.candidateDifference != nil
+                    }
+                }
+            }
+        }
+    }
     func visibleIndices() -> [Int] {
         guard let table = selectedTable else { return [] }
-        return table.rowIndices(filters:filters(for:table.sheetName),sort:sort(for:table.sheetName),
-                                buckets:triageFilter.buckets,search:tableSearch,termID:drillTermID)
+        return rowQuery()(table)
     }
     func focusedKey(for id:String) -> OccurrenceKey? {
         guard rowMode, let sheet = selectedTable, let col = sheet.targetColumnIndex,
@@ -1512,7 +1562,7 @@ final class CodingState {
     func isVisible(_ id: String) -> Bool {
         guard session != nil, let index = modelIndices[id], rowSummaries.indices.contains(index),
               rowSummaries[index].id == id else { return false }
-        if hasLegacyFilters { return matches(rowSummaries[index], query:trimmedQuery) }
+        if hasLegacyFilters && !filtersReviewPositions { return matches(rowSummaries[index], query:trimmedQuery) }
         if showUniqueTerms { return filteredUniqueRows().contains { $0.id == id } }
         if rowMode {
             guard let table = selectedTable else { return false }
@@ -1983,7 +2033,7 @@ final class CodingState {
         statusGroupFilter != .all || riskFilter != .all || socFilter != nil || diffFilter != .all || codingTypeFilter != nil
     }
     func allFilteredRowIDs() -> [String] {
-        if hasLegacyFilters { return filteredRowSummaries().map(\.id) }
+        if hasLegacyFilters && !filtersReviewPositions { return filteredRowSummaries().map(\.id) }
         if rowMode, let table = selectedTable {
             var seen = Set<String>()
             return visibleIndices().compactMap { table.rows[$0].coding?.id }.filter { seen.insert($0).inserted }
@@ -2015,7 +2065,8 @@ final class CodingState {
             items = effectiveRows.filter {
                 let o = $0.occurrence
                 return o.sheet == name && o.column == targetColumnIndex && numbers.contains(o.row) &&
-                    (range == .selected && !selection.isEmpty ? selection.contains(o.row) : ids.contains($0.row.id))
+                    ((workbenchMode == .review && range == .filtered) ||
+                     (range == .selected && !selection.isEmpty ? selection.contains(o.row) : ids.contains($0.row.id)))
             }
         } else {
             items = effectiveRows.filter {
@@ -2077,12 +2128,16 @@ final class AppState {
     var activeBatch: StudyBatchRecord? {
         projectBatches.first { $0.id == coding.session?.batchID }
     }
-    private(set) var workbenchMode: WorkbenchMode = .coding
+    private(set) var workbenchMode: WorkbenchMode {
+        get { coding.workbenchMode }
+        set { coding.workbenchMode = newValue }
+    }
     private(set) var workbenchGroups = [ConsistencyGroup]()
     private(set) var pendingLocation: StudyQueryRecord?
     private var batchOwners = [UUID:UUID]()
     private var projectGeneration = 0
     var candidatePipeline: TwoStageCodingOrchestrator?
+    var pendingGlobalConflict: Promotion?
     var showingProjectOverview: Bool = true
     var showNewProjectSheet: Bool = false
     var editingProject: StudyProject? = nil
@@ -4673,7 +4728,8 @@ final class AppState {
         coding.apply(delta,reader:reader)
     }
 
-    func saveCodingDecisionToStore(rowID: String) async throws {
+    @discardableResult
+    func saveCodingDecisionToStore(rowID: String, toGlobal: Bool = false) async throws -> Promotion {
         guard !isCodingLocked, coding.isVisible(rowID), let session = coding.session, let reader = activeReader else {
             throw CodingError.superseded
         }
@@ -4681,15 +4737,21 @@ final class AppState {
               token.dictionary == DictionaryIdentity(reader:reader),
               CodingTableRepresentable.canSaveDecisionRow(row, isLocked:false), let verifiedLLT = row.llt
         else { throw CodingError.invalidDecision("请先核对所有位置的现行编码。") }
-        let store = decisionStore
-        try await coding.withVisibleRows([rowID],session:session) {
-            try await session.saveDecision(id:rowID,to:store,expected:token,displayedLLT:verifiedLLT.code)
+        let store = toGlobal ? globalDecisionStore : decisionStore
+        do {
+            try await coding.withVisibleRows([rowID],session:session) {
+                try await session.saveDecision(id:rowID,to:store,expected:token,displayedLLT:verifiedLLT.code)
+            }
+        } catch let conflict as DecisionConflict {
+            guard coding.session === session, activeReader === reader else { throw CodingError.superseded }
+            return presentGlobalConflict(.conflict(existing:conflict.existing,proposed:conflict.proposed))
         }
-        guard coding.session === session, activeReader === reader else { return }
+        guard coding.session === session, activeReader === reader else { throw CodingError.superseded }
         notifyDecisionStoreChanged()
         if coding.showEmbeddedInspector, coding.selectedTermID == rowID {
             await loadCodingRowDetail(id: rowID, lltCode: verifiedLLT.code)
         }
+        return .saved
     }
 
     func openPinnedInSearch(_ item: PinnedItem) {
@@ -4863,7 +4925,7 @@ final class AppState {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.json]
-        panel.title = "载入审阅草稿包（.meddra-draft.json）"
+        panel.title = "载入审阅草稿包"
         if panel.runModal() == .OK, let url = panel.url {
             Task { await loadDraftPack(url: url) }
         }
@@ -5508,22 +5570,41 @@ extension AppState {
         try await refreshProjects()
     }
 
+    private struct BatchSaveBlocked: LocalizedError {
+        let reason: String
+        var errorDescription: String? { reason }
+    }
+
+    func saveBeforeSwitchingBatch(to next: UUID) async throws {
+        guard let current = activeBatch, current.id != next, let session = coding.session else { return }
+        do {
+            try await saveActiveBatch()
+            guard coding.session === session, !session.unsaved.value else { throw CodingError.superseded }
+        } catch {
+            handleBatchSaveFailure(error)
+            throw BatchSaveBlocked(reason:error.localizedDescription)
+        }
+    }
+
     func openBatch(_ record:StudyBatchRecord, original:URL? = nil) async throws {
         guard let reader = activeReader, record.dictionary == activeIdentity, projectID == record.projectID
         else { throw CodingError.invalidDecision("请先选择对应项目及批次使用的词典。") }
         let ticket = projectGeneration
+        let previous = coding.session
         if let existing = taskShelf.files.first(where: {
             if case .coding(let session) = $0.session { return session.batchID == record.id }
             return false
         }) {
             try await restoreRecentSession(id:existing.id)
         } else {
+            try await saveBeforeSwitchingBatch(to:record.id)
             let session = try await projectStore.open(record,reader:reader)
             if let baseline = try await projectStore.savedBaseline(for:record) {
                 _ = try await session.compareBaseline(baseline)
             }
             try await session.suggestBatch(store:decisionStore)
-            guard activeReader === reader, ticket == projectGeneration else { throw CodingError.superseded }
+            guard activeReader === reader, ticket == projectGeneration, coding.session === previous,
+                  activeBatch == nil || previous?.unsaved.value == false else { throw CodingError.superseded }
             try installCoding(session,count:record.stats.uniqueTerms)
             batchOwners[record.id] = record.projectID
             workbenchMode = await session.mode
@@ -5548,7 +5629,13 @@ extension AppState {
 
     func applyReview(ids:Set<ReviewRowID>,lltCode:UInt32?,note:String = "",expected:CodingRevision) async throws {
         guard let session = coding.session, !isCodingLocked, expected == coding.revisionToken else { throw CodingError.superseded }
-        try await session.applyReview(ids:ids,lltCode:lltCode,note:note,expected:expected)
+        if coding.rowMode, ids.count == 1, let id = ids.first, let table = coding.selectedTable,
+           id.sheet == table.sheetName, id.column == table.targetColumnIndex {
+            guard coding.visibleIndices().contains(where:{ table.rows[$0].submitted?.id == id }) else { throw CodingError.superseded }
+        }
+        try await coding.withVisibleRows([],session:session) {
+            try await session.applyReview(ids:ids,lltCode:lltCode,note:note,expected:expected)
+        }
         try await finishRowEdit(session)
     }
 
@@ -5567,6 +5654,9 @@ extension AppState {
             $0.rows.contains(where:{ $0.originalRowNumber == query.originalRowNumber }) }) else {
             throw CodingError.invalidDecision("请重新关联该批次的原文件以定位质疑。")
         }
+        coding.consistencyFilterGroup = nil
+        coding.reviewFilter = .all
+        coding.reviewSeveritySubFilter = .all
         coding.targetColumns[query.sheetName] = query.columnIndex
         coding.selectedSheetName = query.sheetName
         coding.showUniqueTerms = false
@@ -5613,6 +5703,11 @@ extension AppState {
         guard projectGeneration == projectTicket, coding.importGeneration == generation, reader === activeReader else {
             throw CodingError.superseded
         }
+        try await saveBeforeSwitchingBatch(to:session.batchID)
+        guard projectGeneration == projectTicket, coding.importGeneration == generation, reader === activeReader else {
+            throw CodingError.superseded
+        }
+        try Task.checkCancellation()
         try installCoding(session,count:count)
         try await prepareImportedBatch(session,cutDate:cutDate,label:label)
         guard coding.session === session else { throw CodingError.superseded }
@@ -5645,9 +5740,7 @@ extension AppState {
             if workbenchMode == .review {
                 let unresolved = coding.sheetTables.reduce(0) { acc, t in
                     acc + t.rows.filter { row in
-                        guard let sub = row.submitted else { return false }
-                        let hasIssue = sub.risk != .ok || row.coding?.status == .query
-                        return hasIssue && row.effective == nil
+                        row.reviewStatus == .needsReview || row.reviewStatus == .query
                     }.count
                 }
                 return unresolved
@@ -5720,14 +5813,6 @@ extension AppState {
             activeTab = .coding
             return
         }
-        if activeBatch != nil {
-            do {
-                try await saveActiveBatch()
-            } catch {
-                handleBatchSaveFailure(error)
-                return
-            }
-        }
         do {
             try await openBatch(record)
             showingProjectOverview = false
@@ -5743,7 +5828,8 @@ extension AppState {
                 coding.diagnosticBanner = nil
                 coding.diagnosticAction = nil
             }
-        } catch {
+        } catch is BatchSaveBlocked { return }
+        catch {
             coding.diagnosticBanner = (
                 title: "无法打开批次「\(record.label)」",
                 detail: error.localizedDescription,
@@ -5770,7 +5856,12 @@ extension AppState {
             pendingBindForLocation = false
             coding.diagnosticBanner = nil
             coding.diagnosticAction = nil
-        } catch {
+        } catch is BatchSaveBlocked { return }
+        catch {
+            guard activeBatch?.id == query.batchID else {
+                showToast(error.localizedDescription,severity:.p1)
+                return
+            }
             showingProjectOverview = false
             activeTab = .coding
             pendingBindForLocation = true
@@ -5820,20 +5911,34 @@ extension AppState {
         }
     }
 
-    func saveCodingDecisionToGlobalStore(rowID: String) async throws {
-        guard !isCodingLocked, coding.isVisible(rowID), let session = coding.session, let reader = activeReader else {
-            throw CodingError.superseded
-        }
-        guard let row = coding.displayedRow(rowID), let token = coding.revisionToken,
-              token.dictionary == DictionaryIdentity(reader: reader),
-              CodingTableRepresentable.canSaveDecisionRow(row, isLocked: false), let verifiedLLT = row.llt
-        else { throw CodingError.invalidDecision("请先核对所有位置的现行编码。") }
-        let store = globalDecisionStore
-        try await coding.withVisibleRows([rowID], session: session) {
-            try await session.saveDecision(id: rowID, to: store, expected: token, displayedLLT: verifiedLLT.code)
-        }
-        guard coding.session === session, activeReader === reader else { return }
-        notifyDecisionStoreChanged()
+    @discardableResult
+    func saveCodingDecisionToGlobalStore(rowID: String) async throws -> Promotion {
+        try await saveCodingDecisionToStore(rowID:rowID,toGlobal:true)
+    }
+
+    @discardableResult
+    func presentGlobalConflict(_ result: Promotion) -> Promotion {
+        if case .conflict = result {
+            pendingGlobalConflict = result
+            showToast("全局库已有不同编码，请对比确认后再保存。",severity:.p1)
+        } else { notifyDecisionStoreChanged() }
+        return result
+    }
+
+    func confirmGlobalDecision(_ proposed:SavedDecision, replacing existing:SavedDecision) async throws -> Promotion {
+        guard let reader = activeReader else { throw CodingError.superseded }
+        let result = try await globalDecisionStore.confirmGlobal(proposed,replacing:existing,reader:reader)
+        pendingGlobalConflict = nil
+        return presentGlobalConflict(result)
+    }
+
+    func saveQuickDecision(_ row:CodingRowSummary, toGlobal:Bool) async throws -> Promotion {
+        guard let reader = activeReader, let code = row.llt?.code, row.risk != .p0,
+              ![SourceKind.nonCurrent,.conflict,.compound].contains(row.sourceKind) else { throw CodingError.superseded }
+        let store = toGlobal ? globalDecisionStore : decisionStore
+        let result = try await store.saveComparing(domain:row.domain,rawTerm:row.rawTerm,lltCode:code,
+                                                   rationale:"快捷编码确认",reader:reader)
+        return presentGlobalConflict(result)
     }
 
     func retryFailedAIBatch() async {
@@ -5903,20 +6008,9 @@ extension AppState {
 
 extension CodingState {
     func recordAIBatchOutcome(batch: AIBatchResult, eligibleBefore: [String]) {
-        let beforeSet = Set(eligibleBefore)
-        let rowsByID = Dictionary(uniqueKeysWithValues: uniqueRows.map { ($0.id, $0) })
-        var attIDs = [String]()
-        var pendingIDs = [String]()
-        for id in eligibleBefore {
-            guard let row = rowsByID[id] else { continue }
-            if row.sourceKind == .aiSuggestion { attIDs.append(id) }
-            else if row.triage == .aiPending { pendingIDs.append(id) }
-        }
-        // Track exact IDs for clickable ERR-01 chips and targeted retry
-        lastAIBatchAttentionIDs = attIDs
-        let remainingFailed = batch.failed > 0 ? Array(pendingIDs.prefix(batch.failed)) : []
-        lastAIBatchFailedIDs = remainingFailed
-        let failedSet = Set(remainingFailed)
-        lastAIBatchSkippedIDs = pendingIDs.filter { beforeSet.contains($0) && !failedSet.contains($0) }
+        let suggestions = Set(uniqueRows.filter { $0.sourceKind == .aiSuggestion }.map(\.id))
+        lastAIBatchAttentionIDs = eligibleBefore.filter(suggestions.contains)
+        lastAIBatchFailedIDs = batch.failedIDs
+        lastAIBatchSkippedIDs = batch.skippedIDs
     }
 }

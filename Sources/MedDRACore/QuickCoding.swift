@@ -10,7 +10,7 @@ public struct QuickCoding: Sendable {
         var positions = [String: [ListingOccurrence]]()
         var domains = [CodingType: Int]()
         var order = [String]()
-        for (i, line) in text.split(whereSeparator: \.isNewline).enumerated() {
+        for (i, line) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
             let cells = line.split(separator: "\t", omittingEmptySubsequences: false)
             let raw = cells[0].trimmingCharacters(in: .whitespaces)
             guard !raw.isEmpty else { continue }

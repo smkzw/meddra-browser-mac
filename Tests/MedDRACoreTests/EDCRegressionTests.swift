@@ -49,7 +49,7 @@ final class EDCRegressionTests: XCTestCase {
             XCTAssertTrue(Set(listing.selectedMetaColumns) == Set(doc.suggestedMetaColumns))
             let audit = try AuditEngine(document: doc, reader: reader)
             XCTAssertEqual(Set(audit.rows.map(\.id)).count, audit.rows.count)
-            XCTAssertEqual(audit.rows.count, [0,4,1616,4534,1195,0,0,63][i])
+            XCTAssertEqual(audit.rows.count, [0,4,1616,4534,1195,458,922,63][i])
             XCTAssertTrue(audit.rows.allSatisfy { auditNames.contains($0.id.sheet) })
             XCTAssertEqual(listing.occurrenceCount, [1617,4659,1728,4534,1089,353,886,1776][i])
             total += listing.occurrenceCount
@@ -85,8 +85,36 @@ final class EDCRegressionTests: XCTestCase {
             }
             let mode = await session.mode
             let reviewed = await session.reviewRows.count
-            if i == 0 { XCTAssertEqual(mode,.coding) }
-            if i == 3 { XCTAssertEqual(mode,.review) }
+            XCTAssertEqual(reviewed,[0,0,1616,4534,1089,342,712,0][i])
+            let expectedMode: WorkbenchMode = (2...6).contains(i) ? .review : .coding
+            XCTAssertEqual(mode,expectedMode)
+            XCTAssertEqual(doc.defaultWorkbenchMode,expectedMode)
+            let reviewRows = tables.flatMap(\.rows).filter { $0.submitted != nil }
+            if i == 5 || i == 6 {
+                let expected = i == 5 ? 339 : 627
+                // Count the original, nonempty LLT code cells independently of AuditField.
+                let originalCount = tables.reduce(0) { total, sheet in
+                    let cols = sheet.columns.filter { ($0.oid ?? $0.title).hasSuffix("_LLT_CD") }
+                    return total + sheet.rows.filter { row in
+                        cols.contains { UInt32(row.cells[$0.index]) != nil }
+                    }.count
+                }
+                XCTAssertEqual(originalCount,expected)
+                XCTAssertEqual(reviewRows.compactMap { $0.submitted?.submittedLLT }.count,expected)
+                XCTAssertEqual(audit.rows.compactMap(\.submittedLLT).count,expected)
+                XCTAssertTrue(reviewRows.allSatisfy { $0.effective == nil })
+            }
+            if i == 2 || i == 3 {
+                let differences = reviewRows.filter { row in
+                    guard let original = row.submitted, original.risk == .ok,
+                          let old = original.submittedLLT, let new = row.proposed?.llt?.code else { return false }
+                    return old != new
+                }
+                XCTAssertEqual(differences.count,i == 2 ? 203 : 575)
+                XCTAssertTrue(differences.allSatisfy { $0.reviewStatus == .needsReview && !$0.findings.isEmpty })
+                XCTAssertEqual(differences.filter { $0.candidateDifference == .soc }.count,i == 2 ? 37 : 132)
+                XCTAssertEqual(differences.filter { $0.candidateDifference == .pt || $0.candidateDifference == .soc }.count,i == 2 ? 122 : 314)
+            }
             let excel = try await session.exportClinicalExcel(to:temp.appending(path:"test.xlsx"))
             if mode == .review { XCTAssertEqual(excel.codedRows,0) }
             XCTAssertEqual(excel.sheetCount,tables.count)

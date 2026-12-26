@@ -570,17 +570,10 @@ struct QuickCodeView: View {
     }
 
     private func saveQuickDecision(for row: CodingRowSummary, toGlobal: Bool) {
-        guard canSaveQuickDecision(row), let reader = appState.activeReader, let llt = row.llt else { return }
+        guard canSaveQuickDecision(row) else { return }
         Task {
             do {
-                let targetStore = toGlobal ? appState.globalDecisionStore : appState.decisionStore
-                _ = try await targetStore.save(
-                    domain: row.domain,
-                    rawTerm: row.rawTerm,
-                    lltCode: llt.code,
-                    rationale: "快捷编码确认",
-                    reader: reader
-                )
+                guard case .saved = try await appState.saveQuickDecision(row,toGlobal:toGlobal) else { return }
                 await MainActor.run {
                     appState.notifyDecisionStoreChanged()
                     let scopeLabel = toGlobal ? "全局通用决策库" : (appState.selectedProject.map { "项目 \($0.studyCode) 决策库" } ?? "决策库")

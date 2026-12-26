@@ -33,9 +33,32 @@ public struct SheetRowHandle: Sendable {
   public internal(set) var proposed, effective: CodingRowSummary?
   public internal(set) var findings: [AuditFinding] = []
 
+  public enum ReviewStatus: Sendable { case consistent, needsReview, query, resolved }
+  public enum CandidateDifference: String, Sendable {
+    case llt = "建议换 LLT", pt = "建议改码 · 跨 PT", soc = "建议改码 · 跨主 SOC"
+  }
+  public var candidateDifference: CandidateDifference? {
+    guard let submitted, let proposed, let code = proposed.llt?.code,
+          let original = submitted.submittedLLT ?? submitted.llt?.code, original != code else { return nil }
+    if let old = submitted.soc?.code, let new = proposed.soc?.code, old != new { return .soc }
+    if let old = submitted.submittedPT ?? submitted.pt?.code, let new = proposed.pt?.code, old != new { return .pt }
+    return .llt
+  }
+  public var reviewStatus: ReviewStatus? {
+    if coding?.status == .query { return .query }
+    if effective != nil { return .resolved }
+    guard let submitted else { return nil }
+    if submitted.risk != .ok || candidateDifference != nil { return .needsReview }
+    guard let code = submitted.submittedLLT ?? submitted.llt?.code, proposed?.llt?.code == code else { return .needsReview }
+    return .consistent
+  }
+  public var reviewRisk: CodingRisk {
+    guard let risk = submitted?.risk else { return .ok }
+    return risk == .ok && reviewStatus == .needsReview ? .p2 : risk
+  }
   public func value(for key: String) -> String {
     if key == "findings" { return findings.map(\.reason).joined(separator:"、") }
-    if key == "findings.risk" { return submitted?.risk.rawValue ?? "" }
+    if key == "findings.risk" { return submitted == nil ? "" : reviewRisk.rawValue }
     let parts = key.components(separatedBy:".")
     guard parts.count == 2, let index = SheetTableModel.codeKeys.firstIndex(of:parts[1]) else { return "" }
     if parts[0] == "submitted" {

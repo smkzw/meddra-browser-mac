@@ -47,7 +47,10 @@ public enum SourceKind: Sendable, Equatable {
 public struct AIBatchResult: Sendable {
     public internal(set) var metrics = BatchMetrics()
     public internal(set) var diagnostic: String?
-    public internal(set) var matched = 0, attention = 0, skipped = 0, failed = 0
+    public internal(set) var matched = 0, attention = 0
+    public internal(set) var failedIDs = [String](), skippedIDs = [String]()
+    public var failed: Int { failedIDs.count }
+    public var skipped: Int { skippedIDs.count }
     public internal(set) var firstError:String?
     public var message:String {
         "AI 匹配 \(matched) 条，待核 \(attention) 条，跳过 \(skipped) 条，失败 \(failed) 条" + (firstError.map { "。"+$0 } ?? "")

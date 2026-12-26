@@ -80,13 +80,12 @@ public struct SheetSummary: Sendable {
             return ColumnOverride(sheetName: name, columnIndex: column.index, codingType: domain)
         }
     }
-    fileprivate var hasAuditColumns: Bool {
-        !isDirectory && columns.contains { !$0.isSensitive && AuditField.parse($0.oid ?? $0.name) != nil }
-    }
+    public internal(set) var populatedCodingColumns = Set<Int>()
+    fileprivate var hasAuditColumns: Bool { !isDirectory && !populatedCodingColumns.isEmpty }
     public var requiresHeaderConfirmation: Bool { !headersVerified && columns.contains { $0.oid == nil || $0.name.hasPrefix("列") } }
 }
 struct ListingRow: Sendable { let number: Int; let cells: [Int: String] }
-struct ParsedSheet: Sendable { let summary: SheetSummary; let rows: [ListingRow]; var headers = [ListingRow](); var part: String? }
+struct ParsedSheet: Sendable { var summary: SheetSummary; let rows: [ListingRow]; var headers = [ListingRow](); var part: String? }
 public struct ListingDocument: Sendable {
     public let sourceFilename: String
     let sheets: [ParsedSheet]
@@ -97,6 +96,32 @@ public struct ListingDocument: Sendable {
     public var suggestedColumns: [ColumnOverride] { defaultCodingSelection() }
     public func defaultCodingSelection() -> [ColumnOverride] { summaries.flatMap(\.suggestedColumns) }
     public func defaultAuditSelection() -> Set<String> { Set(summaries.filter(\.hasAuditColumns).map(\.name)) }
+    public var defaultWorkbenchMode: WorkbenchMode {
+        let selected = Set(defaultCodingSelection().map(\.sheetName))
+        return summaries.contains { $0.hasAuditColumns && (selected.isEmpty || selected.contains($0.name)) } ? .review : .coding
+    }
+
+    /// Report nonempty code columns without exactly one selected source.
+    public func unpairedCodingColumns(for targets: [ColumnOverride], bindings: [ColumnReference:[Int]] = [:]) -> Set<ColumnReference> {
+        var unpaired = Set<ColumnReference>()
+        for sheet in summaries where sheet.hasAuditColumns {
+            let selected = targets.filter { $0.sheetName == sheet.name && sheet.columns.indices.contains($0.columnIndex) }
+            let groups = selected.map { target in
+                let column = sheet.columns[target.columnIndex]
+                return target.codingType.rawValue + (column.oid ?? column.name).filter(\.isNumber)
+            }
+            for index in sheet.populatedCodingColumns {
+                let column = sheet.columns[index]
+                guard let field = AuditField.parse(column.oid ?? column.name) else { continue }
+                let count = selected.indices.filter { i in
+                    if let explicit = bindings[selected[i].reference] { return explicit.contains(index) }
+                    return field.matches(groups[i], domain:selected[i].codingType, groups:groups)
+                }.count
+                if count != 1 { unpaired.insert(.init(sheetName:sheet.name,columnIndex:index)) }
+            }
+        }
+        return unpaired
+    }
     public var suggestedMetaColumns: [ColumnReference] {
         suggestedMetaColumns(for: suggestedColumns)
     }
@@ -261,9 +286,25 @@ public enum ListingParser {
     public static func parse(data: Data, filename: String, limits: ImportLimits = ImportLimits()) throws -> ListingDocument {
         guard data.count <= limits.maxUncompressedBytes else { throw ListingError.limitExceeded("文件超过导入上限") }
         let ext = (filename as NSString).pathExtension.lowercased()
-        let sheets: [ParsedSheet]
+        var sheets: [ParsedSheet]
         switch ext {
-        case "xlsx", "xlsm": sheets = try XLSXParser.read(data, limits: limits)
+        case "xlsx", "xlsm":
+            sheets = try XLSXParser.read(data, limits: limits)
+            // Preview stops after 32 rows. Only revisit undetermined code columns.
+            var pending = [String:Set<Int>]()
+            for sheet in sheets where !sheet.summary.isDirectory {
+                for col in sheet.summary.columns where !col.isSensitive &&
+                    AuditField.parse(col.oid ?? col.name) != nil && !sheet.summary.populatedCodingColumns.contains(col.index) {
+                    pending[sheet.summary.name,default:[]].insert(col.index)
+                }
+            }
+            if !pending.isEmpty {
+                for full in try XLSXParser.read(data,limits:limits,projection:pending) {
+                    if let i = sheets.firstIndex(where:{ $0.summary.name == full.summary.name }) {
+                        sheets[i].summary.populatedCodingColumns.formUnion(full.summary.populatedCodingColumns)
+                    }
+                }
+            }
         case "csv", "tsv", "txt":
             let collector = SheetCollector(name: "Sheet1", limits: limits)
             try readDelimited(data, delimiter: ext == "tsv" ? "\t" : nil, limits: limits) { try collector.consume($0) }
@@ -278,7 +319,8 @@ public enum ListingParser {
         guard sheetNames.isSubset(of:Set(document.summaries.map(\.name))) else { throw ListingError.invalidColumn("所选工作表不存在") }
         guard let data=document.workbookData else { return document }
         let selected=try XLSXParser.read(data,limits:document.limits,projection:Dictionary(uniqueKeysWithValues:sheetNames.map { ($0,Set<Int>()) }),headersOnly:true)
-        let byName=Dictionary(uniqueKeysWithValues:selected.map { ($0.summary.name,$0) })
+        var byName=Dictionary(uniqueKeysWithValues:selected.map { ($0.summary.name,$0) })
+        for sheet in document.summaries { byName[sheet.name]?.summary.populatedCodingColumns.formUnion(sheet.populatedCodingColumns) }
         return ListingDocument(sourceFilename:document.sourceFilename,sheets:document.sheets.map { byName[$0.summary.name] ?? $0 },limits:document.limits,source:document.source,workbookData:data)
     }
     public static func extract(_ document: ListingDocument, columnOverrides: [ColumnOverride]? = nil,
@@ -594,7 +636,12 @@ final class SheetCollector {
             }
             columns[i].suspectedLabResults = lab
         }
-        return ParsedSheet(summary: SheetSummary(name: name, columns: columns, headerRows: headerRows, dataRowCount: rows.count,isDirectory:directory,headersVerified:headersVerified,rowCountIsComplete:complete), rows: rows, headers:headerSource.filter { headerRows.contains($0.number) })
+        let populated = Set(columns.compactMap { col -> Int? in
+            guard !col.isSensitive, AuditField.parse(col.oid ?? col.name) != nil,
+                  rows.contains(where:{ !($0.cells[col.index] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }) else { return nil }
+            return col.index
+        })
+        return ParsedSheet(summary: SheetSummary(name: name, columns: columns, headerRows: headerRows, dataRowCount: rows.count,isDirectory:directory,headersVerified:headersVerified,rowCountIsComplete:complete,populatedCodingColumns:populated), rows: rows, headers:headerSource.filter { headerRows.contains($0.number) })
     }
 }
 

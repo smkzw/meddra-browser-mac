@@ -13,6 +13,11 @@ struct AuditField {
     let code: Bool
     let reported: Bool
 
+    func matches(_ group: String, domain: CodingType, groups: [String]) -> Bool {
+        if groups.count == 1 { return prefix.isEmpty || prefix == group || prefix == domain.rawValue }
+        return prefix == group && groups.filter { $0 == group }.count == 1
+    }
+
     static func parse(_ header: String) -> Self? {
         var key = ListingParser.key(ListingParser.extractOID(header) ?? header)
         var prefix = ""
@@ -20,6 +25,13 @@ struct AuditField {
             key.removeFirst(d.count)
             let number = key.prefix(while: \.isNumber)
             prefix = d + number
+            key.removeFirst(number.count)
+        }
+        // The coding stem can include the source OID (e.g. MH1TERM_LLT_CD).
+        if !prefix.isEmpty, let stem = ["TERM","TRT"].first(where:key.hasPrefix) {
+            key.removeFirst(stem.count)
+            let number = key.prefix(while: \.isNumber)
+            prefix += number
             key.removeFirst(number.count)
         }
         let suffix = key.reversed().prefix(while: \.isNumber)
@@ -65,6 +77,7 @@ public struct ConsistencyGroup: Sendable {
 public struct AuditResolution: Codable, Sendable, Equatable {
     public enum Kind:String,Codable,Sendable { case confirmed = "已确认原码", changed = "已调整", query = "待质疑" }
     public let lltCode: UInt32?, kind:Kind, note: String
+    var singleRow: Bool? = nil
     public var query:Bool { kind == .query }
 }
 
@@ -168,16 +181,19 @@ enum AuditCheck {
             let coded = sheet.columns.filter { !$0.isSensitive }.compactMap { c in
                 AuditField.parse(c.oid ?? c.title).map { (c,$0) }
             }
-            for target in targets {
+            let groups = targets.map { target in
                 let column = sheet.columns[target.columnIndex]
-                let group = target.codingType.rawValue + (column.oid ?? column.title).filter(\.isNumber)
+                return target.codingType.rawValue + (column.oid ?? column.title).filter(\.isNumber)
+            }
+            var claimed = Set<Int>()
+            for (target,group) in zip(targets,groups) {
                 let mapped = explicit[target.reference]
                 let fields = coded.filter { field in
                     if let mapped { return mapped.contains(field.0.index) }
-                    if targets.count == 1 { return field.1.prefix.isEmpty || field.1.prefix == group || field.1.prefix == target.codingType.rawValue }
-                    return field.1.prefix == group && targets.filter {
-                        $0.codingType.rawValue + (sheet.columns[$0.columnIndex].oid ?? "").filter(\.isNumber) == group
-                    }.count == 1
+                    return field.1.matches(group,domain:target.codingType,groups:groups)
+                }
+                guard fields.allSatisfy({ claimed.insert($0.0.index).inserted }) else {
+                    throw ListingError.invalidColumn("同一编码列不能同时关联多个原话列。")
                 }
                 if let mapped, fields.count != mapped.count {
                     throw ListingError.invalidColumn("原编码列重复、缺失或含隐私信息，请重新选择。")
@@ -203,6 +219,11 @@ enum AuditCheck {
                     let raw = fields.contains(where:{ $0.0.index == target.columnIndex }) ? "" : row.cells[target.columnIndex]
                     result.append(check(id,target.codingType,raw,values,context.fields,engine))
                 }
+            }
+            if checkRows, let missing = coded.first(where:{ field in
+                !claimed.contains(field.0.index) && sheet.rows.contains { !$0.cells[field.0.index].trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+            }) {
+                throw ListingError.invalidColumn("\(sheet.sheetName) 第 \(missing.0.index + 1) 列已有编码，请先指定对应原话列。")
             }
         }
         return (result,bindings)

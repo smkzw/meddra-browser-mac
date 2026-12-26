@@ -106,7 +106,7 @@ enum ReviewTriageFilter: String, CaseIterable, Identifiable {
 }
 
 enum ReviewSeveritySubFilter: String, CaseIterable, Identifiable {
-    case all, critical, major, minor
+    case all, critical, major, minor, candidateDifference
     var id: String { rawValue }
     var labelZh: String {
         switch self {
@@ -114,6 +114,7 @@ enum ReviewSeveritySubFilter: String, CaseIterable, Identifiable {
         case .critical: return "严重异常（错码/非现行）"
         case .major: return "重点复核（语义/漏拆）"
         case .minor: return "一般提示（歧义/仅PT）"
+        case .candidateDifference: return "候选差异"
         }
     }
 }

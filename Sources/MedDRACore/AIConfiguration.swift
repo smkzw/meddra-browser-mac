@@ -31,7 +31,7 @@ public struct DGXModel: Identifiable, Sendable {
   public enum Group: String, Sendable {
     case resident = "常驻主力"
     case medical = "按需唤醒独立节点，预计约 5 秒"
-    case alternate = "按需切模，会暂替 Spark 主力"
+    case alternate = "按需切模，将暂时替换当前主力模型"
   }
   public let id: String, group: Group, efforts: [String], defaultEffort: String?
   public var isAlwaysResident: Bool { group == .resident }

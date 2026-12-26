@@ -165,6 +165,10 @@ extension AppState {
     }
     if taskShelf.active[file.kind] == id { return }
     let v = file.view
+    switch file.session {
+    case .coding(let session): try await saveBeforeSwitchingBatch(to:session.batchID)
+    case .audit(let audit): try await saveBeforeSwitchingBatch(to:audit.session.batchID)
+    }
     try await restoreProjectContext(file.session)
     switch file.session {
     case .coding(let session):

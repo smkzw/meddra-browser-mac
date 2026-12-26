@@ -233,54 +233,8 @@ struct CodingWorkspaceView: View {
         let sheetName = table.sheetName
         let query = rowQuerySignature
         let rev = appState.coding.tableRevision
-        let baseFilters = appState.coding.filters(for: sheetName)
-        let sort = appState.coding.sort(for: sheetName)
-        let mode = appState.workbenchMode
-        let triage = appState.coding.triageFilter
-        let buckets = mode == .coding ? triage.buckets : []
-        let reviewFilter = appState.coding.reviewFilter
-        let sevSub = appState.coding.reviewSeveritySubFilter
-        let consKeys = appState.coding.consistencyFilterGroup?.keys
-        let targetCol = table.targetColumnIndex ?? -1
-        let search = appState.coding.tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let drill = appState.coding.drillTermID
-
-        let result = await Task.detached(priority: .userInitiated) {
-            var indices = table.rowIndices(filters: baseFilters, sort: sort, buckets: buckets, search: search, termID: drill)
-            if mode == .coding && triage == .fastPass {
-                indices = indices.filter { table.rows[$0].coding?.source == "快速匹配" }
-            }
-            if mode == .review {
-                if let consKeys {
-                    indices = indices.filter { idx in
-                        let r = table.rows[idx]
-                        let col = r.submitted?.id.column ?? targetCol
-                        return consKeys.contains(OccurrenceKey(sheet: sheetName, column: col, row: r.originalRowNumber))
-                    }
-                }
-                indices = indices.filter { idx in
-                    let r = table.rows[idx]
-                    switch reviewFilter {
-                    case .all: return true
-                    case .consistent:
-                        return r.submitted?.risk == .ok && r.coding?.status != .query
-                    case .needsReview:
-                        guard let risk = r.submitted?.risk, risk != .ok, r.effective == nil, r.coding?.status != .query else { return false }
-                        switch sevSub {
-                        case .all: return true
-                        case .critical: return risk == .p0
-                        case .major: return risk == .p1
-                        case .minor: return risk == .p2
-                        }
-                    case .query:
-                        return r.coding?.status == .query
-                    case .resolved:
-                        return r.effective != nil
-                    }
-                }
-            }
-            return indices
-        }.value
+        let select = appState.coding.rowQuery()
+        let result = await Task.detached(priority: .userInitiated) { select(table) }.value
 
         guard !Task.isCancelled,
               seq == indexQuerySeq,
@@ -1480,10 +1434,10 @@ struct CodingWorkspaceView: View {
     private var reviewToolbar: some View {
         let rows = currentSheet?.rows ?? []
         let allCount = rows.count
-        let consistentCount = rows.filter { $0.submitted?.risk == .ok && $0.coding?.status != .query }.count
-        let needsReviewCount = rows.filter { ($0.submitted?.risk ?? .ok) != .ok && $0.effective == nil && $0.coding?.status != .query }.count
-        let queryCount = rows.filter { $0.coding?.status == .query }.count
-        let resolvedCount = rows.filter { $0.effective != nil }.count
+        let consistentCount = rows.filter { $0.reviewStatus == .consistent }.count
+        let needsReviewCount = rows.filter { $0.reviewStatus == .needsReview }.count
+        let queryCount = rows.filter { $0.reviewStatus == .query }.count
+        let resolvedCount = rows.filter { $0.reviewStatus == .resolved }.count
         let groupCount = appState.workbenchGroups.count
 
         return HStack(spacing: 6) {
@@ -2912,7 +2866,7 @@ struct CodingWorkspaceView: View {
         Task {
             do {
                 guard appState.coding.session === session, appState.coding.tableRevision == revision else { throw CodingError.superseded }
-                try await appState.saveCodingDecisionToStore(rowID: rowID)
+                guard case .saved = try await appState.saveCodingDecisionToStore(rowID: rowID) else { return }
                 await MainActor.run {
                     guard appState.coding.session === session else { return }
                     let msg = studyCode.map { "已存入 \($0) 专属决策库" } ?? "已存入全局通用决策库"
@@ -2931,7 +2885,7 @@ struct CodingWorkspaceView: View {
         guard !isLocked, appState.coding.isVisible(rowID) else { return }
         Task {
             do {
-                try await appState.saveCodingDecisionToGlobalStore(rowID: rowID)
+                guard case .saved = try await appState.saveCodingDecisionToGlobalStore(rowID: rowID) else { return }
                 appState.showToast("已同时存入全局通用决策库", severity: .ok)
             } catch {
                 appState.showToast(error.localizedDescription, severity: .p0)

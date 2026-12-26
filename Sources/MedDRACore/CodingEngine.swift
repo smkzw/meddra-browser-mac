@@ -876,7 +876,7 @@ extension CodingSession {
         let model = client.preset.model
         var scheduler = BatchScheduler(model:model,policy:client.batchPolicy)
         let inputs = ids.enumerated().compactMap { i,id -> Job? in
-            guard eligibleRows(id) > 0, let term = termsByID[id], term.rawTerm.utf8.count <= 4096 else { result.skipped += 1; return nil }
+            guard eligibleRows(id) > 0, let term = termsByID[id], term.rawTerm.utf8.count <= 4096 else { result.skippedIDs.append(id); return nil }
             return Job(id,id:String(i+1),domain:termsByID[id]!.codingType.rawValue,raw:termsByID[id]!.rawTerm,
                 decision:decisions[id]!,hits:suggestions[id]!.hits,reader:reader)
         }
@@ -943,8 +943,11 @@ extension CodingSession {
                     guard generation == ticket else { throw CodingError.superseded }
                     while !queue.isEmpty && active < scheduler.limit {
                         var packet = queue.removeFirst()
-                        let pending = packet.items.filter { eligibleRows($0.key) > 0 && decisions[$0.key] == $0.decision }
-                        result.skipped += packet.items.count - pending.count
+                        let pending = packet.items.filter { item in
+                            if eligibleRows(item.key) > 0 && decisions[item.key] == item.decision { return true }
+                            result.skippedIDs.append(item.key)
+                            return false
+                        }
                         if pending.isEmpty { continue }
                         packet = Packet(items:pending,retry:packet.retry,fallback:packet.fallback)
                         if packet.items[0].input.round == 1 { result.metrics.firstPackets += 1 }
@@ -968,7 +971,7 @@ extension CodingSession {
                         continue
                     case .eligible(let retry):
                         waiting -= 1
-                        if stopped { result.skipped += retry.items.count }
+                        if stopped { result.skippedIDs.append(contentsOf:retry.items.map(\.key)) }
                         else { queue.insert(retry,at:0) }
                         continue
                     case .packet(let sent, let received):
@@ -1005,11 +1008,11 @@ extension CodingSession {
                         let retryTimeout = (client.preset.usesFlash || model == "deepseek") &&
                             [.connectionTimeout, .firstTimeout, .idleTimeout, .totalTimeout].contains(failure)
                         if !retryTimeout && ![.invalid,.truncated,.tooLarge,.verification].contains(failure) {
-                            result.failed += packet.items.count
+                            result.failedIDs.append(contentsOf:packet.items.map(\.key))
                             result.firstError = failure.localizedDescription
                             result.diagnostic = failure.diagnostic
                             stopped = true
-                            result.skipped += queue.reduce(0){ $0+$1.items.count }
+                            result.skippedIDs.append(contentsOf:queue.flatMap { $0.items.map(\.key) })
                             queue.removeAll()
                             continue
                         }
@@ -1017,17 +1020,17 @@ extension CodingSession {
                     var bad = [Job](), second = [Job]()
                     for item in packet.items {
                         let id = item.key, input = item.input, count = eligibleRows(id)
-                        guard count > 0, decisions[id] == item.decision else { result.skipped += 1; continue }
+                        guard count > 0, decisions[id] == item.decision else { result.skippedIDs.append(id); continue }
                         guard let a = answers[input.id] else { bad.append(item); continue }
-                        if a.lltCode == nil && a.keyword == nil { result.skipped += 1; continue }
+                        if a.lltCode == nil && a.keyword == nil { result.skippedIDs.append(id); continue }
                         if let keyword = a.keyword {
-                            guard !stopped, input.round == 1 else { result.skipped += 1; continue }
+                            guard !stopped, input.round == 1 else { result.skippedIDs.append(id); continue }
                             var options = SearchOptions()
                             options.levels = [.llt]; options.includeSMQ = false; options.limit = 12
                             let recall = SearchEngine(reader:reader).search(keyword,options:options)
                             let next = Job(id,id:input.id,domain:input.domain,raw:input.term,decision:item.decision,
                                            hits:recall.hits,reader:reader,round:2)
-                            guard recall.compoundAlert == nil, !next.input.candidates.isEmpty else { result.skipped += 1; continue }
+                            guard recall.compoundAlert == nil, !next.input.candidates.isEmpty else { result.skippedIDs.append(id); continue }
                             second.append(next)
                             continue
                         }
@@ -1049,7 +1052,7 @@ extension CodingSession {
                     }
                     if !bad.isEmpty {
                         if packet.fallback || stopped {
-                            result.failed += bad.count
+                            result.failedIDs.append(contentsOf:bad.map(\.key))
                             result.firstError = result.firstError ?? LLMClient.Failure.verification.localizedDescription
                         } else {
                             if case .success = response.result { result.metrics.validationSplits += 1 }
@@ -1202,6 +1205,7 @@ extension CodingSession {
             staged[key]?.inherited = input.state == .pending ? nil : validated[id]
         }
         try check(expected)
+        try Task.checkCancellation()
         rememberRows(Set((selected + preserved).map { $0.0 }))
         overrides = staged
         markScopedEdit()
@@ -1298,6 +1302,23 @@ extension CodingSession {
                     table.rows[i].effective = entry.flatMap { $0.decision.isSigned ? $0.row : nil }
                     table.rows[i].coding = entry?.row
                     table.rows[i].isException = entry?.isException ?? false
+                    if let original, entry == nil, let action = unlinked[original.id] {
+                        let codes = try? Self.validatedCodes(llt:action.lltCode,pt:nil,reader:reader)
+                        let row = CodingRowSummary(id:"review:\(batchID):\(key.sheet):\(key.column):\(key.row)",
+                            domain:original.domain,rawTerm:original.rawTerm,occurrenceCount:1,
+                            sourceKind:.manual,reasonKind:nil,status:action.query ? .query : .adjusted,
+                            risk:original.risk,source:action.kind.rawValue,llt:codes.map { CodingName($0.0) },
+                            pt:codes.map { CodingName($0.1) },soc:codes.flatMap { reader.term(code:$0.2.code,level:.soc).map(CodingName.init) },
+                            sameNameCodes:[],samePTDuplicateCount:0,change:nil)
+                        table.rows[i].coding = row
+                        table.rows[i].effective = codes == nil ? nil : row
+                        table.rows[i].isException = action.singleRow ?? true
+                    }
+                    if let difference = table.rows[i].candidateDifference {
+                        table.rows[i].findings.append(.init(risk:.p2,reason:difference.rawValue))
+                    } else if original?.risk == .ok && table.rows[i].reviewStatus == .needsReview {
+                        table.rows[i].findings.append(.init(risk:.p2,reason:"暂无可比较的建议编码"))
+                    }
                 }
             }
             table.indexCoding()
@@ -1414,7 +1435,7 @@ extension CodingSession {
               records.allSatisfy({ $0.id.batch == batchID }) else { throw CodingError.invalidTerm }
         if let code { _ = try Self.validatedCodes(llt:code,pt:nil,reader:reader) }
         var next = overrides, orphan = unlinked
-        if count > 1 && records.contains(where:{ overrides[$0.id.key]?.isException == true }) {
+        if count > 1 && records.contains(where:{ overrides[$0.id.key]?.isException == true || (unlinked[$0.id].map { $0.singleRow ?? true } ?? false) }) {
             throw CodingError.invalidDecision("所选行含单行特例，请单独处理或取消选择。")
         }
         for row in records {
@@ -1425,7 +1446,7 @@ extension CodingSession {
             }
             let id = ListingTerm.key(row.rawTerm,row.domain)
             guard let term = termsByID[id], term.occurrences.contains(where:{ OccurrenceKey($0) == key }) else {
-                orphan[row.id] = .init(lltCode:code,kind:code == nil ? .query : original ? .confirmed : .changed,note:note)
+                orphan[row.id] = .init(lltCode:code,kind:code == nil ? .query : original ? .confirmed : .changed,note:note,singleRow:count == 1)
                 continue
             }
             let input = DecisionInput(state:code == nil ? .querySplit : original ? .accepted : .modified,lltCode:code,note:note)
@@ -1504,6 +1525,14 @@ extension CodingSession {
         stats.rows = listing.sheetStore?.sheets.reduce(0){ $0 + $1.rows.count } ?? savedRowCount ?? occurrenceTotal
         stats.positions = occurrenceTotal
         stats.positions += submitted.values.filter { $0.rawTerm.isEmpty }.count
+        for row in submitted.values where row.rawTerm.isEmpty {
+            switch unlinked[row.id]?.kind {
+            case .confirmed: stats.confirmed += 1
+            case .changed: stats.modified += 1
+            case .query: break
+            case nil: stats.pending += 1
+            }
+        }
         stats.uniqueTerms = listing.terms.count
         stats.queries = queries.values.filter { $0.status != .resolved }.count
         for item in effective {

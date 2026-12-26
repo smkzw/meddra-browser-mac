@@ -199,6 +199,10 @@ final class V22Tests: XCTestCase {
         XCTAssertEqual(validated.first?.status, .attention)
         let conflict = String(decoding: data, as: UTF8.self).replacingOccurrences(
             of: "\"ptCode\":10000100", with: "\"ptCode\":10000101")
+        do { try await store.importJSON(Data(conflict.utf8)); XCTFail("conflict overwritten") }
+        catch is DecisionConflict {}
+        // Exercise the existing malformed hierarchy check in an empty store.
+        try await store.delete(id:saved.id)
         try await store.importJSON(Data(conflict.utf8))
         let invalid = try await QuickCoding("原话甲", reader: reader).run(store: store)
         XCTAssertEqual(invalid.first?.status, .attention)

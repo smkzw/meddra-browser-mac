@@ -33,12 +33,12 @@ public struct TwoStageCodingOrchestrator: Sendable {
     public let stage2: LLMClient
     private let stage1: (any Stage1CandidateJudge)?, calibration: Calibration?, timeout: Duration
 
-    public init(stage2:LLMClient, stage1:(any Stage1CandidateJudge)? = nil, calibration:Calibration? = nil,
+    public init(stage2:LLMClient, endpointID:EndpointID, stage1:(any Stage1CandidateJudge)? = nil, calibration:Calibration? = nil,
                 internalOptIn:Bool = false, timeout:Duration = .seconds(2)) {
         self.stage2 = stage2
         let endpoint = stage2.preset.baseURL
         self.stage1 = internalOptIn && stage2.enabled &&
-            [LLMPreset.cms.baseURL,LLMPreset.dgx.baseURL].contains(endpoint) ? stage1 : nil
+            endpointID != .custom && endpointID.url() == endpoint ? stage1 : nil
         self.calibration = calibration
         self.timeout = timeout
     }

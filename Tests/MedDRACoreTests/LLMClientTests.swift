@@ -1025,19 +1025,25 @@ extension LLMClientTests {
     let items = [JudgeItem(id:"1",term:"x",domain:.ae,candidates:[
       Candidate(code:10051608,name:"a",pt:"b"),Candidate(code:10019211,name:"b",pt:"a")])]
     for client in [LLMClient(),LLMClient(enabled:true,preset:.init(name:"自定义",baseURL:URL(string:"https://example.org/v1")!,model:"a"),apiKey:"test")] {
-      let pipeline = TwoStageCodingOrchestrator(stage2:client,stage1:judge,calibration:calibration,internalOptIn:true)
+      let pipeline = TwoStageCodingOrchestrator(stage2:client,endpointID:.dgx,stage1:judge,calibration:calibration,internalOptIn:true)
       let choices = try await pipeline.select(items,dictionary:identity)
+      XCTAssertTrue(choices.isEmpty)
+    }
+    for preset in [LLMPreset.cms, .dgx] {
+      let custom = TwoStageCodingOrchestrator(stage2:LLMClient(enabled:true,preset:preset,apiKey:"test"),
+          endpointID:.custom,stage1:judge,calibration:calibration,internalOptIn:true)
+      let choices = try await custom.select(items,dictionary:identity)
       XCTAssertTrue(choices.isEmpty)
     }
     let count = await judge.calls
     XCTAssertEqual(count,0)
     for stub in [judge,StubJudge(.seconds(3)),StubJudge(.zero,.review)] {
-      let pipeline = TwoStageCodingOrchestrator(stage2:client(),stage1:stub,calibration:calibration,
+      let pipeline = TwoStageCodingOrchestrator(stage2:client(),endpointID:.dgx,stage1:stub,calibration:calibration,
                                                 internalOptIn:true,timeout:.milliseconds(50))
       let choices = try await pipeline.select(items,dictionary:identity)
       XCTAssertEqual(choices["1"],stub === judge ? 10051608 : nil)
     }
-    let slow = TwoStageCodingOrchestrator(stage2:client(),stage1:StubJudge(.seconds(3)),
+    let slow = TwoStageCodingOrchestrator(stage2:client(),endpointID:.dgx,stage1:StubJudge(.seconds(3)),
                                           calibration:calibration,internalOptIn:true)
     let task = Task { try await slow.select(items,dictionary:identity) }
     try await Task.sleep(for:.milliseconds(25))
@@ -1052,7 +1058,7 @@ extension LLMClientTests {
       let run = try QuickCoding("血小板升高",reader:reader)
       _ = try await run.run()
       let ai = client(), judge = StubJudge(.milliseconds(200),.review)
-      let pipeline = TwoStageCodingOrchestrator(stage2:ai,stage1:judge,calibration:calibration,internalOptIn:true)
+      let pipeline = TwoStageCodingOrchestrator(stage2:ai,endpointID:.dgx,stage1:judge,calibration:calibration,internalOptIn:true)
       StubHTTP.reset(catalog+[ordinary(#"{"1":["10051608",0.98]}"#)])
       let work = Task { try await run.session.supplementAI(ai,pipeline:pipeline) }
       if manual {
@@ -1065,5 +1071,33 @@ extension LLMClientTests {
       XCTAssertEqual(rows.first?.status,manual ? .query : .matched)
       XCTAssertEqual(result.metrics.firstPackets,manual ? 0 : 1)
     }
+  }
+}
+
+extension LLMClientTests {
+  @MainActor func testSkippedFirstFailedSecondAndExactRetry() async throws {
+    let reader = try V22Tests().licensed()
+    let dir = CodingEngineTests().root()
+    defer { try? FileManager.default.removeItem(at:dir) }
+    let app = AppState(prefsStore:.init(ephemeral:true),cache:dir)
+    app.activeReader = reader
+    app.aiClient = client()
+    let run = try QuickCoding("血小板升高\n多处关节疼痛",reader:reader)
+    _ = try await run.run()
+    let ids = await run.session.aiEligibleIDs
+    XCTAssertEqual(ids.count,2)
+    try app.installCoding(run.session,count:2)
+    await app.coding.refreshFromSession(reader:reader)
+    StubHTTP.reset(catalog+[ordinary(#"{"1":null,"2":["99999999",0.95]}"#),ordinary(#"{"2":["99999999",0.95]}"#)])
+    let result = try await run.session.supplementAI(app.aiClient)
+    XCTAssertEqual(result.failedIDs,[ids[1]])
+    XCTAssertEqual(result.skippedIDs,[ids[0]])
+    app.coding.recordAIBatchOutcome(batch:result,eligibleBefore:ids)
+    XCTAssertEqual(app.coding.lastAIBatchFailedIDs,[ids[1]])
+    XCTAssertEqual(app.coding.lastAIBatchSkippedIDs,[ids[0]])
+    StubHTTP.reset(catalog+[ordinary(#"{"1":null}"#)])
+    await app.retryFailedAIBatch()
+    XCTAssertEqual(app.lastAIBatch?.skippedIDs,[ids[1]])
+    XCTAssertEqual(StubHTTP.bodies.count,2)
   }
 }

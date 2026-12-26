@@ -580,6 +580,10 @@ struct DecisionLibraryView: View {
 
     private func saveRationale(for entry: SavedDecision) {
         guard let reader = appState.activeReader else { return }
+        guard reader.sourceSignature == entry.sourceSignature, reader.dictionaryVersion == entry.dictionaryVersion else {
+            appState.showToast("请先切换至该记录的原词典。", severity:.p1)
+            return
+        }
         let store = activeStore
         Task {
             do {
@@ -594,6 +598,8 @@ struct DecisionLibraryView: View {
                     appState.notifyDecisionStoreChanged()
                     appState.showToast("已保存", severity: .ok)
                 }
+            } catch let conflict as DecisionConflict {
+                appState.presentGlobalConflict(.conflict(existing:conflict.existing,proposed:conflict.proposed))
             } catch {
                 await MainActor.run { appState.showToast(error.localizedDescription, severity: .p0) }
             }
@@ -661,6 +667,8 @@ struct DecisionLibraryView: View {
                     appState.notifyDecisionStoreChanged()
                     appState.showToast("已导入决策库备份", severity: .ok)
                 }
+            } catch let conflict as DecisionConflict {
+                appState.presentGlobalConflict(.conflict(existing:conflict.existing,proposed:conflict.proposed))
             } catch {
                 await MainActor.run { appState.showToast(error.localizedDescription, severity: .p0) }
             }
