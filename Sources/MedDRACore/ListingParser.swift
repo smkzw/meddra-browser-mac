@@ -319,6 +319,8 @@ public enum ListingParser {
             for row in sheet.rows {
                 try Task.checkCancellation()
                 for target in selected {
+                    // A code-only review uses its first coded column as a coordinate, never as verbatim.
+                    if let col = allColumns[target.reference], AuditField.parse(col.oid ?? col.name) != nil { continue }
                     let raw = row.cells[target.columnIndex] ?? ""
                     if raw.hasPrefix("[ExcelError] ") { throw ListingError.invalidFile("所选编码列存在 Excel 错误单元格，请修正后导入") }
                     if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }

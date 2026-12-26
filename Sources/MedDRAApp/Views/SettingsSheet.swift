@@ -1079,9 +1079,8 @@ struct SettingsView: View {
         appState.aiTestStatus = "正在核对模型目录与密钥状态…"
         Task {
             do {
-                let cat = try await client.probeCatalog()
-                await MainActor.run {
-                    guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
+                let tok = try await client.probeConnection { cat in
+                    guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { throw CancellationError() }
                     self.catalogProbe = DisplayModelCatalog(probe: cat)
                     self.appState.aiAvailableModels = cat.models
                     let st = cat.status[client.preset.model]?.rawValue ?? "未知"
@@ -1089,14 +1088,14 @@ struct SettingsView: View {
                         ? "目录已连通（\(cat.elapsedMS) ms · \(LLMPreset.cmsModel) 可用），正在验证首字响应…"
                         : "目录已连通（\(cat.elapsedMS) ms · \(cat.models.count) 个对话模型 · 当前 \(client.preset.model)：\(st)），正在验证首字响应…"
                 }
-                let tok = try await client.probeFirstToken(confirmedEviction: false)
+                let elapsed = await client.lastProbe?.elapsedMS ?? 0
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
                     switch tok {
                     case .success(let ms):
-                        self.appState.aiTestStatus = "测通成功 · 目录 \(cat.elapsedMS) ms · 首字 \(ms) ms"
+                        self.appState.aiTestStatus = "测通成功 · 总耗时 \(elapsed) ms · 首片 \(ms) ms"
                     case .requiresConfirmation:
-                        self.appState.aiTestStatus = "目录测通成功（\(cat.elapsedMS) ms）· 请确认后再向当前模型发送实测请求"
+                        self.appState.aiTestStatus = "目录测通成功（\(elapsed) ms）· 请确认后再向当前模型发送实测请求"
                         self.pendingEvictionClient = client
                         self.pendingEvictionRevision = rev
                         self.showEvictionAlert = true

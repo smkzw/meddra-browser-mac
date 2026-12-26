@@ -165,6 +165,7 @@ extension AppState {
     }
     if taskShelf.active[file.kind] == id { return }
     let v = file.view
+    try await restoreProjectContext(file.session)
     switch file.session {
     case .coding(let session):
       closeCurrentCodingSession()
@@ -294,7 +295,7 @@ extension AppState {
       }
     }
     let task = Task { [weak self] in
-      try await session.supplementAI(client, onBatch: { [weak self] deltas, progress in
+      try await session.supplementAI(client, pipeline:self?.candidatePipeline, onBatch: { [weak self] deltas, progress in
         guard let self, self.coding.session === session,
           generation == self.coding.suggestionGeneration, self.activeReader === reader
         else { return }

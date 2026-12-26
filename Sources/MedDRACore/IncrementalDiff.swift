@@ -59,8 +59,9 @@ public struct CodingBaseline: Sendable {
     public let dictionaryVersion: String?
     private let records: [PriorRecord]
 
-    public static func load(from url: URL) throws -> Self {
-        let name = url.lastPathComponent
+    public static func load(from url: URL) throws -> Self { try load(from:url,projectLabel:nil) }
+    static func load(from url: URL, projectLabel: String?) throws -> Self {
+        let name = projectLabel ?? url.lastPathComponent
         guard !name.isEmpty, name.utf8.count <= 1024, !name.contains("\\") else {
             throw ListingError.invalidFile("上轮清单文件名无效。")
         }
@@ -87,7 +88,7 @@ public struct CodingBaseline: Sendable {
             let overrides = Dictionary(uniqueKeysWithValues:(pack.overrides ?? []).map { ($0.key,$0.decision) })
             for term in pack.terms {
                 for o in term.occurrences {
-                guard let d = overrides[OccurrenceKey(o)] ?? decisions[term.id], d.state == .accepted || d.state == .modified, let code = d.lltCode else { continue }
+                guard let d = overrides[OccurrenceKey(o)] ?? decisions[term.id], d.automaticSource == nil, d.state == .accepted || d.state == .modified, let code = d.lltCode else { continue }
                     var projection = o.projection(for: term.codingType)
                     if term.codingType == .procedure { projection.fields["DOMAIN"] = o.sourceDomain }
                     records.append(PriorRecord(raw: term.rawTerm, type: term.codingType, sheet: o.sheet,

@@ -22,8 +22,8 @@ final class V24Tests: XCTestCase {
     XCTAssertEqual(q.size, 15)
     XCTAssertEqual(BatchScheduler(model: "qwen", long: true).size, 10)
     let d = BatchScheduler(model: "deepseek")
-    XCTAssertEqual(d.width, 2)
-    XCTAssertEqual(d.size, 20)
+    XCTAssertEqual(d.width, 3)
+    XCTAssertEqual(d.size, 8)
     for (i, t) in [2.0, 5, 10].enumerated() {
       let wait = try XCTUnwrap(q.delay(retry: i))
       XCTAssertTrue((t...t + 0.41).contains(wait))

@@ -4,6 +4,7 @@ public struct AIRecommendation: Sendable {
   public let llt: MedDRATerm, confidence: Double, rationale: String, modelName: String
   public let firstTokenMS: Int, totalMS: Int
   let recallWarning: Bool
+  var fastPass = false
 }
 public enum ModelStatus: String, Sendable {
   case resident = "常驻在线"
@@ -22,6 +23,11 @@ public enum TokenProbe: Sendable, Equatable {
 public struct AITimeouts: Sendable {
   public var connection = 10.0, firstToken = 150.0, idle = 60.0, total = 480.0
   public init() {}
+}
+public struct ProbeDiagnostic: Sendable {
+  public fileprivate(set) var stage = "模型目录", attempts = 1, elapsedMS = 0
+  public fileprivate(set) var visibleCharacters = 0, stopped = false, firstMS: Int?
+  public fileprivate(set) var transient, failure: String?
 }
 private func now() -> Double { ProcessInfo.processInfo.systemUptime }
 private func elapsed(_ start: Double) -> Int { Int((now() - start) * 1000) }
@@ -164,7 +170,7 @@ public actor LLMClient {
   public enum Failure: LocalizedError, Equatable {
     case unavailable, permission, invalidURL, invalid, truncated, tooLarge, paused
     case http(Int)
-    case network, tls, modelMissing
+    case network, tls, modelMissing, interrupted, lost
     case connectionTimeout, firstTimeout, idleTimeout, totalTimeout, verification, confirmation
     public var diagnostic: String { if case .http(let n) = self { return "HTTP \(n)" }; return localizedDescription }
     public var errorDescription: String? {
@@ -175,6 +181,7 @@ public actor LLMClient {
       case .invalid: return "未收到完整、可解析的模型回复，请重试。"
       case .truncated, .tooLarge: return "模型回复过长，请重试。"
       case .paused: return "连续请求失败，已暂停一分钟。"
+      case .interrupted, .lost: return "连接在回复完成前中断，请稍后重试。"
       case .network: return "网络不可达，请检查网络连接和接口地址。"
       case .tls: return "无法验证服务器证书，请检查接口地址。"
       case .http(401): return "密钥无效或已过期。"
@@ -300,7 +307,14 @@ public actor LLMClient {
       req.setValue("application/json", forHTTPHeaderField: "Content-Type")
       req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
     }
-    let limits = limits
+    var budget = limits
+    if probe && preset.isCMS {
+      budget.connection = min(10, budget.connection)
+      budget.firstToken = min(15, budget.firstToken)
+      budget.idle = min(10, budget.idle)
+    }
+    let limits = budget
+    let strict = probe && preset.isCMS
     let session = URLSession(configuration: config, delegate: transfer, delegateQueue: nil)
     let id = UUID()
     active[id] = session
@@ -324,27 +338,34 @@ public actor LLMClient {
           var count = 0
           var cr = false
           var sse = response.mimeType == "text/event-stream"
-          for try await b in bytes {
-            count += 1
-            if body != nil && count == 1 && (b == 100 || b == 58) { sse = true }
-            // SSE repeats a JSON envelope for every chunk. Limit buffered data separately.
-            guard count <= (sse ? 64 : 2) * 1_048_576 else { throw Failure.tooLarge }
-            if sse && (b == 10 || b == 13) {
-              if !(cr && b == 10) { try result.endLine(transfer) }
-              if result.done || (probe && result.firstMS != nil) { break }
-              cr = b == 13
-            } else {
-              guard result.line.count < 2_097_152 else { throw Failure.tooLarge }
-              result.line.append(b)
-              cr = false
+          do {
+            for try await b in bytes {
+              count += 1
+              if body != nil && count == 1 && (b == 100 || b == 58) { sse = true }
+              // SSE repeats a JSON envelope for every chunk. Limit buffered data separately.
+              guard count <= (sse ? 64 : 2) * 1_048_576 else { throw Failure.tooLarge }
+              if sse && (b == 10 || b == 13) {
+                if !(cr && b == 10) { try result.endLine(transfer) }
+                if result.done || (probe && !strict && result.firstMS != nil) { break }
+                cr = b == 13
+              } else {
+                guard result.line.count < 2_097_152 else { throw Failure.tooLarge }
+                result.line.append(b)
+                cr = false
+              }
             }
+          } catch let error as NSError where strict && error.domain == NSURLErrorDomain &&
+                     error.code == NSURLErrorNetworkConnectionLost && (result.stopped || result.truncated) {
+            // A transport close after a complete terminal event does not invalidate that event.
+            return result
           }
+          if strict && count == 0 { throw Failure.interrupted }
           if body == nil { return result }
           if sse {
-            if !result.done && !probe {
+            if !result.done && (!probe || strict) {
               try result.endLine(transfer)
               try result.endLine(transfer)
-              guard result.done || result.stopped || result.truncated else { throw Failure.invalid }
+              guard result.done || result.stopped || result.truncated else { throw strict ? Failure.interrupted : Failure.invalid }
             }
           } else {
             try result.consume(result.line, transfer: transfer)
@@ -357,8 +378,9 @@ public actor LLMClient {
         }
         return try await group.next()!
       }
-    } catch let error as URLError {
-      switch error.code {
+    } catch let error as NSError where error.domain == NSURLErrorDomain {
+      switch URLError.Code(rawValue: error.code) {
+      case .networkConnectionLost where strict: throw Failure.lost
       case .cancelled: throw CancellationError()
       case .timedOut: throw Failure.totalTimeout
       case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
@@ -369,7 +391,7 @@ public actor LLMClient {
     }
   }
 
-  private func catalog() async throws -> CatalogProbe {
+  private func catalog(deadline: Double? = nil) async throws -> CatalogProbe {
     struct Entry: Decodable {
       let id: String?
       let status: Status?, meta: Meta?
@@ -388,7 +410,7 @@ public actor LLMClient {
     }
     struct List: Decodable { let data: [Entry] }
     let start = now()
-    let a = try await read("models", deadline: start + limits.total)
+    let a = try await read("models", probe: deadline != nil, deadline: deadline ?? start + limits.total)
     if preset.isCMS {
       struct CMSList: Decodable {
         struct Model: Decodable { let id: String }
@@ -442,21 +464,74 @@ public actor LLMClient {
     try await limited { try await catalog() }
   }
   public func models() async throws -> [String] { try await probeCatalog().models }
-  public func probeFirstToken(confirmedEviction: Bool = false) async throws -> TokenProbe {
+  public private(set) var lastProbe: ProbeDiagnostic?
+
+  public func probeConnection(confirmedEviction: Bool = false,
+    onCatalog: @escaping @MainActor @Sendable (CatalogProbe) throws -> Void = { _ in }
+  ) async throws -> TokenProbe {
     try await limited {
-      let status = try await catalog().status[preset.model]
-      guard confirmedEviction || status == .resident else { return .requiresConfirmation }
-      let result = try await chat("Reply OK.", probe: true)
-      guard let ms = result.firstMS else { throw Failure.invalid }
-      return .success(milliseconds: ms)
+      let ticket = epoch, start = now()
+      let deadline = preset.isCMS ? start + min(30, limits.total) : nil
+      var diagnostic = ProbeDiagnostic()
+      defer { diagnostic.elapsedMS = elapsed(start); lastProbe = diagnostic }
+      var catalogResult: CatalogProbe?
+      while true {
+        try Task.checkCancellation()
+        guard ticket == epoch else { throw CancellationError() }
+        do {
+          if catalogResult == nil {
+            let value = try await catalog(deadline: deadline)
+            try Task.checkCancellation()
+            guard ticket == epoch else { throw CancellationError() }
+            catalogResult = value
+            try await onCatalog(value)
+            guard confirmedEviction || value.status[preset.model] == .resident else {
+              return .requiresConfirmation
+            }
+          }
+          try Task.checkCancellation()
+          guard ticket == epoch else { throw CancellationError() }
+          diagnostic.stage = "模型回复"
+          let result = try await chat("Reply OK.", probe: true, probeDeadline: deadline)
+          diagnostic.stopped = result.stopped
+          diagnostic.firstMS = result.firstMS
+          if preset.isCMS {
+            guard !result.truncated else { throw Failure.truncated }
+            guard result.stopped else { throw result.done ? Failure.invalid : Failure.interrupted }
+            let visible = String(decoding: try result.answer(), as: UTF8.self)
+              .replacingOccurrences(of: #"(?is)<think>.*?(?:</think>|$)"#,with:"",options:.regularExpression)
+              .replacingOccurrences(of: #"(?m)^\s*\x60{3}[^\n]*$"#,with:"",options:.regularExpression)
+              .trimmingCharacters(in: .whitespacesAndNewlines.union(.controlCharacters))
+            diagnostic.visibleCharacters = visible.count
+            guard !visible.isEmpty else { throw Failure.invalid }
+          }
+          guard let ms = result.firstMS else { throw Failure.invalid }
+          return .success(milliseconds: ms)
+        } catch let error as Failure {
+          guard let deadline, diagnostic.attempts == 1,
+                [.interrupted, .lost, .http(502), .http(503), .http(504)].contains(error)
+          else { diagnostic.failure = error.diagnostic; throw error }
+          diagnostic.transient = diagnostic.stage + " " + (error == .lost ? "-1005" : error.diagnostic)
+          let delay = Double.random(in: 0.3...0.5)
+          guard now() + delay < deadline else { throw Failure.totalTimeout }
+          try await Task.sleep(for: .seconds(delay))
+          diagnostic.attempts += 1
+        }
+      }
     }
+  }
+
+  public func probeFirstToken(confirmedEviction: Bool = false) async throws -> TokenProbe {
+    try await probeConnection(confirmedEviction: confirmedEviction)
   }
   public func testConnection() async throws -> (model: String, seconds: Double) {
     guard case .success(let ms) = try await probeFirstToken() else { throw Failure.confirmation }
     return (preset.model, Double(ms) / 1000)
   }
 
-  private func chat(_ prompt: String, probe: Bool = false, batchTransfer: Transfer? = nil) async throws -> StreamBody {
+  static let efficientThinking = "请高效思考，优化思考的过程与思考的量级：直奔关键临床判断点，避免重复验算与冗余发散，以最少必要推理快速产出严格准确的最终结果。"
+
+  private func chat(_ prompt: String, probe: Bool = false, batchTransfer: Transfer? = nil, probeDeadline: Double? = nil) async throws -> StreamBody {
     let batch = batchTransfer != nil
     let system = batch ? BatchScheduler.system :
       probe
@@ -466,7 +541,7 @@ public actor LLMClient {
       仅输出一个 JSON 对象 {"lltCode":"候选 LLT_CODE 八位数字","confidence":0.95,"rationale":"一句简明中文临床依据"}。
       无合适候选时改为 {"keyword":"单一标准医学术语","confidence":0.8,"rationale":"一句依据"}。置信度按实际把握填 0 至 1。不得虚构编码。
       """
-    let deadline = now() + limits.total
+    let deadline = probeDeadline ?? (now() + limits.total)
     let ticket = epoch
     let level: String?
     if preset.usesFlash {
@@ -482,7 +557,7 @@ public actor LLMClient {
       guard now() >= pausedUntil else { throw Failure.paused }
       var payload: [String: Any] = [
         "model": preset.model, "stream": true, "max_tokens": budget,
-        "messages": [["role": "system", "content": system], ["role": "user", "content": prompt]],
+        "messages": [["role": "system", "content": system + "\n" + Self.efficientThinking], ["role": "user", "content": prompt]],
       ]
       if let level { payload["reasoning_effort"] = level }
       if preset.model == "qwen" {

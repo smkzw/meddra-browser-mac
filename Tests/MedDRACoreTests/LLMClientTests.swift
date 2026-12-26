@@ -7,6 +7,8 @@ private final class StubHTTP: URLProtocol {
   enum Reply {
     case body(Int, String, String)
     case hold
+    case network(Int)
+    case roundTrip
     case pending(String)
   }
   static let lock = NSLock()
@@ -36,6 +38,34 @@ private final class StubHTTP: URLProtocol {
     let reply = Self.lock.withLock { () -> Reply in
       Self.requests.append(body)
       return Self.queue.isEmpty ? .body(400, "application/json", "") : Self.queue.removeFirst()
+    }
+    if case .roundTrip = reply {
+      let request = try! JSONSerialization.jsonObject(with:body) as! [String:Any]
+      let messages = request["messages"] as! [[String:String]]
+      let payload = try! JSONSerialization.jsonObject(with:Data(messages[1]["content"]!.utf8)) as! [String:Any]
+      let items = payload["items"] as! [[String:Any]]
+      let ids = items.map { $0["id"] as! String }
+      let round = items[0]["round"] as! Int
+      let delay = ids.contains("13") && round == 1 ? 1.0 : 0.015
+      var answers = [String:Any]()
+      for id in ids {
+        if round == 1 { answers[id] = "头痛" }
+        else { answers[id] = ["10019211",0.99] as [Any] }
+      }
+      let value = String(decoding:try! JSONSerialization.data(withJSONObject:answers),as:UTF8.self)
+      let data = try! JSONSerialization.data(withJSONObject:["choices":[["message":["content":value],"finish_reason":"stop"]]])
+      DispatchQueue.global().asyncAfter(deadline:.now()+delay) { [self] in
+        let response = HTTPURLResponse(url:self.request.url!,statusCode:200,httpVersion:nil,
+                                       headerFields:["Content-Type":"application/json"])!
+        client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+        client?.urlProtocol(self,didLoad:data)
+        client?.urlProtocolDidFinishLoading(self)
+      }
+      return
+    }
+    if case .network(let code) = reply {
+      client?.urlProtocol(self, didFailWithError: NSError(domain: NSURLErrorDomain, code: code))
+      return
     }
     if case .pending(let chunk) = reply {
       let response = HTTPURLResponse(
@@ -549,7 +579,7 @@ extension LLMClientTests {
       XCTAssertEqual(request["reasoning_effort"] as? String,"low")
       XCTAssertEqual(request["max_tokens"] as? Int,32_768)
       let messages = try XCTUnwrap(request["messages"] as? [[String:String]])
-      XCTAssertEqual(messages.first?["content"],BatchScheduler.system)
+      XCTAssertEqual(messages.first?["content"],BatchScheduler.system + "\n" + LLMClient.efficientThinking)
       let raw = try XCTUnwrap(messages.last?["content"])
       let body = try XCTUnwrap(JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any])
       return try XCTUnwrap(body["items"] as? [[String:Any]]).compactMap { $0["id"] as? String }
@@ -730,16 +760,16 @@ extension LLMClientTests {
   func testBatchSchedulingBoundsAndLongTerms() {
     let large = AIBatchPolicy(concurrency: 99, batchSize: 90)
     let small = AIBatchPolicy(concurrency: 0, batchSize: 0)
-    for (model, minSize, maxSize) in [("deepseek", 15, 20), ("qwen", 12, 15)] {
+    for (model, minSize, maxSize) in [("deepseek", 6, 8), ("qwen", 12, 15)] {
       XCTAssertEqual(BatchScheduler(model: model, policy: large).width, 4)
       XCTAssertEqual(BatchScheduler(model: model, policy: small).width, 2)
       XCTAssertEqual(BatchScheduler(model: model, policy: large).size, maxSize)
       XCTAssertEqual(BatchScheduler(model: model, policy: small).size, minSize)
-      XCTAssertEqual(BatchScheduler(model: model, policy: large, long: true).size, 10)
+      XCTAssertEqual(BatchScheduler(model: model, policy: large, long: true).size, model == "deepseek" ? 6 : 10)
     }
     let custom = BatchScheduler(model: "deepseek", policy: .init(concurrency: 3, batchSize: 17))
     XCTAssertEqual(custom.limit, 3)
-    XCTAssertEqual(custom.size, 17)
+    XCTAssertEqual(custom.size, 8)
   }
 
   func testLongReasoningStreamCanExceedTwoMiB() async throws {
@@ -886,7 +916,7 @@ extension LLMClientTests {
 
   func testCMSBatchTimeoutAndInvalidJSONBisectToSingletons() async throws {
     let policy = BatchScheduler(model: LLMPreset.cmsModel)
-    XCTAssertEqual(policy.size, 8)
+    XCTAssertEqual(policy.size, 6)
     XCTAssertEqual(policy.width, 4)
     XCTAssertEqual(BatchScheduler(model: LLMPreset.cmsModel, policy: .init(concurrency: 6)).width, 4)
     XCTAssertEqual(LLMClient().limits.total, 90)
@@ -900,7 +930,7 @@ extension LLMClientTests {
     guard ids.count == 8 else { return XCTFail("Expected 8 eligible items, got \(ids.count)") }
     var limits = AITimeouts()
     limits.total = 0.25
-    let ai = LLMClient(enabled: true, apiKey: UUID().uuidString, protocolClasses: [StubHTTP.self], timeouts: limits)
+    let ai = LLMClient(enabled: true, apiKey: UUID().uuidString, batchPolicy: .init(batchSize: 8), protocolClasses: [StubHTTP.self], timeouts: limits)
     StubHTTP.reset([cmsCatalog, .hold] + Array(repeating: ordinary("invalid"), count: 14))
     let result = try await run.session.supplementAI(ai)
     XCTAssertEqual(result.metrics.splits, 7)
@@ -914,5 +944,126 @@ extension LLMClientTests {
       return try XCTUnwrap(packet["items"] as? [[String:Any]]).count
     }
     XCTAssertEqual(sizes.sorted(), [1,1,1,1,1,1,1,1,2,2,2,2,4,4,8])
+  }
+}
+
+extension LLMClientTests {
+  func testCMSProbeRecoveryMatrix() async throws {
+    let lost = StubHTTP.Reply.network(-1005)
+    func event(_ text: String) -> StubHTTP.Reply { .body(200, "text/event-stream", "data: " + text) }
+    let ok = event(chunk("OK", sse: true))
+    let partial = event(#"{"choices":[{"delta":{"reasoning_content":"a"}}]}"#)
+    let cases: [([StubHTTP.Reply], Bool)] = [
+      ([lost,cmsCatalog,ok],true), ([cmsCatalog,lost,ok],true),
+      ([cmsCatalog,partial,ok],true), ([cmsCatalog,.body(503,"",""),ok],true),
+      ([cmsCatalog,lost,lost],false), ([cmsCatalog,.body(401,"","")],false),
+      ([cmsCatalog,event(chunk("<think>a</think>  ",sse:true))],false),
+      ([cmsCatalog,event(chunk("a",finish:"length",sse:true))],false),
+      ([cmsCatalog,event("[DONE]")],false), ([cmsCatalog,.network(-1202)],false),
+      ([cmsCatalog,.body(429,"","")],false), ([cmsCatalog,.network(-999)],false),
+      ([cmsCatalog,.body(502,"",""),ok],true), ([cmsCatalog,.body(504,"",""),ok],true),
+      ([cmsCatalog,event(#"{"choices":[{"delta":{"reasoning_content":"a"},"finish_reason":"stop"}]}"#)],false)
+    ]
+    for (i, pair) in cases.enumerated() {
+      StubHTTP.reset(pair.0)
+      let client = LLMClient(enabled: true, apiKey: "test", protocolClasses: [StubHTTP.self])
+      do {
+        guard case .success = try await client.probeConnection() else { return XCTFail() }
+        XCTAssertTrue(pair.1,"case \(i)")
+        let diagnostic = await client.lastProbe
+        XCTAssertEqual(diagnostic?.visibleCharacters,2)
+        XCTAssertEqual(diagnostic?.stopped,true)
+      } catch { XCTAssertFalse(pair.1,"case \(i)") }
+      XCTAssertEqual(StubHTTP.bodies.count,pair.0.count,"case \(i)")
+      for body in StubHTTP.bodies where !body.isEmpty {
+        try checkFlashRequest(body, effort:"low")
+        XCTAssertEqual(String(decoding:body,as:UTF8.self).components(separatedBy:LLMClient.efficientThinking).count,2)
+      }
+    }
+  }
+}
+
+private actor StubJudge: Stage1CandidateJudge {
+  let pause:Duration, advice:Advice
+  var calls = 0
+  init(_ pause:Duration = .zero, _ advice:Advice = .accept) { self.pause = pause; self.advice = advice }
+  func judge(_ items:[JudgeItem]) async throws -> [Judgement] {
+    calls += 1
+    try await Task.sleep(for:pause)
+    return items.map { item in
+      var scores = Dictionary(uniqueKeysWithValues:item.candidates.map { ($0.code,0.1) })
+      scores[10051608] = 0.99
+      return .init(id:item.id,scores:scores,confidence:0.99,margin:0.89,advice:advice)
+    }
+  }
+}
+
+extension LLMClientTests {
+  @MainActor func testOverlapAndTailFlushWhileFirstRoundStillRunning() async throws {
+    let run = try QuickCoding((1...13).map { "待确认表述\($0)" }.joined(separator:"\n"),reader:V22Tests().licensed())
+    _ = try await run.run()
+    let client = LLMClient(enabled:true,apiKey:"unit",protocolClasses:[StubHTTP.self])
+    StubHTTP.reset([cmsCatalog]+Array(repeating:.roundTrip,count:6))
+    var times = [Double](), counts = [Int]()
+    let result = try await run.session.supplementAI(client,onBatch:{ deltas,progress in
+      if !deltas.isEmpty { times.append(progress.elapsedSeconds); counts.append(deltas.count) }
+    })
+    XCTAssertEqual(result.metrics.firstPackets,3)
+    XCTAssertEqual(result.metrics.secondPackets,3)
+    XCTAssertEqual(counts,[6,6,1])
+    if times.count == 3 {
+      XCTAssertLessThan(times[0],0.5)
+      XCTAssertLessThan(times[1]-times[0],0.32)
+      XCTAssertGreaterThan(times[2],0.95)
+    }
+  }
+
+  func testJudgeBypassMarginTimeoutAndCancellation() async throws {
+    let reader = try V22Tests().licensed(), identity = DictionaryIdentity(reader:reader)
+    let calibration = TwoStageCodingOrchestrator.Calibration(dictionary:identity,confidence:0.95,margin:0.5)
+    let judge = StubJudge()
+    let items = [JudgeItem(id:"1",term:"x",domain:.ae,candidates:[
+      Candidate(code:10051608,name:"a",pt:"b"),Candidate(code:10019211,name:"b",pt:"a")])]
+    for client in [LLMClient(),LLMClient(enabled:true,preset:.init(name:"自定义",baseURL:URL(string:"https://example.org/v1")!,model:"a"),apiKey:"test")] {
+      let pipeline = TwoStageCodingOrchestrator(stage2:client,stage1:judge,calibration:calibration,internalOptIn:true)
+      let choices = try await pipeline.select(items,dictionary:identity)
+      XCTAssertTrue(choices.isEmpty)
+    }
+    let count = await judge.calls
+    XCTAssertEqual(count,0)
+    for stub in [judge,StubJudge(.seconds(3)),StubJudge(.zero,.review)] {
+      let pipeline = TwoStageCodingOrchestrator(stage2:client(),stage1:stub,calibration:calibration,
+                                                internalOptIn:true,timeout:.milliseconds(50))
+      let choices = try await pipeline.select(items,dictionary:identity)
+      XCTAssertEqual(choices["1"],stub === judge ? 10051608 : nil)
+    }
+    let slow = TwoStageCodingOrchestrator(stage2:client(),stage1:StubJudge(.seconds(3)),
+                                          calibration:calibration,internalOptIn:true)
+    let task = Task { try await slow.select(items,dictionary:identity) }
+    try await Task.sleep(for:.milliseconds(25))
+    task.cancel()
+    do { _ = try await task.value; XCTFail() } catch is CancellationError {}
+  }
+
+  func testJudgeNeverOverridesManualAndGrayGoesToLLM() async throws {
+    let reader = try V22Tests().licensed()
+    let calibration = TwoStageCodingOrchestrator.Calibration(dictionary:.init(reader:reader),confidence:0.95,margin:0.5)
+    for manual in [false,true] {
+      let run = try QuickCoding("血小板升高",reader:reader)
+      _ = try await run.run()
+      let ai = client(), judge = StubJudge(.milliseconds(200),.review)
+      let pipeline = TwoStageCodingOrchestrator(stage2:ai,stage1:judge,calibration:calibration,internalOptIn:true)
+      StubHTTP.reset(catalog+[ordinary(#"{"1":["10051608",0.98]}"#)])
+      let work = Task { try await run.session.supplementAI(ai,pipeline:pipeline) }
+      if manual {
+        for _ in 0..<100 where await judge.calls == 0 { try await Task.sleep(for:.milliseconds(2)) }
+        let id = await run.session.snapshot().items[0].term.id
+        try await run.session.applyDecision(termID:id,input:.init(state:.querySplit))
+      }
+      let result = try await work.value
+      let rows = await run.rows()
+      XCTAssertEqual(rows.first?.status,manual ? .query : .matched)
+      XCTAssertEqual(result.metrics.firstPackets,manual ? 0 : 1)
+    }
   }
 }

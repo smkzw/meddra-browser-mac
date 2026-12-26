@@ -29,6 +29,22 @@ public struct SheetRowHandle: Sendable {
   public var termID: String? { termIDs.min { $0.key < $1.key }?.value }
   public internal(set) var isException = false
   public internal(set) var coding: CodingRowSummary?
+  public internal(set) var submitted: AuditRow?
+  public internal(set) var proposed, effective: CodingRowSummary?
+  public internal(set) var findings: [AuditFinding] = []
+
+  public func value(for key: String) -> String {
+    if key == "findings" { return findings.map(\.reason).joined(separator:"、") }
+    if key == "findings.risk" { return submitted?.risk.rawValue ?? "" }
+    let parts = key.components(separatedBy:".")
+    guard parts.count == 2, let index = SheetTableModel.codeKeys.firstIndex(of:parts[1]) else { return "" }
+    if parts[0] == "submitted" {
+      return submitted?.submittedFields[parts[1]] ?? ""
+    }
+    guard let row = parts[0] == "proposed" ? proposed : parts[0] == "effective" ? effective : nil,
+          let name = index < 2 ? row.llt : index < 4 ? row.pt : row.soc else { return "" }
+    return index % 2 == 0 ? String(name.code) : name.primary
+  }
 }
 public struct ColumnFilterSpec: Sendable {
   public static let blank = "\u{0}blank"
@@ -112,7 +128,13 @@ public struct SheetTableModel: Sendable {
     }
   }
   public static let codeKeys = ["lltCode", "lltName", "ptCode", "ptName", "socCode", "socName"]
+  public static let reviewKeys = ["submitted","proposed","effective"].flatMap { prefix in
+    codeKeys.map { prefix + "." + $0 }
+  } + ["findings","findings.risk"]
   mutating func indexCoding() {
+    if rows.contains(where:{ $0.submitted != nil }) {
+      for key in Self.reviewKeys { index[key] = ColumnIndex(rows.map { $0.value(for:key) }) }
+    }
     for (i, key) in Self.codeKeys.enumerated() {
       index[key] = ColumnIndex(
         rows.map { row in

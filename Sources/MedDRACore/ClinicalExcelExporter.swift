@@ -54,7 +54,8 @@ public enum ClinicalExcelExporter {
 
   static func write(
     _ listing: ListingExtraction, rows: [EffectiveOccurrence], reader: Mdx2Reader,
-    to url: URL, targets: [String: Int]
+    to url: URL, targets: [String: Int], mode: WorkbenchMode = .coding,
+    unlinked: [ReviewRowID:AuditResolution] = [:]
   ) throws -> ExcelExportReceipt {
     guard let source = listing.source, let store = listing.sheetStore, !store.sheets.isEmpty else {
       throw ListingError.invalidFile("请先重新关联原文件。")
@@ -89,7 +90,7 @@ public enum ClinicalExcelExporter {
       var values = [Int: [String]]()
       for item in rows
       where item.occurrence.sheet == sheet.sheetName && item.occurrence.column == column
-        && item.row.status.exportable
+        && item.row.status.exportable && (mode == .coding || item.decision.isSigned)
       {
         let decision = item.decision
         let term = ListingTerm(
@@ -103,7 +104,13 @@ public enum ClinicalExcelExporter {
           String(s.code), s.zh.isEmpty ? s.en : s.zh,
         ]
       }
-      let plan = ClinicalWorksheet(table: sheet, values: values)
+      if mode == .review {
+        for (id, resolution) in unlinked where id.sheet == sheet.sheetName && id.column == column && !resolution.query {
+          let (l,p,s) = try CodingSession.validatedCodes(llt:resolution.lltCode,pt:nil,reader:reader)
+          values[id.row] = [String(l.code),CodingName(l).primary,String(p.code),CodingName(p).primary,String(s.code),s.zh.isEmpty ? s.en : s.zh]
+        }
+      }
+      let plan = ClinicalWorksheet(table: sheet, values: values, review: mode == .review)
       let part = sheet.part ?? "xl/worksheets/sheet1.xml"
       let result: (Data, [String: ExpectedCell])
       if let original {

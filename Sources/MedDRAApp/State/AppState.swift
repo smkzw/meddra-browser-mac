@@ -2024,7 +2024,26 @@ final class AppState {
     @ObservationIgnored private(set) var scanTask:Task<Void,Never>?
     @ObservationIgnored private var scanGeneration:UInt64 = 0
     private enum ScanIntent { case startup(String?), refresh, adding([URL]) }
-    let decisionStore: DecisionStore
+    let globalDecisionStore: DecisionStore
+    let projectStore: ProjectStore
+    private(set) var projects = [StudyProject]()
+    private(set) var selectedProject: StudyProject?
+    private(set) var projectBatches = [StudyBatchRecord]()
+    private(set) var projectQueries = [StudyQueryRecord]()
+    private(set) var projectDecisionStore: DecisionStore?
+    var projectID: UUID? { selectedProject?.id }
+    var projectDictionaryMismatch: Bool { selectedProject.map { $0.dictionary != activeIdentity } ?? false }
+    var decisionStore: DecisionStore { projectDecisionStore ?? globalDecisionStore }
+    var activeBatch: StudyBatchRecord? {
+        projectBatches.first { $0.id == coding.session?.batchID }
+    }
+    private(set) var workbenchMode: WorkbenchMode = .coding
+    private(set) var workbenchGroups = [ConsistencyGroup]()
+    private(set) var pendingLocation: StudyQueryRecord?
+    private var batchOwners = [UUID:UUID]()
+    private var projectGeneration = 0
+    var candidatePipeline: TwoStageCodingOrchestrator?
+
     var aiClient = LLMClient() {
         didSet { coding.cancelSuggestion(); Task { await oldValue.cancelAll() } }
     }
@@ -2036,7 +2055,7 @@ final class AppState {
     @ObservationIgnored var auditTask:Task<AuditEngine,Error>?
 
     func runQuick(_ text:String,domain:CodingType) async throws -> [CodingRowSummary] {
-        guard let reader = activeReader, !isSwitchingRelease else { throw CodingError.superseded }
+        guard let reader = activeReader, !isSwitchingRelease, !projectDictionaryMismatch else { throw CodingError.superseded }
         quickTask?.cancel()
         let run = try QuickCoding(text,domain:domain,reader:reader)
         quick = run
@@ -2062,6 +2081,7 @@ final class AppState {
         try taskShelf.open(.audit(result),count:result.rows.count,dictionary:result.dictionary,sourceFilename:document.sourceFilename)
         resetAudit()
         audit = result
+        if let projectID { batchOwners[result.session.batchID] = projectID }
         auditSourceFilename = document.sourceFilename
     }
 
@@ -2345,7 +2365,8 @@ final class AppState {
                 ?? FileManager.default.temporaryDirectory
             self.cacheDirectory = base.appendingPathComponent("MedDRABrowser", isDirectory: true)
         }
-        self.decisionStore = decisionStore ?? (prefsStore.ephemeral
+        self.projectStore = prefsStore.ephemeral ? ProjectStore(root:self.cacheDirectory.appending(path:"projects")) : ProjectStore()
+        self.globalDecisionStore = decisionStore ?? (prefsStore.ephemeral
             ? DecisionStore(file: self.cacheDirectory.appendingPathComponent("decisions.json"))
             : DecisionStore())
         self.library = MedDRALibrary(cacheDirectory: self.cacheDirectory)
@@ -4106,8 +4127,11 @@ final class AppState {
                     try ListingParser.extract(prepared, columnOverrides: defaults, selectedMetaColumns: doc.suggestedMetaColumns)
                 }.value
                 guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
-                let session = try CodingSession(listing: extraction, reader: reader)
+                guard !self.projectDictionaryMismatch else { throw CodingError.invalidDecision("请先切回当前项目绑定的词典。") }
+                let session = try await Task.detached(priority:.userInitiated) { try CodingSession(listing:extraction,reader:reader) }.value
+                guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
                 try self.installCoding(session,count:extraction.terms.count)
+                try await self.prepareImportedBatch(session)
                 if let activeID = self.taskShelf.active[.coding] {
                     self.sessionSourceURLs[activeID] = url
                 }
@@ -4234,8 +4258,11 @@ final class AppState {
                     return try ListingParser.extract(prepared, columnOverrides: overrides, selectedMetaColumns: metaColumns)
                 }.value
                 guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
-                let session = try CodingSession(listing: extraction, reader: reader)
+                guard !self.projectDictionaryMismatch else { throw CodingError.invalidDecision("请先切回当前项目绑定的词典。") }
+                let session = try await Task.detached(priority:.userInitiated) { try CodingSession(listing:extraction,reader:reader) }.value
+                guard !Task.isCancelled, self.coding.importGeneration == gen, self.activeIdentity == expectedIdentity else { return }
                 try self.installCoding(session,count:extraction.terms.count)
+                try await self.prepareImportedBatch(session)
                 if let activeID = self.taskShelf.active[.coding], let savedURL = pendingURL ?? self.coding.lastListingURL {
                     self.sessionSourceURLs[activeID] = savedURL
                 }
@@ -4304,7 +4331,7 @@ final class AppState {
                             self.coding.aiBatchStartedAt = nil
                         }
                     }
-                    let batch = try await session.supplementAI(self.aiClient,onBatch: { [weak self] deltas,progress in
+                    let batch = try await session.supplementAI(self.aiClient,pipeline:self.candidatePipeline,onBatch: { [weak self] deltas,progress in
                         guard let self, self.coding.suggestionGeneration == run,
                               self.coding.session === session, self.activeReader === reader else { return }
                         self.coding.applyBatch(deltas,progress,reader:reader)
@@ -5210,6 +5237,7 @@ extension AppState {
         coding.hasUnsavedHumanEdits = true
         coding.humanEditRevision &+= 1
         await coding.refreshTables()
+        if workbenchMode == .review { workbenchGroups = await session.consistency() }
         guard coding.session === session, coding.showEmbeddedInspector, let id = coding.selectedTermID else { return }
         coding.cancelDetail()
         syncCodingInspector()
@@ -5283,6 +5311,261 @@ extension AppState {
     }
     func exportClinicalExcel(to url:URL) async throws -> ExcelExportReceipt {
         guard let session = coding.session, !isCodingLocked, activeIdentity == session.dictionary else { throw CodingError.superseded }
-        return try await session.exportClinicalExcel(to:url,targets:coding.targetColumns)
+        let targets = coding.targetColumns
+        let batch = activeBatch
+        let receipt = try await session.exportClinicalExcel(to:url,targets:targets)
+        if let batch {
+            do {
+                guard coding.session === session, projectID == batch.projectID else { throw CodingError.superseded }
+                let entry = try MedDRACore.ExportReceipt(excel:receipt,batch:batch,targets:targets)
+                try await saveActiveBatch(receipt:entry)
+            } catch {
+                showToast("文件已导出，导出历史未保存，请核对批次版本。",severity:.p1)
+            }
+        }
+        return receipt
+    }
+}
+
+extension AppState {
+    func refreshProjects() async throws {
+        let generation = projectGeneration, id = projectID
+        let list = try await projectStore.projects()
+        let records = try await projectStore.recordsIfSelected(id)
+        let queries = try await projectStore.queriesIfSelected(id)
+        guard generation == projectGeneration else { throw CodingError.superseded }
+        projects = list
+        selectedProject = list.first { $0.id == id }
+        projectBatches = records
+        projectQueries = queries
+    }
+
+    @discardableResult
+    func saveProject(_ project:StudyProject) async throws -> StudyProject {
+        let saved = try await projectStore.saveProject(project,expectedRevision:project.revision)
+        if projectID == saved.id { try await selectProject(saved.archived ? nil : saved) }
+        try await refreshProjects()
+        return saved
+    }
+
+    func selectProject(_ project:StudyProject?) async throws {
+        projectGeneration += 1
+        let ticket = projectGeneration
+        let store:DecisionStore?
+        if let project {
+            guard !project.archived else { throw CodingError.invalidDecision("该项目已归档。") }
+            store = try await projectStore.decisions(for:project.id,dictionary:project.dictionary,global:globalDecisionStore)
+        } else { store = nil }
+        let records = try await projectStore.recordsIfSelected(project?.id)
+        let ledger = try await projectStore.queriesIfSelected(project?.id)
+        guard ticket == projectGeneration else { throw CodingError.superseded }
+        if project?.id != projectID || project?.dictionary != selectedProject?.dictionary {
+            cancelDictionaryWork()
+            coding.cancelActiveImportOperation()
+            closeCurrentCodingSession()
+            closeCurrentAuditSession()
+            quick = nil
+            workbenchGroups = []
+            pendingLocation = nil
+        }
+        selectedProject = project
+        projectDecisionStore = store
+        projectBatches = records
+        projectQueries = ledger
+        notifyDecisionStoreChanged()
+    }
+
+    func restoreProjectContext(_ file:RecentSessionFile.Session) async throws {
+        let session: CodingSession
+        switch file {
+        case .coding(let value): session = value
+        case .audit(let engine): session = engine.session
+        }
+        let owner = batchOwners[session.batchID]
+        if owner != projectID {
+            let list = try await projectStore.projects()
+            let target = list.first { $0.id == owner }
+            guard owner == nil || target != nil else { throw CodingError.superseded }
+            try await selectProject(target)
+        }
+        workbenchMode = await session.mode
+        workbenchGroups = await session.consistency()
+    }
+
+    private func prepareImportedBatch(_ session:CodingSession, cutDate:Date = Date(), label:String = "") async throws {
+        guard !projectDictionaryMismatch else { throw CodingError.invalidDecision("请切回项目绑定的词典后再导入。") }
+        let mode = await session.mode, groups = await session.consistency()
+        guard coding.session === session else { throw CodingError.superseded }
+        workbenchMode = mode
+        workbenchGroups = groups
+        if let selectedProject { try await archiveTemporaryBatch(to:selectedProject,cutDate:cutDate,label:label) }
+    }
+
+    func archiveTemporaryBatch(to project:StudyProject,cutDate:Date = Date(),label:String = "") async throws {
+        guard let session = coding.session, activeBatch == nil, !project.archived,
+              session.dictionary == activeIdentity, project.dictionary == session.dictionary,
+              projectID == nil || projectID == project.id else { throw CodingError.superseded }
+        let ticket = projectGeneration
+        let store = try await projectStore.decisions(for:project.id,dictionary:project.dictionary,global:globalDecisionStore)
+        let history = try await projectStore.recommendedBaseline(for:project.id,before:cutDate,
+            excluding:session.batchID,dictionary:session.dictionary)
+        if let history {
+            let baseline = try await projectStore.baseline(history,dictionary:session.dictionary)
+            guard coding.session === session, ticket == projectGeneration else { throw CodingError.superseded }
+            coding.diffSummary = try await session.compareBaseline(baseline)
+        }
+        let snapshot = try await session.checkpoint()
+        guard coding.session === session, ticket == projectGeneration else { throw CodingError.superseded }
+        let saved = try await projectStore.saveBatch(snapshot,to:project.id,expectedRevision:0,
+            cutDate:cutDate,label:label,baseline:history)
+        batchOwners[saved.id] = project.id
+        guard coding.session === session, ticket == projectGeneration else { throw CodingError.superseded }
+        selectedProject = project
+        projectDecisionStore = store
+        workbenchMode = saved.mode
+        await session.markSaved(revision:snapshot.editRevision)
+        try await refreshProjects()
+        notifyDecisionStoreChanged()
+    }
+
+    func saveActiveBatch(receipt:MedDRACore.ExportReceipt? = nil) async throws {
+        guard let batch = activeBatch, let session = coding.session, !isCodingLocked else { throw CodingError.superseded }
+        let snapshot = try await session.checkpoint()
+        let next = try await projectStore.saveBatch(snapshot,to:batch.projectID,
+            expectedRevision:batch.revision,receipt:receipt)
+        await session.markSaved(revision:snapshot.editRevision)
+        guard coding.session === session else { throw CodingError.superseded }
+        workbenchMode = next.mode
+        coding.hasUnsavedHumanEdits = await session.isDirty
+        try await refreshProjects()
+    }
+
+    func openBatch(_ record:StudyBatchRecord, original:URL? = nil) async throws {
+        guard let reader = activeReader, record.dictionary == activeIdentity, projectID == record.projectID
+        else { throw CodingError.invalidDecision("请先选择对应项目及批次使用的词典。") }
+        let ticket = projectGeneration
+        if let existing = taskShelf.files.first(where: {
+            if case .coding(let session) = $0.session { return session.batchID == record.id }
+            return false
+        }) {
+            try await restoreRecentSession(id:existing.id)
+        } else {
+            let session = try await projectStore.open(record,reader:reader)
+            if let baseline = try await projectStore.savedBaseline(for:record) {
+                _ = try await session.compareBaseline(baseline)
+            }
+            try await session.suggestBatch(store:decisionStore)
+            guard activeReader === reader, ticket == projectGeneration else { throw CodingError.superseded }
+            try installCoding(session,count:record.stats.uniqueTerms)
+            batchOwners[record.id] = record.projectID
+            workbenchMode = await session.mode
+            workbenchGroups = await session.consistency()
+            await coding.refreshFromSession(reader:reader)
+        }
+        if let original { try await bindOriginal(url:original) }
+        guard let session = coding.session, session.batchID == record.id else { throw CodingError.superseded }
+        workbenchMode = await session.mode
+        workbenchGroups = await session.consistency()
+        activeTab = .coding
+    }
+
+    func setWorkbenchMode(_ value:WorkbenchMode) async throws {
+        guard let session = coding.session, let revision = coding.revisionToken else { throw CodingError.superseded }
+        coding.cancelSuggestion()
+        try await session.switchMode(value,expected:revision)
+        guard coding.session === session else { throw CodingError.superseded }
+        workbenchMode = value
+        await coding.refreshTables()
+    }
+
+    func applyReview(ids:Set<ReviewRowID>,lltCode:UInt32?,note:String = "",expected:CodingRevision) async throws {
+        guard let session = coding.session, !isCodingLocked, expected == coding.revisionToken else { throw CodingError.superseded }
+        try await session.applyReview(ids:ids,lltCode:lltCode,note:note,expected:expected)
+        try await finishRowEdit(session)
+    }
+
+    func promoteDecisionToGlobal(_ value:SavedDecision,replacing existing:SavedDecision? = nil) async throws -> Promotion {
+        guard let store = projectDecisionStore, let reader = activeReader, !projectDictionaryMismatch else { throw CodingError.superseded }
+        let result = try await store.promoteDecisionToGlobal(value,replacing:existing,reader:reader)
+        notifyDecisionStoreChanged()
+        return result
+    }
+
+    func locateQuery(_ query:StudyQueryRecord,original:URL? = nil) async throws {
+        guard let batch = projectBatches.first(where:{ $0.id == query.batchID }) else { throw CodingError.superseded }
+        try await openBatch(batch,original:original)
+        pendingLocation = query
+        guard coding.session?.batchID == batch.id, coding.sheetTables.contains(where:{ $0.sheetName == query.sheetName &&
+            $0.rows.contains(where:{ $0.originalRowNumber == query.originalRowNumber }) }) else {
+            throw CodingError.invalidDecision("请重新关联该批次的原文件以定位质疑。")
+        }
+        coding.targetColumns[query.sheetName] = query.columnIndex
+        coding.selectedSheetName = query.sheetName
+        coding.showUniqueTerms = false
+        coding.tableFilters[query.sheetName] = nil
+        coding.tableSearch = ""
+        coding.triageFilter = .all
+        await coding.refreshTables()
+        coding.selectedOriginalRowBySheet[query.sheetName] = query.originalRowNumber
+        coding.rowScrollRequest = (query.sheetName,query.originalRowNumber,UUID())
+        pendingLocation = nil
+    }
+}
+
+private extension ProjectStore {
+    func recordsIfSelected(_ id:UUID?) throws -> [StudyBatchRecord] { try id.map { try records(for:$0) } ?? [] }
+    func queriesIfSelected(_ id:UUID?) throws -> [StudyQueryRecord] { try id.map { try queries(for:$0) } ?? [] }
+}
+
+extension AppState {
+    /// Shared entry for the project overview, temporary drop zone and confirmed mappings.
+    func importWorkbench(_ document:ListingDocument, columns:[ColumnOverride]? = nil,
+                         metadata:[ColumnReference]? = nil, groups:[ColumnReference:[Int]] = [:],
+                         mode:WorkbenchMode? = nil, cutDate:Date = Date(), label:String = "") async throws {
+        guard let reader = activeReader, !isSwitchingRelease, !projectDictionaryMismatch else {
+            throw CodingError.invalidDecision("请先载入项目绑定的词典。")
+        }
+        coding.cancelActiveImportOperation()
+        coding.cancelSuggestion()
+        let generation = coding.importGeneration, projectTicket = projectGeneration
+        let task = Task.detached(priority:.userInitiated) {
+            let targets = columns ?? document.defaultCodingSelection()
+            if targets.isEmpty, !document.defaultAuditSelection().isEmpty {
+                return try AuditEngine(document:document,reader:reader).session
+            }
+            guard !targets.isEmpty else { throw ListingError.invalidColumn("请选择需要处理的原话列。") }
+            let verified = try ListingParser.prepareSelection(document,sheetNames:Set(targets.map(\.sheetName)))
+            let listing = try ListingParser.extract(verified,columnOverrides:targets,selectedMetaColumns:metadata)
+            return try CodingSession(listing:listing,reader:reader,reviewBindings:groups)
+        }
+        let session = try await withTaskCancellationHandler(operation:{ try await task.value },onCancel:{ task.cancel() })
+        if let mode { try await session.switchMode(mode,expected:session.revisionToken) }
+        let count = await session.summary.totalTerms
+        try Task.checkCancellation()
+        guard projectGeneration == projectTicket, coding.importGeneration == generation, reader === activeReader else {
+            throw CodingError.superseded
+        }
+        try installCoding(session,count:count)
+        try await prepareImportedBatch(session,cutDate:cutDate,label:label)
+        guard coding.session === session else { throw CodingError.superseded }
+        activeTab = .coding
+        await runBatchSuggestions()
+    }
+
+    func workbenchCSV(queriesOnly:Bool = false, ids:Set<ReviewRowID>? = nil) async throws -> Data {
+        guard let session = coding.session, !isCodingLocked else { throw CodingError.superseded }
+        let engine = try await session.makeCodingAudit()
+        let data = try await engine.csv(ids:ids ?? Set(engine.rows.map(\.id)),queriesOnly:queriesOnly)
+        guard session === coding.session, !isCodingLocked else { throw CodingError.superseded }
+        return data
+    }
+
+    func recordQueryReply(_ query:StudyQueryRecord, note:String) async throws {
+        guard let session = coding.session, session.batchID == query.batchID, let token = coding.revisionToken else {
+            throw CodingError.superseded
+        }
+        try await session.recordReply(to:query.id,note:note,expected:token)
+        try await finishRowEdit(session)
+        if activeBatch != nil { try await saveActiveBatch() }
     }
 }

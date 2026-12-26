@@ -1,6 +1,6 @@
 import Foundation
 
-public enum CodingRisk: String, Sendable, CaseIterable {
+public enum CodingRisk: String, Codable, Sendable, CaseIterable {
     case p0 = "P0"
     case p1 = "P1"
     case p2 = "P2"
@@ -38,18 +38,19 @@ struct AuditField {
     }
 }
 
-public struct ReviewRowID: Hashable, Sendable {
-    public let batch: UUID, sheet: String, row: Int, group: String
+public struct ReviewRowID: Codable, Hashable, Sendable {
+    public let batch: UUID, sheet: String, row: Int, group: String, column: Int
+    public var key: OccurrenceKey { .init(sheet:sheet,column:column,row:row) }
 }
 
-public struct AuditFinding: Sendable, Equatable {
+public struct AuditFinding: Codable, Sendable, Equatable {
     public let risk: CodingRisk, reason: String
 }
 
-public struct AuditRow: Identifiable, Sendable {
+public struct AuditRow: Codable, Identifiable, Sendable {
     public let id: ReviewRowID, domain: CodingType, rawTerm: String
     public let submittedLLT: UInt32?, submittedPT: UInt32?
-    public let original: [String: String], findings: [AuditFinding]
+    public let original: [String: String], submittedFields: [String:String], findings: [AuditFinding]
     public let candidates: [MedDRATerm], pt: MedDRATerm?, soc: MedDRATerm?
     let context: [String: String]
     public var risk: CodingRisk { CodingRisk.allCases.first { r in findings.contains { $0.risk == r } } ?? .ok }
@@ -61,30 +62,14 @@ public struct ConsistencyGroup: Sendable {
     public let domain: CodingType, kind: Kind, ids: [ReviewRowID]
 }
 
-public struct AuditResolution: Sendable, Equatable {
-    public enum Kind:String,Sendable { case confirmed = "已确认原码", changed = "已调整", query = "待质疑" }
+public struct AuditResolution: Codable, Sendable, Equatable {
+    public enum Kind:String,Codable,Sendable { case confirmed = "已确认原码", changed = "已调整", query = "待质疑" }
     public let lltCode: UInt32?, kind:Kind, note: String
     public var query:Bool { kind == .query }
 }
 
-public actor AuditEngine {
-    public nonisolated let rows: [AuditRow]
-    public nonisolated let dictionary: DictionaryIdentity
-    public private(set) var resolutions = [ReviewRowID: AuditResolution]()
-    private let lookup: [ReviewRowID: Int], reader: Mdx2Reader
-    public private(set) var editRevision:UInt64 = 0
-    public private(set) var savedRevision:UInt64 = 0
-    public nonisolated let unsaved = UnsavedFlag()
-    public var isDirty:Bool { editRevision != savedRevision }
-    private func edited() {
-        editRevision &+= 1
-        unsaved.update(true)
-    }
-    private var history = [[(ReviewRowID, AuditResolution?)]]()
-
-    public init(document: ListingDocument, reader: Mdx2Reader, sheets: Set<String>? = nil) throws {
-        self.reader = reader
-        dictionary = .init(reader: reader)
+enum AuditCheck {
+    static func parse(document: ListingDocument, reader: Mdx2Reader, sheets: Set<String>?, batch:UUID) throws -> ([AuditRow],ListingExtraction) {
         let names = sheets ?? document.defaultAuditSelection()
         let verified = try ListingParser.prepareSelection(document, sheetNames: names)
         let selected = verified.summaries.filter { names.contains($0.name) }
@@ -105,7 +90,6 @@ public actor AuditEngine {
             try document.workbookData.map {
                 try XLSXParser.read($0, limits: document.limits, projection: projection, codingColumns: projection)
             } ?? document.sheets
-        let batch = UUID()
         let engine = SearchEngine(reader: reader)
         var result = [AuditRow]()
         for sheet in source where names.contains(sheet.summary.name) {
@@ -136,24 +120,30 @@ public actor AuditEngine {
                     guard !term.isEmpty || !values.isEmpty else { continue }
                     let context = ClinicalProjection(
                         metas.map { ($0.displayName, row.cells[$0.index] ?? "") }, domain: domain.rawValue)
-                    let id = ReviewRowID(batch: batch, sheet: sheet.summary.name, row: row.number, group: key)
+                    let id = ReviewRowID(batch: batch, sheet: sheet.summary.name, row: row.number, group: key, column:raw?.index ?? fields.first?.0.index ?? -1)
                     result.append(Self.check(id, domain, term, values, context.fields, engine))
                 }
             }
         }
-        rows = result
-        lookup = Dictionary(uniqueKeysWithValues: result.enumerated().map { ($1.id, $0) })
+        let focused = ListingDocument(sourceFilename:document.sourceFilename,
+            sheets:source.filter { names.contains($0.summary.name) },limits:document.limits,source:document.source)
+        var columns = focused.defaultCodingSelection()
+        for summary in focused.summaries where !columns.contains(where:{ $0.sheetName == summary.name }) {
+            for row in result where row.id.sheet == summary.name && row.id.column >= 0 {
+                guard !columns.contains(where:{ $0.sheetName == summary.name && $0.columnIndex == row.id.column }) else { continue }
+                columns.append(.init(sheetName:summary.name,columnIndex:row.id.column,codingType:row.domain))
+            }
+        }
+        return (result,try ListingParser.extract(focused,columnOverrides:columns))
     }
 
-    init(effective:[EffectiveOccurrence], reader:Mdx2Reader) throws {
-        self.reader = reader
-        dictionary = DictionaryIdentity(reader:reader)
-        let batch = UUID(), engine = SearchEngine(reader:reader)
+    static func coded(_ effective:[EffectiveOccurrence], reader:Mdx2Reader, batch:UUID) throws -> [AuditRow] {
+        let engine = SearchEngine(reader:reader)
         var result = [AuditRow]()
         for item in effective {
             try Task.checkCancellation()
             let o = item.occurrence, row = item.row, decision = item.decision
-            let id = ReviewRowID(batch:batch,sheet:o.sheet,row:o.row,group:"\(row.domain.rawValue).\(o.column)")
+            let id = ReviewRowID(batch:batch,sheet:o.sheet,row:o.row,group:"\(row.domain.rawValue).\(o.column)",column:o.column)
             var fields = [(String,AuditField,String)]()
             if row.status.exportable {
                 for (level,code) in [(TermLevel.llt,decision.lltCode),(.pt,decision.ptCode),(.soc,decision.primarySOCCode)] {
@@ -164,8 +154,58 @@ public actor AuditEngine {
             }
             result.append(Self.check(id,row.domain,row.rawTerm,fields,o.projection(for:row.domain).fields,engine))
         }
-        rows = result
-        lookup = Dictionary(uniqueKeysWithValues:result.enumerated().map { ($1.id,$0) })
+        return result
+    }
+
+    static func inspect(_ listing:ListingExtraction, reader:Mdx2Reader, batch:UUID, bindings explicit:[ColumnReference:[Int]] = [:], checkRows:Bool = true) throws -> ([AuditRow],[ColumnReference:[Int]]) {
+        let engine = SearchEngine(reader:reader)
+        var result = [AuditRow](), bindings = [ColumnReference:[Int]]()
+        guard Set(explicit.keys).isSubset(of:Set(listing.columnOverrides.map(\.reference))) else {
+            throw ListingError.invalidColumn("请核对原话列与原编码列的对应关系。")
+        }
+        for sheet in listing.sheetStore?.sheets ?? [] {
+            let targets = listing.columnOverrides.filter { $0.sheetName == sheet.sheetName }
+            let coded = sheet.columns.filter { !$0.isSensitive }.compactMap { c in
+                AuditField.parse(c.oid ?? c.title).map { (c,$0) }
+            }
+            for target in targets {
+                let column = sheet.columns[target.columnIndex]
+                let group = target.codingType.rawValue + (column.oid ?? column.title).filter(\.isNumber)
+                let mapped = explicit[target.reference]
+                let fields = coded.filter { field in
+                    if let mapped { return mapped.contains(field.0.index) }
+                    if targets.count == 1 { return field.1.prefix.isEmpty || field.1.prefix == group || field.1.prefix == target.codingType.rawValue }
+                    return field.1.prefix == group && targets.filter {
+                        $0.codingType.rawValue + (sheet.columns[$0.columnIndex].oid ?? "").filter(\.isNumber) == group
+                    }.count == 1
+                }
+                if let mapped, fields.count != mapped.count {
+                    throw ListingError.invalidColumn("原编码列重复、缺失或含隐私信息，请重新选择。")
+                }
+                guard !fields.isEmpty else { continue }
+                bindings[target.reference] = fields.map { $0.0.index }
+                guard checkRows, sheet.rows.contains(where:{ row in
+                    fields.contains { !row.cells[$0.0.index].trimmingCharacters(in:.whitespacesAndNewlines).isEmpty }
+                }) else { continue }
+                for row in sheet.rows {
+                    try Task.checkCancellation()
+                    let values = fields.compactMap { col, field -> (String,AuditField,String)? in
+                        let value = row.cells[col.index]
+                        guard !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return nil }
+                        return ("\(col.title)[\(col.index+1)]",field,value)
+                    }
+                    guard !values.isEmpty || row.termIDs[target.columnIndex] != nil else { continue }
+                    let id = ReviewRowID(batch:batch,sheet:sheet.sheetName,row:row.originalRowNumber,group:group,column:target.columnIndex)
+                    let meta = listing.selectedMetaColumns.filter { $0.sheetName == sheet.sheetName }.map {
+                        (sheet.columns[$0.columnIndex].title,row.cells[$0.columnIndex])
+                    }
+                    let context = ClinicalProjection(meta,domain:target.codingType.rawValue)
+                    let raw = fields.contains(where:{ $0.0.index == target.columnIndex }) ? "" : row.cells[target.columnIndex]
+                    result.append(check(id,target.codingType,raw,values,context.fields,engine))
+                }
+            }
+        }
+        return (result,bindings)
     }
 
     private static func check(
@@ -257,13 +297,20 @@ public actor AuditEngine {
             }
             return nil
         }
+        var fields = [String:String]()
+        for (_,field,value) in values where !field.reported {
+            let name = field.level == .llt ? "llt" : field.level == .pt ? "pt" : "soc"
+            let key = name + (field.code || value.allSatisfy(\.isNumber) ? "Code" : "Name")
+            fields[key] = fields[key].map { $0 + " / " + value } ?? value
+        }
         return AuditRow(
             id: id, domain: domain, rawTerm: raw, submittedLLT: submitted(.llt), submittedPT: submitted(.pt),
             original: Dictionary(uniqueKeysWithValues: values.map { ($0.0, $0.2) }),
-            findings: findings, candidates: llts, pt: pt, soc: soc, context: context)
+            submittedFields: fields, findings: findings, candidates: llts, pt: pt, soc: soc, context: context)
     }
 
-    public func consistency() -> [ConsistencyGroup] {
+    static func consistency(rows:[AuditRow], resolutions:[ReviewRowID:AuditResolution], reader:Mdx2Reader) -> [ConsistencyGroup] {
+        let lookup = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($1.id,$0) })
         struct Key: Hashable { let domain: CodingType, value: String }
         var byText = [Key: [(ReviewRowID, String)]]()
         var byCode = byText
@@ -288,59 +335,54 @@ public actor AuditEngine {
         return result.sorted { lookup[$0.ids[0]]! < lookup[$1.ids[0]]! }
     }
 
-    public func apply(ids: Set<ReviewRowID>, lltCode: UInt32?, note: String = "") throws {
-        let selected = ids.compactMap { lookup[$0].map { rows[$0] } }
-        guard !ids.isEmpty, selected.count == ids.count, Set(selected.map(\.domain)).count == 1 else {
-            throw CodingError.invalidTerm
-        }
-        if let lltCode { _ = try CodingSession.validatedCodes(llt: lltCode, pt: nil, reader: reader) }
-        var changes = [ReviewRowID:AuditResolution]()
-        for row in selected {
-            let original = lltCode != nil && lltCode == (row.submittedLLT ?? row.llt?.code)
-            if original && (row.llt?.code != lltCode || row.risk == .p0 || row.risk == .p1) {
-                throw CodingError.invalidDecision("原编码存在冲突，请改码或标记质疑。")
-            }
-            changes[row.id] = AuditResolution(lltCode:lltCode,kind:lltCode == nil ? .query : (original ? .confirmed : .changed),note:note)
-        }
-        try Task.checkCancellation()
-        history.append(ids.map { ($0, resolutions[$0]) })
-        resolutions.merge(changes) { _,new in new }
-        edited()
-    }
+}
 
-    public func clearResolution(id:ReviewRowID) {
-        guard let old = resolutions.removeValue(forKey:id) else { return }
-        history.append([(id,old)])
-        edited()
+/// Compatibility view of the same session. All decisions and undo history belong to CodingSession.
+public final class AuditEngine: Sendable {
+    public let session: CodingSession, rows: [AuditRow]
+    let reader: Mdx2Reader, lookup: [ReviewRowID:Int]
+    public var dictionary: DictionaryIdentity { session.dictionary }
+    public var unsaved: UnsavedFlag { session.unsaved }
+    public var editRevision: UInt64 { get async { await session.editRevision } }
+    public var savedRevision: UInt64 { get async { await session.savedRevision } }
+    public var isDirty: Bool { get async { await session.isDirty } }
+    public var resolutions: [ReviewRowID:AuditResolution] { get async { await session.reviewResolutions(rows) } }
+    init(session:CodingSession,rows:[AuditRow],reader:Mdx2Reader) {
+        self.session = session
+        self.rows = rows
+        self.reader = reader
+        lookup = Dictionary(uniqueKeysWithValues:rows.enumerated().map { ($1.id,$0) })
     }
-
-    public func undoResolution(id:ReviewRowID) {
-        guard let i = history.lastIndex(where:{ batch in batch.contains { $0.0 == id } }),
-              let j = history[i].firstIndex(where:{ $0.0 == id }) else { return }
-        resolutions[id] = history[i].remove(at:j).1
-        if history[i].isEmpty { history.remove(at:i) }
-        edited()
+    public convenience init(document: ListingDocument, reader:Mdx2Reader, sheets:Set<String>? = nil) throws {
+        let batch = UUID(), names = sheets ?? document.defaultAuditSelection()
+        let (rows,listing) = try AuditCheck.parse(document:document,reader:reader,sheets:names,batch:batch)
+        let session = try CodingSession(listing:listing,reader:reader,batchID:batch,reviewRows:rows)
+        self.init(session:session,rows:rows,reader:reader)
     }
+    public func consistency() async -> [ConsistencyGroup] {
+        AuditCheck.consistency(rows:rows,resolutions:await resolutions,reader:reader)
+    }
+    public func apply(ids:Set<ReviewRowID>,lltCode:UInt32?,note:String = "") async throws {
+        try await session.review(rows:ids.compactMap { lookup[$0].map { rows[$0] } }, count:ids.count, code:lltCode,note:note)
+    }
+    public func clearResolution(id:ReviewRowID) async { await session.clearReview(id) }
+    public func undoResolution(id:ReviewRowID) async { await session.undoReview(id) }
+    public func undo() async { try? await session.undoRowOverride() }
 
     public func proposeAI(rowID:ReviewRowID,client:LLMClient) async throws -> AIRecommendation? {
         guard let i = lookup[rowID], !rows[i].rawTerm.isEmpty else { throw CodingError.invalidTerm }
-        let row = rows[i], revision = editRevision
+        let row = rows[i], revision = await editRevision
         var options = SearchOptions()
         options.levels = [.llt]; options.includeSMQ = false
         let result = SearchEngine(reader:reader).search(row.rawTerm,options:options)
         guard result.compoundAlert == nil else { throw CodingError.invalidDecision("可能有多项事件，请核实是否需要拆分。") }
         let suggestion = try await client.recommend(rawTerm:row.rawTerm,domain:row.domain,hits:result.hits,reader:reader)
-        guard revision == editRevision else { throw CodingError.superseded }
+        guard revision == (await editRevision) else { throw CodingError.superseded }
         return suggestion
     }
 
-    public func undo() {
-        guard let batch = history.popLast() else { return }
-        for (id, old) in batch { resolutions[id] = old }
-        edited()
-    }
-
-    public func csv(ids: Set<ReviewRowID>, queriesOnly: Bool = false) throws -> Data {
+    public func csv(ids: Set<ReviewRowID>, queriesOnly: Bool = false) async throws -> Data {
+        let resolutions = await resolutions
         guard ids.allSatisfy({ lookup[$0] != nil }) else { throw CodingError.invalidTerm }
         var data = Data([0xef, 0xbb, 0xbf])
         let context = Array(ListingParser.clinicalColumns.dropFirst())
@@ -371,6 +413,7 @@ public actor AuditEngine {
 
 extension AuditEngine {
     public func saveDecision(id: ReviewRowID, to store: DecisionStore, rationale: String) async throws {
+        let resolutions = await resolutions
         guard let i = lookup[id], resolutions[id]?.query != true,
             let code = resolutions[id]?.lltCode ?? rows[i].llt?.code
         else { throw CodingError.invalidTerm }
@@ -378,18 +421,19 @@ extension AuditEngine {
             domain: rows[i].domain, rawTerm: rows[i].rawTerm, lltCode: code, rationale: rationale, reader: reader)
     }
 
-    public func export(to directory: URL, ids: Set<ReviewRowID>) throws {
+    public func export(to directory: URL, ids: Set<ReviewRowID>) async throws {
+        let revision = await editRevision
         let temp = directory.deletingLastPathComponent().appending(path: UUID().uuidString)
         let fm = FileManager.default
         try fm.createDirectory(at: temp, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: temp) }
-        try csv(ids: ids).write(to: temp.appending(path: "audit_report.csv"))
-        try csv(ids: ids, queriesOnly: true).write(to: temp.appending(path: "queries.csv"))
+        try await csv(ids: ids).write(to: temp.appending(path: "audit_report.csv"))
+        try await csv(ids: ids, queriesOnly: true).write(to: temp.appending(path: "queries.csv"))
         try Task.checkCancellation()
+        guard revision == (await editRevision) else { throw CodingError.superseded }
         try fm.moveItem(at: temp, to: directory)
         if ids == Set(rows.map(\.id)) {
-            savedRevision = editRevision
-            unsaved.update(false)
+            await session.markSaved(revision:revision)
         }
     }
 }

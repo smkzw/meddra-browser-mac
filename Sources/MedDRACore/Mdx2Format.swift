@@ -8,7 +8,7 @@ public enum MedDRAError: Error, Equatable {
 public enum TermLevel: UInt32, Codable, CaseIterable, Sendable {
     case soc, hlgt, hlt, pt, llt
 }
-public struct MedDRATerm: Identifiable, Sendable, Equatable {
+public struct MedDRATerm: Codable, Identifiable, Sendable, Equatable {
     public var id: String { "\(level.rawValue):\(code)" }
     public let code: UInt32
     public let level: TermLevel

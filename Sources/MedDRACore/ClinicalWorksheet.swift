@@ -80,6 +80,7 @@ struct ClinicalWorksheet {
   static let titles = ["LLT 编码", "LLT 名称", "PT 编码", "PT 名称", "主 SOC 编码", "主 SOC 名称"]
   static let oids = ["LLTCODE", "LLTTERM", "PTCODE", "PTTERM", "SOCCODE", "SOCTERM"]
   let table: SheetTableModel, values: [Int: [String]]
+  var review = false
   static func letters(_ n: Int) -> String {
     var i = n
     var result = ""
@@ -218,7 +219,7 @@ struct ClinicalWorksheet {
       var text = ""
       let fields =
         n == first
-        ? Self.titles : n == table.headerRows.dropFirst().first && !merged ? Self.oids : values[n]
+        ? (review ? Self.titles.map { "复核后 " + $0 } : Self.titles) : n == table.headerRows.dropFirst().first && !merged ? (review ? Self.oids.map { "REVIEW_" + $0 } : Self.oids) : values[n]
       for i in 0..<6 {
         let ref = Self.letters(right + i + 1) + String(n)
         let value = fields?[i] ?? ""

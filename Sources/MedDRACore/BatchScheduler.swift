@@ -172,18 +172,35 @@ struct BatchScheduler {
     return result
   }
   let width: Int, size: Int
+  private let lightStart: Bool, longLimit: Int
   var limit: Int, successes = 0
   init(model: String, policy: AIBatchPolicy = .init(), long: Bool = false) {
     let deepseek = model == "deepseek", flash = model == LLMPreset.cmsModel
-    width = min(4, max(2, policy.concurrency ?? (flash ? 4 : deepseek ? 2 : 3)))
+    width = min(4, max(2, policy.concurrency ?? (flash ? 4 : 3)))
     limit = width
-    let range = flash ? 6...8 : deepseek ? 15...20 : 12...15
-    size = long ? (flash ? 6 : 10) : min(range.upperBound, max(range.lowerBound, policy.batchSize ?? range.upperBound))
+    lightStart = deepseek
+    longLimit = flash || deepseek ? 6 : 10
+    let range = flash || deepseek ? 6...8 : 12...15
+    size = long ? longLimit : min(range.upperBound, max(range.lowerBound, policy.batchSize ?? (flash ? 6 : range.upperBound)))
   }
   func pack(_ items: [Item]) -> [Packet] {
-    stride(from: 0, to: items.count, by: size).map {
-      Packet(items: Array(items[$0..<min(items.count, $0 + size)]))
+    var remaining = items[...], packets = [Packet]()
+    if lightStart && items.count > 6 && items.first?.input.round == 1 {
+      // Stable IDs survive dispatch reordering. Prefer short, closed candidate sets once.
+      let easy = items.filter { !$0.input.candidates.isEmpty && $0.input.term.count <= 80 }
+        .sorted { $0.input.candidates.count < $1.input.candidates.count }
+      let first = Array((easy + items.filter { $0.input.candidates.isEmpty || $0.input.term.count > 80 }).prefix(6))
+      let ids = Set(first.map(\.key))
+      packets.append(Packet(items: first))
+      remaining = items.filter { !ids.contains($0.key) }[...]
     }
+    while !remaining.isEmpty {
+      let long = remaining.prefix(size).contains { $0.input.term.count > 80 }
+      let part = remaining.prefix(long ? min(longLimit, size) : size)
+      packets.append(Packet(items: Array(part)))
+      remaining = remaining.dropFirst(part.count)
+    }
+    return packets
   }
   mutating func delay(retry: Int) -> Double? {
     limit = max(1, limit / 2)

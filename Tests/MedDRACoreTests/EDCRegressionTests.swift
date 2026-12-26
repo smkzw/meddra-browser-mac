@@ -83,7 +83,12 @@ final class EDCRegressionTests: XCTestCase {
                     V24Tests.measure(table,filters:[.init(columnKey:"raw.0",selectedValues:values)],key:"term")
                 }
             }
+            let mode = await session.mode
+            let reviewed = await session.reviewRows.count
+            if i == 0 { XCTAssertEqual(mode,.coding) }
+            if i == 3 { XCTAssertEqual(mode,.review) }
             let excel = try await session.exportClinicalExcel(to:temp.appending(path:"test.xlsx"))
+            if mode == .review { XCTAssertEqual(excel.codedRows,0) }
             XCTAssertEqual(excel.sheetCount,tables.count)
             XCTAssertEqual(excel.codedRows+excel.blankRows,tables.flatMap(\.rows).count)
             _ = try await session.exportBundle(to: temp.appending(path: "bundle"), scope: .all)
@@ -111,7 +116,7 @@ final class EDCRegressionTests: XCTestCase {
             process.waitUntilExit()
             XCTAssertEqual(process.terminationStatus, 0, "workbook \(i)")
             print(
-                "EDC \(i) sheets=\(doc.summaries.count) coding=\(focus.codingCoreSheets.count) auditSheets=\(auditNames.count) positions=\(listing.occurrenceCount) audit=\(audit.rows.count) reconciliation=\(process.terminationStatus)"
+                "EDC \(i) sheets=\(doc.summaries.count) coding=\(focus.codingCoreSheets.count) auditSheets=\(auditNames.count) positions=\(listing.occurrenceCount) audit=\(audit.rows.count) mode=\(mode.rawValue) submitted=\(reviewed) reconciliation=\(process.terminationStatus)"
             )
         }
         XCTAssertEqual(total, 16642)
