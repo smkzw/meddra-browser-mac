@@ -17,7 +17,12 @@ public struct Clef2Stage1Judge: Stage1CandidateJudge {
     }
 
     private struct Reply: Decodable {
-        struct Answer: Decodable { let type: String, noul: Double }
+        struct Answer: Decodable {
+            let type: String
+            let noul, confidence: Double?
+            let choice: String?
+            let probabilities: [String:Double]?
+        }
         let answers: [String: Answer]
     }
 
@@ -28,14 +33,25 @@ public struct Clef2Stage1Judge: Stage1CandidateJudge {
             guard let candidate = item.candidates.first, !item.term.isEmpty,
                   sanitizedVerbatim(item.term) == item.term else { throw LLMClient.Failure.invalid }
             let id = "M\(index + 1)", text = item.term, domain = item.domain.rawValue
-            records.append(["id": id, "domain": domain, "verbatim": text,
-                            "candidate_llt": candidate.name, "candidate_pt": candidate.pt])
-            questions[id + "_valid"] = [
-                "type": "noul",
-                "instructions": "记录 \(id)：临床原话「\(text)」(\(domain)) 与唯一候选 LLT「\(candidate.name)」所属 PT「\(candidate.pt)」是否医学完全等价且无遗漏/否定/过度诊断？若含多个独立事件需拆分则必判 false。",
-                "criteria": ["true": "单一完整医学等价，可直接通过编码",
-                             "false": "否定/正常检查/过度诊断/不匹配/或含多个独立症状需拆分"]
-            ] as [String:Any]
+            records.append(["id": id, "domain": domain, "verbatim": text])
+            if item.candidates.count == 1 {
+                questions[id + "_valid"] = [
+                    "type": "noul",
+                    "instructions": "记录 \(id)：临床原话「\(text)」(\(domain)) 与唯一候选 LLT「\(candidate.name)」所属 PT「\(candidate.pt)」是否医学完全等价且无遗漏/否定/过度诊断？若含多个独立事件需拆分则必判 false。",
+                    "criteria": ["true": "单一完整医学等价，可直接通过编码",
+                                 "false": "否定/正常检查/过度诊断/不匹配/或含多个独立症状需拆分"]
+                ] as [String:Any]
+            } else {
+                var options = ["NONE":"没有完全等价的单一候选，含否定、复合、遗漏或推断"]
+                for (key, term) in zip(labels, item.candidates) {
+                    options[key] = "LLT \(term.name)（PT \(term.pt)）"
+                }
+                questions[id + "_choice"] = [
+                    "type": "choice",
+                    "instructions": "记录 \(id)：为原话「\(text)」(\(domain)) 选择完全等价的一个 LLT。保留部位、方向、程度与术后状态，不推断诊断。否定、多事件、缺乏依据或不确定选 NONE。",
+                    "criteria": options
+                ] as [String:Any]
+            }
             questions[id + "_split"] = [
                 "type": "noul",
                 "instructions": "记录 \(id)：原话「\(text)」是否包含两个及以上需要拆分为多个独立 MedDRA PT 的并列症状/事件？",
@@ -50,17 +66,39 @@ public struct Clef2Stage1Judge: Stage1CandidateJudge {
         return data
     }
 
+    private static let labels = ["A","B","C","D","E"]
+
     static func decode(_ data: Data, items: [JudgeItem]) throws -> [Judgement] {
+        guard BatchScheduler.duplicateIDs(data)?.isEmpty == true else { throw LLMClient.Failure.invalid }
         let answers = try JSONDecoder().decode(Reply.self, from: data).answers
         guard answers.count == 2 * items.count else { throw LLMClient.Failure.invalid }
         return try items.enumerated().map { index, item in
             let prefix = "M\(index + 1)_"
-            guard let valid = answers[prefix + "valid"], let split = answers[prefix + "split"],
-                  valid.type == "noul", split.type == "noul", (0...1).contains(valid.noul),
-                  (0...1).contains(split.noul), let candidate = item.candidates.first else { throw LLMClient.Failure.invalid }
-            return Judgement(id: item.id, scores: [candidate.code:valid.noul], confidence: valid.noul,
-                             margin: valid.noul - split.noul,
-                             advice: valid.noul >= 0.90 && split.noul <= 0.10 ? .accept : .review)
+            guard let split = answers[prefix+"split"], split.type == "noul",
+                  let p = split.noul, (0...1).contains(p), let first = item.candidates.first
+            else { throw LLMClient.Failure.invalid }
+            if item.candidates.count == 1 {
+                guard let valid = answers[prefix+"valid"], valid.type == "noul",
+                      let score = valid.noul, (0...1).contains(score) else { throw LLMClient.Failure.invalid }
+                return Judgement(id:item.id, scores:[first.code:score], confidence:score, margin:0,
+                                 advice:score >= 0.90 && p <= 0.10 ? .accept : .review, split:p)
+            }
+            let options = zip(labels,item.candidates).map { ($0,$1.code) }
+            guard let answer = answers[prefix+"choice"], answer.type == "choice",
+                  let winner = answer.choice, let score = answer.confidence, let probs = answer.probabilities,
+                  Set(probs.keys) == Set(options.map(\.0) + ["NONE"]), probs[winner] == score,
+                  probs.values.allSatisfy({ (0...1).contains($0) }), score == probs.values.max(),
+                  abs(probs.values.reduce(0,+) - 1) <= 0.001,
+                  Set(options.map(\.1)).count == options.count else { throw LLMClient.Failure.invalid }
+            // Compare the returned decimal values (including NONE), without rounding a near miss up.
+            let runnerUp = probs.values.sorted(by: >)[1]
+            guard let top = Decimal(string:String(score)), let second = Decimal(string:String(runnerUp))
+            else { throw LLMClient.Failure.invalid }
+            let gap = top - second
+            let pass = winner != "NONE" && score >= 0.90 && gap >= Decimal(80)/100 && p <= 0.10
+            let scores = Dictionary(uniqueKeysWithValues:options.map { ($1,probs[$0]!) })
+            return Judgement(id:item.id, scores:scores, confidence:score,
+                             margin:NSDecimalNumber(decimal:gap).doubleValue, advice:pass ? .accept : .review, split:p)
         }
     }
 

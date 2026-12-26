@@ -137,6 +137,7 @@ public actor CodingSession {
     private var counts = [CodingType:[CodingStatus:Int]]()
     private var projectKeys = Set<String>()
     private var savedMatches = [String:SavedDecision](), decisionConflicts = Set<String>()
+    private var reviewHolds = [String:String]()
     private var aiResults = [String:AIRecommendation]()
     private var requests = [String:Task<AIRecommendation?,Error>]()
     private var requestIDs = [String:UUID]()
@@ -663,6 +664,8 @@ extension CodingSession {
                 kind = .compound; risk = .p1; source = "可能有多项事件"
             } else if top?.matchChannel == .c0, top?.clinicalWarning?.type == .ambiguous {
                 kind = .ambiguous; source = "同名术语归属不同"
+            } else if let hold = reviewHolds[id] {
+                code = nil; kind = .ambiguous; risk = .p1; source = hold
             } else if let saved {
                 kind = .saved; code = saved.lltCode; state = .matched; source = projectKeys.contains(ListingTerm.key(saved.normalizedRawTerm,saved.domain)) ? "项目决策库" : "决策库"
             } else if let ai {
@@ -783,8 +786,8 @@ extension CodingSession {
               ClinicalLinguistics.compoundSegments(raw,reader:reader).isEmpty,
               !hits.contains(where:{ $0.clinicalWarning?.type == .crossSOC || ($0.term.code == llt.code && $0.clinicalWarning != nil) }),
               !hits.contains(where:{ $0.score >= 90 && $0.term.primarySOC != soc.code }) else { return false }
-        let direction = SearchEngine.direction(raw.lowercased())
-        if direction != 0 && [llt.zh,llt.en,pt.zh,pt.en].contains(where:{ SearchEngine.direction($0.lowercased()) == -direction }) { return false }
+        guard ClinicalLinguistics.preservesQualifiers(raw, llt:llt.zh, pt:pt.zh,
+                                                     english:[llt.en,pt.en]) else { return false }
         let name = llt.zh.isEmpty ? llt.en : llt.zh
         return !reader.table.ids("raw:"+name).compactMap { reader.term(at:Int($0)) }.contains {
             $0.level == .llt && $0.current && ($0.parentPT != pt.code || $0.primarySOC != soc.code)
@@ -901,51 +904,79 @@ extension CodingSession {
         }
         await flush(true)
         func elapsedMS() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
-        var triage = [(job:Job, question:JudgeItem)](), direct = [Job]()
-        for item in inputs {
+        struct Check: Sendable {
+            let job: Job, question: JudgeItem, hits: [SearchHit], origin: FastTriageEvidence.Origin
+        }
+        var triage = [Check](), keywords = [Check](), direct = [Job]()
+        func check(_ item:Job) -> Check? {
             guard let pipeline, pipeline.hasJudge, pipeline.stage2 === client, mode == .coding,
                   let term = termsByID[item.key], term.rawTerm == item.input.term,
-                  !item.input.candidates.isEmpty,
                   !term.occurrences.contains(where:{ submitted[OccurrenceKey($0)] != nil })
-            else { direct.append(item); continue }
-            let candidates = item.input.candidates.compactMap { triple -> Candidate? in
-                guard triple.count == 3, let code = UInt32(triple[0]) else { return nil }
+            else { return nil }
+            var source = item
+            var origin: FastTriageEvidence.Origin = item.input.round == 2 ? .keyword : .local
+            if item.input.candidates.isEmpty && pipeline.usesClef && item.input.round == 1 {
+                let hits = NarrativeRecall.hits(term.rawTerm,reader:reader)
+                source = Job(item.key,id:item.input.id,domain:item.input.domain,raw:term.rawTerm,
+                             decision:item.decision,hits:hits,reader:reader)
+                origin = .narrative
+            }
+            var seen = Set<UInt32>()
+            let candidates = source.input.candidates.compactMap { triple -> Candidate? in
+                guard triple.count == 3, let code = UInt32(triple[0]), seen.insert(code).inserted else { return nil }
                 return Candidate(code:code,name:triple[1],pt:triple[2])
             }
-            let question = JudgeItem(id:item.input.id,term:item.input.term,domain:term.codingType,candidates:candidates)
-            // Unusually long records bypass the small context judge, never truncate clinical text.
-            if pipeline.usesClef && ((try? Clef2Stage1Judge.body([question]).count) ?? Int.max) > 1250 {
-                direct.append(item)
-            } else {
-                triage.append((item,question))
-            }
+            guard !candidates.isEmpty else { return nil }
+            let question = JudgeItem(id:item.input.id,term:term.rawTerm,domain:term.codingType,
+                                     candidates:pipeline.usesClef ? Array(candidates.prefix(5)) : candidates)
+            if pipeline.usesClef && ((try? Clef2Stage1Judge.body([question]).count) ?? Int.max) > 1250 { return nil }
+            return Check(job:item,question:question,hits:source.hits,origin:origin)
+        }
+        for item in inputs {
+            try Task.checkCancellation()
+            if let entry = check(item) {
+                if entry.origin == .narrative { result.metrics.narrativeRecovered += 1 }
+                triage.append(entry)
+            } else { direct.append(item) }
         }
         queue = scheduler.pack(direct)
         enum Response {
             case packet(Packet, LLMClient.PacketResponse)
             case eligible(Packet)
-            case judged([Job], [String:TwoStageCodingOrchestrator.Choice]?)
+            case judged([Check], Int, [String:TwoStageCodingOrchestrator.Choice]?)
             case refresh
         }
         do {
             try await withThrowingTaskGroup(of:Response.self) { group in
                 var active = 0, stopped = false, waiting = 0, refreshing = false
                 var judging = false, cursor = 0
-                while !queue.isEmpty || active > 0 || waiting > 0 || judging || cursor < triage.count {
+                var sentFirst = Set<String>(), sentSecond = Set<String>()
+                while !queue.isEmpty || active > 0 || waiting > 0 || judging || cursor < triage.count || !keywords.isEmpty {
                     try Task.checkCancellation()
                     guard generation == ticket else { throw CodingError.superseded }
-                    if !judging, cursor < triage.count, let pipeline {
-                        let end = min(cursor + 12, triage.count)
-                        let batch = triage[cursor..<end]
-                        cursor = end
+                    let drain = active == 0 && waiting == 0 && queue.isEmpty
+                    if !judging, let pipeline, cursor < triage.count || keywords.count >= 12 || (drain && !keywords.isEmpty) {
+                        let batch: [Check]
+                        if cursor < triage.count {
+                            let end = min(cursor + 12, triage.count)
+                            batch = Array(triage[cursor..<end])
+                            cursor = end
+                            result.metrics.singleItems += batch.filter { $0.origin == .local && $0.question.candidates.count == 1 }.count
+                        } else {
+                            batch = Array(keywords.prefix(12))
+                            keywords.removeFirst(batch.count)
+                            result.metrics.keywordPackets += 1
+                            result.metrics.keywordItems += batch.count
+                        }
                         judging = true
                         result.metrics.stage1Packets += 1
                         result.metrics.stage1Items += batch.count
-                        if result.metrics.stage1StartMS == nil { result.metrics.stage1StartMS = elapsedMS() }
+                        let began = elapsedMS()
+                        if result.metrics.stage1StartMS == nil { result.metrics.stage1StartMS = began }
                         let dictionary = self.dictionary
                         group.addTask {
                             let choices = try await pipeline.selectPacket(batch.map(\.question), dictionary:dictionary)
-                            return .judged(batch.map(\.job), choices)
+                            return .judged(batch, began, choices)
                         }
                     }
                     while !queue.isEmpty && active < scheduler.limit {
@@ -957,8 +988,15 @@ extension CodingSession {
                         }
                         if pending.isEmpty { continue }
                         packet = Packet(items:pending,retry:packet.retry,fallback:packet.fallback)
-                        if packet.items[0].input.round == 1 { result.metrics.firstPackets += 1 }
-                        else { result.metrics.secondPackets += 1 }
+                        if packet.items[0].input.round == 1 {
+                            result.metrics.firstPackets += 1
+                            sentFirst.formUnion(pending.map(\.key))
+                            result.metrics.firstItems = sentFirst.count
+                        } else {
+                            result.metrics.secondPackets += 1
+                            sentSecond.formUnion(pending.map(\.key))
+                            result.metrics.secondItems = sentSecond.count
+                        }
                         if result.metrics.stage2StartMS == nil { result.metrics.stage2StartMS = elapsedMS() }
                         active += 1
                         result.metrics.peak = max(result.metrics.peak,active)
@@ -967,26 +1005,35 @@ extension CodingSession {
                             .packet(packet, await client.packet(prompt,ticket:epoch))
                         }
                     }
-                    if active == 0 && waiting == 0 && !judging { break }
+                    if active == 0 && waiting == 0 && !judging { continue }
                     guard let event = try await group.next() else { break }
                     try Task.checkCancellation()
                     guard ticket == generation else { throw CodingError.superseded }
                     let packet: Packet, response: LLMClient.PacketResponse
                     switch event {
-                    case .judged(let jobs, let choices):
+                    case .judged(let batch, let began, let choices):
                         judging = false
-                        result.metrics.stage1EndMS = elapsedMS()
+                        let end = elapsedMS()
+                        result.metrics.stage1EndMS = end
+                        if batch.first?.origin == .keyword { result.metrics.keywordJudgeMS += end - began }
+                        else { result.metrics.initialJudgeMS += end - began }
                         var remaining = [Job]()
-                        for item in jobs {
-                            let id = item.key
+                        for entry in batch {
+                            let item = entry.job, id = item.key
                             guard let choice = choices?[item.input.id], eligibleRows(id) > 0,
-                                  decisions[id] == item.decision, !decisionConflicts.contains(id),
+                                  decisions[id] == item.decision, !decisionConflicts.contains(id), reviewHolds[id] == nil,
+                                  let rank = entry.question.candidates.firstIndex(where:{ $0.code == choice.code }),
                                   let (term,_,_) = try? Self.validatedCodes(llt:choice.code,pt:nil,reader:reader)
                             else { remaining.append(item); continue }
-                            let ai = AIRecommendation(llt:term,confidence:choice.confidence,rationale:"",modelName:"快速初判",
-                                firstTokenMS:0,totalMS:0,recallWarning:false,fastPass:true)
-                            guard Self.safeAI(ai,raw:item.input.term,hits:item.hits,reader:reader) else {
-                                remaining.append(item); continue
+                            var ai = AIRecommendation(llt:term,confidence:choice.confidence,rationale:"",modelName:"快速初判",
+                                firstTokenMS:0,totalMS:end-began,recallWarning:false,fastPass:true)
+                            let raw = entry.question.term
+                            guard Self.safeAI(ai,raw:raw,hits:entry.hits,reader:reader),
+                                  Self.safeAI(ai,raw:raw,hits:suggestions[id]?.hits ?? [],reader:reader)
+                            else { remaining.append(item); continue }
+                            if let split = choice.split {
+                                ai.fastEvidence = FastTriageEvidence(origin:entry.origin,rank:rank+1,
+                                    candidateCount:entry.question.candidates.count,margin:choice.margin,split:split)
                             }
                             filled += eligibleRows(id)
                             aiResults[id] = ai
@@ -997,10 +1044,15 @@ extension CodingSession {
                         if choices == nil {
                             result.metrics.stage1Fallback = true
                             remaining.append(contentsOf:triage[cursor...].map(\.job))
+                            remaining.append(contentsOf:keywords.map(\.job))
+                            keywords.removeAll()
                             cursor = triage.count
                         }
                         if stopped { result.skippedIDs.append(contentsOf:remaining.map(\.key)) }
-                        else { queue.append(contentsOf:scheduler.pack(remaining)) }
+                        else {
+                            queue.insert(contentsOf:scheduler.pack(remaining.filter { $0.input.round == 2 }), at:0)
+                            queue.append(contentsOf:scheduler.pack(remaining.filter { $0.input.round == 1 }))
+                        }
                         if !deltas.isEmpty { await flush(true) }
                         continue
                     case .refresh:
@@ -1060,6 +1112,13 @@ extension CodingSession {
                         let id = item.key, input = item.input, count = eligibleRows(id)
                         guard count > 0, decisions[id] == item.decision else { result.skippedIDs.append(id); continue }
                         guard let a = answers[input.id] else { bad.append(item); continue }
+                        if let reason = a.hold {
+                            reviewHolds[id] = reason
+                            deltas.append(updateRow(id))
+                            result.metrics.manualHolds += 1
+                            result.skippedIDs.append(id)
+                            continue
+                        }
                         if a.lltCode == nil && a.keyword == nil { result.skippedIDs.append(id); continue }
                         if let keyword = a.keyword {
                             guard !stopped, input.round == 1 else { result.skippedIDs.append(id); continue }
@@ -1069,7 +1128,9 @@ extension CodingSession {
                             let next = Job(id,id:input.id,domain:input.domain,raw:input.term,decision:item.decision,
                                            hits:recall.hits,reader:reader,round:2)
                             guard recall.compoundAlert == nil, !next.input.candidates.isEmpty else { result.skippedIDs.append(id); continue }
-                            second.append(next)
+                            if pipeline?.usesClef == true, !result.metrics.stage1Fallback, let entry = check(next) {
+                                keywords.append(entry)
+                            } else { second.append(next) }
                             continue
                         }
                         guard let code = a.lltCode, input.candidates.contains(where: { $0.first == code }),

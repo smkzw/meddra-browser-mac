@@ -148,3 +148,23 @@ public enum ClinicalLinguistics {
         return d[(m+1)*(n+2)+(n+1)]
     }
 }
+
+extension ClinicalLinguistics {
+    /// A valid dictionary path alone cannot establish an abnormal result or a more specific finding.
+    static func preservesQualifiers(_ raw: String, llt: String, pt: String, english: [String]) -> Bool {
+        let text = normalize(raw), names = ([llt,pt] + english).map { normalize($0) }
+        let direction = SearchEngine.direction(text)
+        if direction != 0 {
+            let directions = names.map(SearchEngine.direction)
+            guard !directions.contains(-direction), directions.contains(direction),
+                  !llt.contains("阳性"), !llt.contains("阴性") else { return false }
+        }
+        guard !text.hasPrefix("无"), !text.contains("术后无") else { return false }
+        for qualifier in ["术后","加重","阳性","阴性","左侧","右侧","双侧","绝对计数","百分比"] {
+            if text.contains(qualifier) && !llt.contains(qualifier) && !pt.contains(qualifier) { return false }
+        }
+        if llt.contains("绝对计数") && !text.contains("绝对") && !text.contains("#") { return false }
+        if llt.contains("百分比") && !text.contains("百分") && !text.contains("%") { return false }
+        return true
+    }
+}

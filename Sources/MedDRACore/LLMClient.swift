@@ -1,6 +1,13 @@
 import Foundation
 
+public struct FastTriageEvidence: Sendable {
+  public enum Origin: String, Sendable { case local, narrative, keyword }
+  public let origin: Origin, rank, candidateCount: Int
+  public let margin: Double?, split: Double
+}
+
 public struct AIRecommendation: Sendable {
+  public internal(set) var fastEvidence: FastTriageEvidence? = nil
   public let llt: MedDRATerm, confidence: Double, rationale: String, modelName: String
   public let firstTokenMS: Int, totalMS: Int
   let recallWarning: Bool

@@ -9,7 +9,9 @@ public struct JudgeItem: Sendable {
 public enum Advice: Sendable { case accept, review, abstain }
 public struct Judgement: Sendable {
     public let id: String, scores: [UInt32:Double], confidence, margin: Double, advice: Advice
-    public init(id:String, scores:[UInt32:Double], confidence:Double, margin:Double, advice:Advice) {
+    let split: Double?
+    public init(id:String, scores:[UInt32:Double], confidence:Double, margin:Double, advice:Advice, split:Double? = nil) {
+        self.split = split
         self.id = id
         self.scores = scores
         self.confidence = confidence
@@ -68,6 +70,8 @@ public struct TwoStageCodingOrchestrator: Sendable {
     struct Choice: Sendable {
         let code: UInt32
         let confidence: Double
+        var margin: Double? = nil
+        var split: Double? = nil
     }
 
     // nil signals an unavailable judge. Stop probing it for the rest of this batch.
@@ -97,8 +101,10 @@ public struct TwoStageCodingOrchestrator: Sendable {
         if usesClef {
             var accepted = [String:Choice]()
             for (item, answer) in zip(items, answers) where answer.advice == .accept {
-                guard let candidate = item.candidates.first, item.id == answer.id else { return nil }
-                accepted[item.id] = Choice(code:candidate.code, confidence:answer.confidence)
+                guard item.id == answer.id, let selected = answer.scores.first(where: { $0.value == answer.confidence }),
+                      item.candidates.prefix(5).contains(where: { $0.code == selected.key }) else { return nil }
+                accepted[item.id] = Choice(code:selected.key, confidence:answer.confidence,
+                                           margin:item.candidates.count > 1 ? answer.margin : nil, split:answer.split)
             }
             return accepted
         }
