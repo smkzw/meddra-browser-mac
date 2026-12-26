@@ -327,10 +327,13 @@ struct AuditTableRepresentable: NSViewRepresentable {
 
         func syncSelection(selectedID: ReviewRowID?, in table: NSTableView) {
             let target: IndexSet
+            let targetRow: Int?
             if let id = selectedID, let idx = rows.firstIndex(where: { $0.id == id }) {
                 target = IndexSet(integer: idx)
+                targetRow = idx
             } else {
                 target = IndexSet()
+                targetRow = nil
             }
             let previous = table.selectedRowIndexes
             guard previous != target else { return }
@@ -341,6 +344,12 @@ struct AuditTableRepresentable: NSViewRepresentable {
             let changed = previous.symmetricDifference(target).filteredIndexSet { $0 < table.numberOfRows }
             if !changed.isEmpty {
                 table.reloadData(forRowIndexes: changed, columnIndexes: IndexSet(integersIn: 0..<table.numberOfColumns))
+            }
+            if let targetRow {
+                table.scrollRowToVisible(targetRow)
+                if let rv = table.rowView(atRow: targetRow, makeIfNecessary: false) as? MedDRATableRowView {
+                    rv.triggerLocatePulse(severity: rows[targetRow].risk == .ok ? .p2 : .p1)
+                }
             }
         }
 
@@ -384,7 +393,7 @@ struct AuditTableRepresentable: NSViewRepresentable {
                 } else {
                     let s = pal.nsSemantic(item.risk.severity)
                     v.box.isHidden = false
-                    v.label.stringValue = item.risk.rawValue
+                    v.label.stringValue = item.risk.shortClinicalLabelZh
                     v.label.textColor = s.fg
                     v.box.layer?.backgroundColor = s.bg.cgColor
                     v.box.layer?.borderColor = s.border.cgColor
@@ -396,7 +405,7 @@ struct AuditTableRepresentable: NSViewRepresentable {
                 v.identifier = id
                 v.top.stringValue = item.rawTerm.isEmpty ? "（无原话）" : item.rawTerm
                 v.top.textColor = item.rawTerm.isEmpty ? subColor : pal.nsInkPrimary
-                v.bottom.stringValue = "\(item.domain.shortBadge) · \(item.id.sheet) 第 \(item.id.row) 行"
+                v.bottom.stringValue = "\(item.domain.chineseShortName) · \(item.id.sheet) 第 \(item.id.row) 行"
                 v.bottom.textColor = subColor
                 return v
 

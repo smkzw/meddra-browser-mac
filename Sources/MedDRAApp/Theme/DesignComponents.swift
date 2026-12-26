@@ -253,6 +253,8 @@ struct DiagnosticBanner: View {
     let title: String
     let detail: String
     let severity: SeverityLevel
+    var actionTitle: String? = nil
+    var onAction: (() -> Void)? = nil
     var onCopy: (() -> Void)? = nil
     let onDismiss: () -> Void
 
@@ -271,6 +273,9 @@ struct DiagnosticBanner: View {
                     .foregroundStyle(style.fg)
                     .lineLimit(1)
                 Spacer()
+                if let actionTitle, let onAction {
+                    SecondaryActionButton(title: actionTitle, compact: true, tint: style.fg, action: onAction)
+                }
                 GhostActionButton(expanded ? "收起详情" : "查看详情", tint: style.fg) {
                     withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() }
                 }

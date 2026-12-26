@@ -43,13 +43,12 @@ enum TermLanguage: String, CaseIterable, Codable, Identifiable {
 enum WorkspaceTab: String, CaseIterable, Identifiable {
     case search, quickCode, coding, audit, decisions, settings
     var id: String { rawValue }
-    static var primaryTabs: [WorkspaceTab] { [.search, .quickCode, .coding, .audit, .decisions] }
+    static var primaryTabs: [WorkspaceTab] { [.search, .quickCode, .coding, .decisions] }
     var labelZh: String {
         switch self {
-        case .search: return "查阅"
+        case .search: return "词典查阅"
         case .quickCode: return "快捷编码"
-        case .coding: return "批量编码"
-        case .audit: return "编码审核"
+        case .coding, .audit: return "项目工作台"
         case .decisions: return "决策库"
         case .settings: return "设置"
         }
@@ -58,8 +57,7 @@ enum WorkspaceTab: String, CaseIterable, Identifiable {
         switch self {
         case .search: return "magnifyingglass"
         case .quickCode: return "bolt.fill"
-        case .coding: return "tablecells"
-        case .audit: return "checkmark.shield"
+        case .coding, .audit: return "tablecells"
         case .decisions: return "bookmark.square"
         case .settings: return "gearshape"
         }
@@ -69,9 +67,53 @@ enum WorkspaceTab: String, CaseIterable, Identifiable {
         case .search: return "⌘1"
         case .quickCode: return "⌘2"
         case .coding: return "⌘3"
-        case .audit: return "⌘4"
-        case .decisions: return "⌘5"
-        case .settings: return "⌘6"
+        case .decisions: return "⌘4"
+        case .settings: return "⌘,"
+        case .audit: return ""
+        }
+    }
+}
+
+enum ProjectOverviewTab: String, CaseIterable, Identifiable {
+    case batches, queries, exports
+    var id: String { rawValue }
+    var labelZh: String {
+        switch self {
+        case .batches: return "切库批次"
+        case .queries: return "项目质疑台账"
+        case .exports: return "导出历史"
+        }
+    }
+}
+
+enum DecisionLibraryScope: String, CaseIterable, Identifiable {
+    case project, global
+    var id: String { rawValue }
+}
+
+enum ReviewTriageFilter: String, CaseIterable, Identifiable {
+    case all, consistent, needsReview, query, resolved
+    var id: String { rawValue }
+    var labelZh: String {
+        switch self {
+        case .all: return "全部"
+        case .consistent: return "核查一致"
+        case .needsReview: return "建议复核"
+        case .query: return "待质疑"
+        case .resolved: return "已处置"
+        }
+    }
+}
+
+enum ReviewSeveritySubFilter: String, CaseIterable, Identifiable {
+    case all, critical, major, minor
+    var id: String { rawValue }
+    var labelZh: String {
+        switch self {
+        case .all: return "全部建议"
+        case .critical: return "严重异常（错码/非现行）"
+        case .major: return "重点复核（语义/漏拆）"
+        case .minor: return "一般提示（歧义/仅PT）"
         }
     }
 }
@@ -115,6 +157,7 @@ enum CodingStatusGroupFilter: String, CaseIterable, Identifiable {
 enum CodingTriageFilter: String, CaseIterable, Identifiable {
     case all
     case localConfirmed
+    case fastPass
     case aiAssisted
     case manualAttention
     case manualAdjusted
@@ -128,12 +171,13 @@ enum CodingTriageFilter: String, CaseIterable, Identifiable {
         switch self {
         case .all: return "全部"
         case .localConfirmed: return "免 AI · 本地确定"
+        case .fastPass: return "快速初判"
         case .aiAssisted: return "AI 辅助辨析"
         case .manualAttention: return "需人工关注 / 质疑"
         case .manualAdjusted: return "已人工确认"
         case .aiPendingOnly: return "待 AI 辨析"
         case .aiMatchedOnly: return "AI 已确定"
-        case .aiSuggestionOnly: return "AI 待人工复核"
+        case .aiSuggestionOnly: return "建议复核"
         }
     }
 
@@ -141,6 +185,7 @@ enum CodingTriageFilter: String, CaseIterable, Identifiable {
         switch self {
         case .all: return []
         case .localConfirmed: return [.localConfirmed]
+        case .fastPass: return [.aiMatched]
         case .aiAssisted: return [.aiPending, .aiMatched, .aiSuggestion]
         case .manualAttention: return [.manualAttention]
         case .manualAdjusted: return [.manualAdjusted]
@@ -177,10 +222,10 @@ enum AuditRiskFilter: String, CaseIterable, Identifiable {
         switch self {
         case .all: return "全部"
         case .actionable: return "需处理"
-        case .p0: return "P0 错码·非现行"
-        case .p1: return "P1 语义·漏拆"
-        case .p2: return "P2 歧义·仅PT"
-        case .ok: return "通过"
+        case .p0: return "严重异常（错码/非现行）"
+        case .p1: return "重点复核（语义/漏拆）"
+        case .p2: return "一般提示（歧义/仅PT）"
+        case .ok: return "核查一致"
         }
     }
 }

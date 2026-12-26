@@ -1794,6 +1794,334 @@ final class ContrastAuditTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(host.bounds.height, 680, accuracy: 0.5)
     }
+
+    // MARK: - v2.5 Twin-Unified Architecture, Project Workbench, Layered Decisions & COPY-02/ERR-01
+
+    @MainActor
+    func testV25Unified4Plus1NavAndProjectSwitcherContrast() async throws {
+        XCTAssertEqual(WorkspaceTab.primaryTabs, [.search, .quickCode, .coding, .decisions])
+        XCTAssertEqual(WorkspaceTab.search.shortcutLabel, "⌘1")
+        XCTAssertEqual(WorkspaceTab.quickCode.shortcutLabel, "⌘2")
+        XCTAssertEqual(WorkspaceTab.coding.shortcutLabel, "⌘3")
+        XCTAssertEqual(WorkspaceTab.decisions.shortcutLabel, "⌘4")
+        XCTAssertEqual(WorkspaceTab.settings.shortcutLabel, "⌘,")
+
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reader = try makeBlindFixReader(in: dir)
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir.appending(path: "cache"))
+        let scanned = try DictionaryDiscovery.scan(roots: [dir])
+        app.releases = scanned.releases
+        if let release = scanned.releases.first {
+            app.selectRelease(release)
+            await app.buildTask?.value
+        }
+        let id = DictionaryIdentity(reader: reader)
+        let proj = StudyProject(studyCode: "SYN-NAV-01", name: "导航测试项目", dictionary: id)
+        let saved = try await app.saveProject(proj)
+        try await app.selectProject(saved)
+
+        for scheme in [ColorScheme.light, .dark] {
+            let p = AppPalette(scheme: scheme)
+            let sidebar = NSHostingView(
+                rootView: SidebarView(appState: app)
+                    .environment(\.palette, p)
+                    .environment(\.colorScheme, scheme)
+                    .frame(width: AppPalette.sidebarWidth, height: 780)
+            )
+            sidebar.frame = NSRect(x: 0, y: 0, width: AppPalette.sidebarWidth, height: 780)
+            sidebar.layoutSubtreeIfNeeded()
+            XCTAssertEqual(sidebar.bounds.width, AppPalette.sidebarWidth, accuracy: 0.5)
+
+            // Active switcher title/subtitle contrast against surface
+            let surface = NSColor(p.dataSurface)
+            XCTAssertGreaterThanOrEqual(contrastRatio(p.nsInkPrimary, over: surface), 4.5)
+            XCTAssertGreaterThanOrEqual(contrastRatio(p.nsInkMuted, over: surface), 4.5)
+        }
+        XCTAssertFalse(app.projectDictionaryMismatch)
+    }
+
+    @MainActor
+    func testV25ProjectOverviewStatsSaveFailureAndQueryLocate() async throws {
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reader = try makeBlindFixReader(in: dir)
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir.appending(path: "cache"))
+        let scanned = try DictionaryDiscovery.scan(roots: [dir])
+        app.releases = scanned.releases
+        if let release = scanned.releases.first {
+            app.selectRelease(release)
+            await app.buildTask?.value
+        }
+        let project = StudyProject(studyCode: "SYN-OV-01", name: "总览测试项目", dictionary: DictionaryIdentity(reader: reader), indication: "特应性皮炎", phaseNotes: "III期")
+        let saved = try await app.saveProject(project)
+        try await app.selectProject(saved)
+
+        // Import synthetic CSV into project & verify distinct stats
+        let csvURL = dir.appending(path: "SYN-OV-01.csv")
+        let csv = [
+            "SUBJID,VISIT,AETERM,LLTCODE,LLTTERM,PTCODE,PTTERM",
+            "S001,V1,头痛,10019211,头痛,10019211,头痛",
+            "S002,V1,头痛,10033511,偏头痛,10033511,偏头痛",
+            "S003,V2,发热,10037660,发热,10037660,发热"
+        ].joined(separator: "\n")
+        try csv.write(to: csvURL, atomically: true, encoding: .utf8)
+        let doc = try ListingParser.parse(url: csvURL)
+        try await app.importWorkbench(doc, mode: .review, label: "2026-04-01 期中切库")
+        try await app.saveActiveBatch()
+
+        XCTAssertEqual(app.projectBatches.count, 1)
+        let batch = try XCTUnwrap(app.projectBatches.first)
+        XCTAssertEqual(batch.stats.rows, 3)
+        XCTAssertEqual(batch.stats.positions, 3)
+        XCTAssertEqual(batch.stats.uniqueTerms, 2) // 头痛 & 发热 are 2 unique terms vs 3 physical rows
+
+        // Raise a query and verify locateProjectQuery sets scroll + pulse requests
+        let sub = try XCTUnwrap(app.coding.sheetTables.flatMap(\.rows).compactMap(\.submitted).first)
+        let token = try XCTUnwrap(app.coding.revisionToken)
+        try await app.applyReview(ids: [sub.id], lltCode: nil, note: "请核实原话", expected: token)
+        try await app.saveActiveBatch()
+        let query = try XCTUnwrap(app.projectQueries.first)
+        await app.locateProjectQuery(query)
+        XCTAssertFalse(app.showingProjectOverview)
+        XCTAssertEqual(app.coding.rowScrollRequest?.sheetName, query.sheetName)
+        XCTAssertEqual(app.coding.rowScrollRequest?.originalRowNumber, query.originalRowNumber)
+        XCTAssertEqual(app.coding.rowPulseRequest?.originalRowNumber, query.originalRowNumber)
+
+        // Missing original binds recovery banner cleanly without dropping session
+        let activeSession = app.coding.session
+        app.handleBatchSaveFailure(CodingError.invalidDraft("模拟磁盘保存失败"))
+        XCTAssertTrue(app.coding.session === activeSession, "Save failure must keep active session")
+        XCTAssertNotNil(app.coding.diagnosticBanner)
+
+        for scheme in [ColorScheme.light, .dark] {
+            let host = NSHostingView(
+                rootView: ProjectOverviewView(appState: app, project: saved)
+                    .environment(\.palette, AppPalette(scheme: scheme))
+                    .environment(\.colorScheme, scheme)
+                    .frame(width: 1120, height: 760)
+            )
+            host.frame = NSRect(x: 0, y: 0, width: 1120, height: 760)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.width, 1120, accuracy: 0.5)
+        }
+    }
+
+    @MainActor
+    func testV25UnifiedWorkbenchReviewTableConsistencyDrawerAndCopy02() async throws {
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reader = try makeBlindFixReader(in: dir)
+
+        let csvURL = dir.appending(path: "review-consistency.csv")
+        let csv = [
+            "SUBJID,VISIT,AETERM,LLTCODE,LLTTERM,PTCODE,PTTERM",
+            "S001,V1,头痛,10019211,头痛,10019211,头痛",
+            "S002,V1,头痛,10033511,偏头痛,10033511,偏头痛",
+            "S003,V2,发热,10037660,发热,10037660,发热",
+            "S004,V2,恶心,10037660,发热,10037660,发热",
+            "S005,V3,偏头痛,99999999,无效代码,10033511,偏头痛"
+        ].joined(separator: "\n")
+        try csv.write(to: csvURL, atomically: true, encoding: .utf8)
+        let doc = try ListingParser.parse(url: csvURL)
+        let verified = try ListingParser.prepareSelection(doc, sheetNames: Set(doc.defaultCodingSelection().map(\.sheetName)))
+        let listing = try ListingParser.extract(verified, columnOverrides: doc.defaultCodingSelection(), selectedMetaColumns: doc.suggestedMetaColumns)
+        let session = try CodingSession(listing: listing, reader: reader)
+        try await session.switchMode(.review, expected: session.revisionToken)
+        let tables = await session.sheetTables()
+        let table = try XCTUnwrap(tables.first)
+        XCTAssertTrue(SheetTableModel.reviewKeys.contains("submitted.lltCode"))
+        XCTAssertTrue(SheetTableModel.reviewKeys.contains("findings"))
+
+        let groups = await session.consistency()
+        let submittedRows = table.rows.compactMap(\.submitted)
+        if let diffTerms = groups.first(where: { (g: ConsistencyGroup) in g.kind == .differentTerms }) {
+            let pres = AuditConsistencyGroupPresentation.make(group: diffTerms, rows: submittedRows, resolutions: [:], reader: reader, language: .zh)
+            XCTAssertFalse(pres.allowsUnify, "同码异词 must never allow auto-unify")
+        }
+        if let diffCodes = groups.first(where: { (g: ConsistencyGroup) in g.kind == .differentCodes }) {
+            let pres = AuditConsistencyGroupPresentation.make(group: diffCodes, rows: submittedRows, resolutions: [:], reader: reader, language: .zh)
+            XCTAssertTrue(pres.allowsUnify)
+            XCTAssertGreaterThanOrEqual(pres.unifyCandidateCodes.count, 2)
+        }
+
+        // Verify DualFrozenCodingTableRepresentable review context menu autoenablesItems == false and blocks confirm on P0/P1
+        let parent = DualFrozenCodingTableRepresentable(
+            table: table,
+            visibleRowIndices: Array(table.rows.indices),
+            tableRevision: 1,
+            filters: [],
+            sort: .original,
+            hiddenColumnIndices: [],
+            savedColumnWidths: [:],
+            occurrenceCountByTerm: [:],
+            freezeCodingColumns: true,
+            expandCodingColumns: false,
+            compactRowDensity: false,
+            frozenPaneWidth: 420,
+            selectedOriginalRow: table.rows.first?.originalRowNumber,
+            selectedOriginalRows: [],
+            scrollRequestNonce: nil,
+            scrollRequestRowNumber: nil,
+            pendingFilterPopoverColumnKey: nil,
+            language: .zh,
+            palette: AppPalette(scheme: .light),
+            isLocked: false,
+            workbenchMode: .review,
+            onSelectRow: { _, _ in },
+            onMultiSelectRows: { _ in },
+            onClickLLT: { _, _ in },
+            onDoubleClickLLT: { _, _ in },
+            onCopyText: { _, _ in },
+            onCycleSort: { _ in },
+            onSetSort: { _, _ in },
+            onApplyFilter: { _, _ in },
+            onClearPendingFilterPopover: {},
+            onClearRowScrollRequest: {},
+            onFrozenWidthChange: { _ in },
+            onFreezeWidthReset: {},
+            onSaveColumnWidth: { _, _ in },
+            onFilterSameVerbatim: { _ in },
+            onLocateInUniqueView: { _ in },
+            onAcceptDisplayed: { _, _ in },
+            onRecodeRow: { _, _, _ in },
+            onRequestAI: { _ in },
+            onQueryRow: { _, _ in },
+            onIgnoreRow: { _, _ in },
+            onClearDecisionRow: { _, _ in },
+            onSaveDecision: { _ in },
+            onLocateInTree: { _ in }
+        )
+        let container = DualFrozenContainerView(frame: NSRect(x: 0, y: 0, width: 1148, height: 500))
+        let coord = parent.makeCoordinator()
+        coord.container = container
+        container.leftTableView.delegate = coord
+        container.leftTableView.dataSource = coord
+        container.leftTableView.coordinator = coord
+        container.rightTableView.delegate = coord
+        container.rightTableView.dataSource = coord
+        container.rightTableView.coordinator = coord
+        coord.applyAppearance(palette: parent.palette)
+        coord.syncData(from: parent)
+        if let invalidIdx = table.rows.firstIndex(where: { $0.submitted?.risk == .p0 || $0.submitted?.risk == .p1 }) {
+            let menu = coord.buildContextMenu(forVisibleRow: invalidIdx, clickedTable: container.leftTableView, clickedColumnIndex: 0)
+            XCTAssertNotNil(menu)
+            XCTAssertFalse(menu?.autoenablesItems ?? true)
+            let confirmItem = menu?.items.first { $0.title == "确认原编码" }
+            XCTAssertNotNil(confirmItem)
+            XCTAssertFalse(confirmItem?.isEnabled ?? true, "确认原编码 must be disabled for P0/P1 review rows")
+        }
+
+        // COPY-02 zero-jargon checks across localization helpers
+        let banned = ["JEV", "Stage-", "Batch", "Token", "Spark", "副出口", "AND / OR / NOT"]
+        var samples = [String]()
+        samples.append(contentsOf: MatchChannel.allCases.map(\.labelZh))
+        samples.append(contentsOf: CodingRisk.allCases.map(\.shortClinicalLabelZh))
+        samples.append(contentsOf: CodingRisk.allCases.map(\.labelZh))
+        samples.append(contentsOf: BooleanOperator.uiCases.map(\.labelZh))
+        samples.append(contentsOf: CodingType.allCases.map(\.chineseShortName))
+        samples.append(contentsOf: ReviewTriageFilter.allCases.map(\.labelZh))
+        samples.append(CodingTriageFilter.fastPass.labelZh)
+        for text in samples {
+            for word in banned {
+                XCTAssertFalse(text.contains(word), "COPY-02 violation '\(word)' in '\(text)'")
+            }
+        }
+    }
+
+    @MainActor
+    func testV25LayeredDecisionLibraryConflictAndPromotion() async throws {
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reader = try makeBlindFixReader(in: dir)
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir.appending(path: "cache"))
+        let scanned = try DictionaryDiscovery.scan(roots: [dir])
+        app.releases = scanned.releases
+        if let release = scanned.releases.first {
+            app.selectRelease(release)
+            await app.buildTask?.value
+        }
+
+        let project = StudyProject(studyCode: "SYN-DEC-01", name: "决策冲突测试项目", dictionary: DictionaryIdentity(reader: reader))
+        let saved = try await app.saveProject(project)
+        try await app.selectProject(saved)
+
+        // Seed conflicting global & project decisions for 头痛
+        _ = try await app.globalDecisionStore.save(domain: .ae, rawTerm: "头痛", lltCode: 10_019_211, rationale: "全局旧口径", reader: reader)
+        let pStore = try XCTUnwrap(app.projectDecisionStore)
+        let projDecision = try await pStore.save(domain: .ae, rawTerm: "头痛", lltCode: 10_033_511, rationale: "项目新口径", reader: reader)
+
+        let conflictRes = try await app.promoteDecisionToGlobal(projDecision)
+        if case .conflict(let existing, let proposed) = conflictRes {
+            XCTAssertEqual(existing.lltCode, 10_019_211)
+            XCTAssertEqual(proposed.lltCode, 10_033_511)
+            let replaced = try await app.promoteDecisionToGlobal(projDecision, replacing: existing)
+            if case .saved = replaced {
+                let globalAll = try await app.globalDecisionStore.list()
+                XCTAssertEqual(globalAll.first(where: { $0.normalizedRawTerm == projDecision.normalizedRawTerm })?.lltCode, 10_033_511)
+            } else {
+                XCTFail("Expected .saved after confirming conflict replacement")
+            }
+        } else {
+            XCTFail("Expected .conflict when promoting differing LLT for same normalized term")
+        }
+
+        for scheme in [ColorScheme.light, .dark] {
+            let host = NSHostingView(
+                rootView: DecisionLibraryView(appState: app)
+                    .environment(\.palette, AppPalette(scheme: scheme))
+                    .environment(\.colorScheme, scheme)
+                    .frame(width: 1120, height: 740)
+            )
+            host.frame = NSRect(x: 0, y: 0, width: 1120, height: 740)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.width, 1120, accuracy: 0.5)
+        }
+    }
+
+    @MainActor
+    func testV25SettingsSingleProbeAndSheetsLightDark() async throws {
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try makeBlindFixReader(in: dir)
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir.appending(path: "cache"))
+        let scanned = try DictionaryDiscovery.scan(roots: [dir])
+        app.releases = scanned.releases
+        if let release = scanned.releases.first {
+            app.selectRelease(release)
+            await app.buildTask?.value
+        }
+
+        let target = RecodeTarget(termID: "t1", rawTerm: "头痛", codingType: .ae, decision: nil, suggestion: nil)
+        for scheme in [ColorScheme.light, .dark] {
+            let p = AppPalette(scheme: scheme)
+            let editorHost = NSHostingView(
+                rootView: ProjectEditorSheet(appState: app, editing: nil)
+                    .environment(\.palette, p)
+                    .environment(\.colorScheme, scheme)
+                    .frame(width: 560, height: 520)
+            )
+            editorHost.frame = NSRect(x: 0, y: 0, width: 560, height: 520)
+            editorHost.layoutSubtreeIfNeeded()
+            XCTAssertEqual(editorHost.bounds.width, 560, accuracy: 0.5)
+
+            let recodeHost = NSHostingView(
+                rootView: RecodeSheet(appState: app, target: target)
+                    .environment(\.palette, p)
+                    .environment(\.colorScheme, scheme)
+                    .frame(width: 720, height: 620)
+            )
+            recodeHost.frame = NSRect(x: 0, y: 0, width: 720, height: 620)
+            recodeHost.layoutSubtreeIfNeeded()
+            XCTAssertEqual(recodeHost.bounds.width, 720, accuracy: 0.5)
+        }
+        XCTAssertEqual(app.endpointID, .cms)
+    }
 }
 
 private enum coordSheetNameHolder {

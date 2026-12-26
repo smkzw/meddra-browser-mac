@@ -876,6 +876,23 @@ final class CodingState {
     }
     var selectedOriginalRowsBySheet = [String: Set<Int>]()
     var rowScrollRequest: (sheetName: String, originalRowNumber: Int, nonce: UUID)? = nil
+    var rowPulseRequest: (sheetName: String, originalRowNumber: Int, severity: SeverityLevel, nonce: UUID)? = nil
+    var reviewFilter: ReviewTriageFilter = .all
+    var reviewSeveritySubFilter: ReviewSeveritySubFilter = .all
+    var showConsistencyDrawer: Bool = false
+    var consistencyFilterGroup: (title: String, keys: Set<OccurrenceKey>)? = nil
+    var lastBackfilledRowNumbersBySheet: [String: Set<Int>] = [:]
+    var lastBackfilledNonce: UUID = UUID()
+    var lastAIBatchFailedIDs: [String] = []
+    var lastAIBatchAttentionIDs: [String] = []
+    var lastAIBatchSkippedIDs: [String] = []
+    var lastBatchSkippedBlankInfo: (sheetName: String, count: Int, firstRowNumber: Int)? = nil
+    enum DiagnosticActionKind {
+        case switchDictionary(version: String, signature: String?)
+        case bindOriginal
+        case locateFirstAttention
+    }
+    var diagnosticAction: (title: String, kind: DiagnosticActionKind)? = nil
     struct Drilldown {
         let termID: String, sheet: String?, uniqueSheet: String?, targets: [String:Int]
         let filters: [String:[ColumnFilterSpec]], sorts: [String:SheetSort], triage: CodingTriageFilter
@@ -1133,6 +1150,17 @@ final class CodingState {
         selectedOriginalRowBySheet = [:]
         selectedOriginalRowsBySheet = [:]
         rowScrollRequest = nil
+        rowPulseRequest = nil
+        reviewFilter = .all
+        reviewSeveritySubFilter = .all
+        showConsistencyDrawer = false
+        consistencyFilterGroup = nil
+        lastBackfilledRowNumbersBySheet = [:]
+        lastAIBatchFailedIDs = []
+        lastAIBatchAttentionIDs = []
+        lastAIBatchSkippedIDs = []
+        lastBatchSkippedBlankInfo = nil
+        diagnosticAction = nil
         drilldownReturnState = nil
         drillTermID = nil
         pendingFilterPopoverColumnKey = nil
@@ -1193,7 +1221,19 @@ final class CodingState {
     func applyBatch(_ deltas:[CodingRowDelta],_ progress:AIBatchProgress,reader:Mdx2Reader) {
         aiBatchProgress = progress
         suggestionProgress = .init(completed:progress.completedUnique,total:progress.totalUnique)
-        for delta in deltas { apply(delta,reader:reader,refresh:false) }
+        var backfilledTermIDs = Set<String>()
+        for delta in deltas {
+            backfilledTermIDs.insert(delta.row.id)
+            apply(delta,reader:reader,refresh:false)
+        }
+        if !backfilledTermIDs.isEmpty {
+            var map = [String: Set<Int>]()
+            for eff in effectiveRows where backfilledTermIDs.contains(eff.row.id) {
+                map[eff.occurrence.sheet, default: []].insert(eff.occurrence.row)
+            }
+            lastBackfilledRowNumbersBySheet = map
+            lastBackfilledNonce = UUID()
+        }
         if !deltas.isEmpty { scheduleTableRefresh() }
     }
     private(set) var rowSummaries = [CodingRowSummary]()
@@ -2043,6 +2083,13 @@ final class AppState {
     private var batchOwners = [UUID:UUID]()
     private var projectGeneration = 0
     var candidatePipeline: TwoStageCodingOrchestrator?
+    var showingProjectOverview: Bool = true
+    var showNewProjectSheet: Bool = false
+    var editingProject: StudyProject? = nil
+    var showArchiveTempBatchSheet: Bool = false
+    var projectOverviewTab: ProjectOverviewTab = .batches
+    var decisionLibraryScope: DecisionLibraryScope = .global
+    @ObservationIgnored var pendingBindForLocation: Bool = false
 
     var aiClient = LLMClient() {
         didSet { coding.cancelSuggestion(); Task { await oldValue.cancelAll() } }
@@ -2259,7 +2306,7 @@ final class AppState {
             confirmLabel: isMedicalWake ? "继续唤醒并执行" : "继续切换并执行",
             message: isMedicalWake
                 ? "将唤醒独立医疗多模态模型（约 5 秒），不影响主力模型，是否继续？"
-                : "切换模型约需 1–3 分钟，将暂时替换 Spark 主力模型，是否继续？",
+                : "切换模型约需 1–3 分钟，将暂时替换当前主力模型，是否继续？",
             retry: { [weak self] in
                 guard let self, self.coding.session === bound, self.audit === auditSession else { return }
                 self.aiClient.withConfirmedLoad(retry)
@@ -2935,14 +2982,14 @@ final class AppState {
             }
         case .coding:
             if let domain = coding.codingTypeFilter {
-                label = "返回批量编码（\(domain.shortBadge)）"
+                label = "返回项目工作台（\(domain.shortBadge)）"
             } else {
-                label = "返回批量编码"
+                label = "返回项目工作台"
             }
         case .quickCode:
             label = "返回快捷编码"
         case .audit:
-            label = "返回编码审核"
+            label = "返回项目工作台"
         case .decisions:
             label = "返回决策库"
         case .settings:
@@ -3129,7 +3176,7 @@ final class AppState {
             return
         }
         guard coding.hasActiveSession, let model = coding.selectedModel, term.level == .llt, term.current else {
-            showToast("请先在批量编码中选中一条待处理记录，且仅可带入当前有效 LLT", severity: .p2)
+            showToast("请先在项目工作台中选中一条待处理记录，且仅可带入当前有效 LLT", severity: .p2)
             return
         }
         coding.recodeTarget = RecodeTarget(
@@ -3156,6 +3203,7 @@ final class AppState {
                 roots.insert(Self.canonicalRoot(url), at: 0)
             }
             Task {
+                try? await refreshProjects()
                 await scan(.startup(env["MEDDRA_INITIAL_VERSION"]))
                 await buildTask?.value
                 await applyEnvironmentScenario(env)
@@ -3167,12 +3215,14 @@ final class AppState {
             return
         }
 
-        if !roots.isEmpty || !prefsStore.ephemeral {
-            let preferred = prefsStore.load().lastSelectedVersion
-            Task {
+        Task {
+            try? await refreshProjects()
+            if !roots.isEmpty || !prefsStore.ephemeral {
+                let preferred = prefsStore.load().lastSelectedVersion
                 await scan(.startup(preferred))
             }
         }
+        return
     }
 
     private func applyEnvironmentScenario(_ env: [String: String]) async {
@@ -3794,7 +3844,7 @@ final class AppState {
         guard currentDirty else { return true }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "当前批量编码有未保存的修改"
+        alert.messageText = "当前项目工作台有未保存的修改"
         alert.informativeText = "执行「\(actionTitle)」后，当前修改仅保留在本次运行的近期任务中。建议先保存草稿，或继续并在退出前导出完整报告。"
         alert.addButton(withTitle: "返回当前文件")
         alert.addButton(withTitle: "先保存草稿")
@@ -3811,7 +3861,7 @@ final class AppState {
         guard auditHasUnsavedEdits else { return true }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "当前编码审核有未保存的处置"
+        alert.messageText = "当前项目工作台有未保存的审核处置"
         alert.informativeText = "执行「\(actionTitle)」后，当前处置仅保留在本次运行的近期任务中。建议先导出完整审核报告。"
         alert.addButton(withTitle: "返回当前文件")
         alert.addButton(withTitle: "先导出审核报告")
@@ -3930,8 +3980,24 @@ final class AppState {
     }
 
     // MARK: Batch Coding Operations (Sprint V2-1 Two-Stage Import + Streaming Draft + Bundle Export)
-    func importListingFile() {
+    func importListingFile(openMapper: Bool = false) {
+        if activeBatch != nil {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                do {
+                    try await self.saveActiveBatchIfNeeded()
+                    self.presentListingOpenPanel(openMapper: openMapper)
+                } catch {
+                    self.handleBatchSaveFailure(error)
+                }
+            }
+            return
+        }
         guard confirmDiscardUnsavedCodingIfNeeded(actionTitle: "导入新编码清单") else { return }
+        presentListingOpenPanel(openMapper: openMapper)
+    }
+
+    private func presentListingOpenPanel(openMapper: Bool) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -3943,15 +4009,15 @@ final class AppState {
             .tabSeparatedText,
             .plainText
         ]
-        panel.title = "导入编码清单（仅本地只读解析）"
+        panel.title = "导入临床清单（仅本地只读解析）"
         panel.prompt = "导入"
         if panel.runModal() == .OK, let url = panel.url {
-            Task { await importListing(url: url, openMapperIfNeeded: false) }
+            Task { await importListing(url: url, openMapperIfNeeded: openMapper) }
         }
     }
 
     private func multiFileLimitMessage(loadedFilename: String, skippedCount: Int) -> String {
-        "批量编码每次仅载入 1 份文件，已载入首份《\(loadedFilename)》，其余 \(skippedCount) 份未自动覆盖，请完成当前审阅后再分别导入。"
+        "项目工作台每次仅载入 1 份文件，已载入首份《\(loadedFilename)》，其余 \(skippedCount) 份未自动覆盖，请完成当前审阅后再分别导入。"
     }
 
     private func deduplicateExternalURLs(_ urls: [URL], checkRecentWindow: Bool) -> [URL] {
@@ -3986,7 +4052,7 @@ final class AppState {
             }
             if pendingOpenURLs.count > 1 {
                 showToast(
-                    "批量编码每次仅载入 1 份文件，待词典载入完成后将载入首份《\(pendingOpenURLs[0].lastPathComponent)》，其余 \(pendingOpenURLs.count - 1) 份未自动覆盖。",
+                    "项目工作台每次仅载入 1 份文件，待词典载入完成后将载入首份《\(pendingOpenURLs[0].lastPathComponent)》，其余 \(pendingOpenURLs.count - 1) 份未自动覆盖。",
                     severity: .p2,
                     duration: 4.5
                 )
@@ -4331,6 +4397,7 @@ final class AppState {
                             self.coding.aiBatchStartedAt = nil
                         }
                     }
+                    let eligibleBefore = await session.aiEligibleIDs
                     let batch = try await session.supplementAI(self.aiClient,pipeline:self.candidatePipeline,onBatch: { [weak self] deltas,progress in
                         guard let self, self.coding.suggestionGeneration == run,
                               self.coding.session === session, self.activeReader === reader else { return }
@@ -4340,6 +4407,7 @@ final class AppState {
                     self.coding.lastAIBatchElapsedSeconds = elapsed
                     await self.coding.refreshTables()
                     guard self.coding.suggestionGeneration == run else { return }
+                    self.coding.recordAIBatchOutcome(batch: batch, eligibleBefore: eligibleBefore)
                     self.lastAIBatch = batch
                 }
                 guard self.coding.suggestionGeneration == run else { return }
@@ -5567,5 +5635,288 @@ extension AppState {
         try await session.recordReply(to:query.id,note:note,expected:token)
         try await finishRowEdit(session)
         if activeBatch != nil { try await saveActiveBatch() }
+    }
+}
+
+// MARK: - v2.5 Project Workbench & Layered UX Helpers
+extension AppState {
+    func workbenchAttentionCount() -> Int {
+        if coding.hasActiveSession && (!showingProjectOverview || selectedProject == nil) {
+            if workbenchMode == .review {
+                let unresolved = coding.sheetTables.reduce(0) { acc, t in
+                    acc + t.rows.filter { row in
+                        guard let sub = row.submitted else { return false }
+                        let hasIssue = sub.risk != .ok || row.coding?.status == .query
+                        return hasIssue && row.effective == nil
+                    }.count
+                }
+                return unresolved
+            }
+            return coding.totalAttentionCount()
+        }
+        if selectedProject != nil {
+            let openQueries = projectQueries.filter { $0.status != .resolved }.count
+            let latestPending = projectBatches.first?.stats.pending ?? 0
+            return openQueries + latestPending
+        }
+        return coding.totalAttentionCount()
+    }
+
+    func saveActiveBatchIfNeeded() async throws {
+        guard activeBatch != nil, let session = coding.session else { return }
+        let dirty = coding.hasUnsavedHumanEdits || session.unsaved.value
+        if dirty {
+            try await saveActiveBatch()
+        }
+    }
+
+    func handleBatchSaveFailure(_ error: Error) {
+        coding.diagnosticBanner = (
+            title: "批次保存失败，已保留当前工作台内容",
+            detail: "\(error.localizedDescription)\n为防止数据丢失，当前会话未关闭、未覆盖。请核对保存版本后重试。",
+            severity: .p0
+        )
+        showToast("保存失败，已保留当前工作台内容", severity: .p0, duration: 3.6)
+    }
+
+    func switchProjectSafely(to project: StudyProject?) async {
+        if activeBatch != nil {
+            do {
+                try await saveActiveBatchIfNeeded()
+            } catch {
+                handleBatchSaveFailure(error)
+                return
+            }
+        }
+        do {
+            try await selectProject(project)
+            showingProjectOverview = (project != nil)
+            decisionLibraryScope = (project != nil) ? .project : .global
+            if project != nil {
+                activeTab = .coding
+            }
+        } catch {
+            showToast(error.localizedDescription, severity: .p1)
+        }
+    }
+
+    func returnToProjectOverview() async {
+        if activeBatch != nil {
+            do {
+                try await saveActiveBatch()
+            } catch {
+                handleBatchSaveFailure(error)
+                return
+            }
+        }
+        closeCurrentCodingSession()
+        showingProjectOverview = true
+        try? await refreshProjects()
+    }
+
+    func switchToProjectBatch(_ record: StudyBatchRecord) async {
+        if activeBatch?.id == record.id {
+            showingProjectOverview = false
+            activeTab = .coding
+            return
+        }
+        if activeBatch != nil {
+            do {
+                try await saveActiveBatch()
+            } catch {
+                handleBatchSaveFailure(error)
+                return
+            }
+        }
+        do {
+            try await openBatch(record)
+            showingProjectOverview = false
+            activeTab = .coding
+            if coding.sheetTables.isEmpty {
+                coding.diagnosticBanner = (
+                    title: "已从本地草稿恢复批次",
+                    detail: "重新关联与本批次指纹一致的原始 Excel / CSV 文件后，即可查看全部原始临床列并导出保格式 Excel。",
+                    severity: .p2
+                )
+                coding.diagnosticAction = (title: "重新关联原文件…", kind: .bindOriginal)
+            } else {
+                coding.diagnosticBanner = nil
+                coding.diagnosticAction = nil
+            }
+        } catch {
+            coding.diagnosticBanner = (
+                title: "无法打开批次「\(record.label)」",
+                detail: error.localizedDescription,
+                severity: .p1
+            )
+            if record.dictionary != activeIdentity {
+                coding.diagnosticAction = (
+                    title: "切回 MedDRA \(record.dictionary.version)",
+                    kind: .switchDictionary(version: record.dictionary.version, signature: record.dictionary.sourceSignature)
+                )
+            }
+            showToast(error.localizedDescription, severity: .p1)
+        }
+    }
+
+    func locateProjectQuery(_ query: StudyQueryRecord) async {
+        do {
+            try await locateQuery(query)
+            showingProjectOverview = false
+            activeTab = .coding
+            coding.reviewFilter = .all
+            coding.reviewSeveritySubFilter = .all
+            coding.rowPulseRequest = (query.sheetName, query.originalRowNumber, .p1, UUID())
+            pendingBindForLocation = false
+            coding.diagnosticBanner = nil
+            coding.diagnosticAction = nil
+        } catch {
+            showingProjectOverview = false
+            activeTab = .coding
+            pendingBindForLocation = true
+            coding.diagnosticBanner = (
+                title: "定位质疑需重新关联原文件",
+                detail: "待定位：\(query.sheetName) 第 \(query.originalRowNumber) 行。\(error.localizedDescription)",
+                severity: .p2
+            )
+            coding.diagnosticAction = (title: "重新关联原文件…", kind: .bindOriginal)
+            showToast("请重新关联原文件以定位该质疑行", severity: .p2, duration: 3.5)
+        }
+    }
+
+    func bindOriginalFileAndResumeLocation() {
+        guard coding.session != nil, !isCodingLocked else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [
+            UTType(filenameExtension: "xlsx") ?? .data,
+            .commaSeparatedText,
+            .tabSeparatedText
+        ]
+        panel.title = "重新关联原 Excel / CSV 文件"
+        panel.message = "请选择与保存批次时完全相同的原始文件，系统将校验文件指纹与列位置。"
+        panel.prompt = "关联原文件"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            do {
+                try await bindOriginal(url: url)
+                coding.lastListingURL = url
+                coding.showUniqueTerms = false
+                coding.diagnosticBanner = nil
+                coding.diagnosticAction = nil
+                if let pending = pendingLocation {
+                    try await locateQuery(pending)
+                    coding.rowPulseRequest = (pending.sheetName, pending.originalRowNumber, .p1, UUID())
+                    showToast("已关联原文件并定位至 \(pending.sheetName) 第 \(pending.originalRowNumber) 行", severity: .ok)
+                } else {
+                    showToast("已成功关联原文件，现可查看全列原表并导出纯临床 Excel", severity: .ok)
+                }
+                pendingBindForLocation = false
+            } catch {
+                showToast(error.localizedDescription, severity: .p1)
+            }
+        }
+    }
+
+    func saveCodingDecisionToGlobalStore(rowID: String) async throws {
+        guard !isCodingLocked, coding.isVisible(rowID), let session = coding.session, let reader = activeReader else {
+            throw CodingError.superseded
+        }
+        guard let row = coding.displayedRow(rowID), let token = coding.revisionToken,
+              token.dictionary == DictionaryIdentity(reader: reader),
+              CodingTableRepresentable.canSaveDecisionRow(row, isLocked: false), let verifiedLLT = row.llt
+        else { throw CodingError.invalidDecision("请先核对所有位置的现行编码。") }
+        let store = globalDecisionStore
+        try await coding.withVisibleRows([rowID], session: session) {
+            try await session.saveDecision(id: rowID, to: store, expected: token, displayedLLT: verifiedLLT.code)
+        }
+        guard coding.session === session, activeReader === reader else { return }
+        notifyDecisionStoreChanged()
+    }
+
+    func retryFailedAIBatch() async {
+        let failedSet = Set(coding.lastAIBatchFailedIDs)
+        guard !failedSet.isEmpty, let session = coding.session, !coding.isSuggesting,
+              let reader = activeReader, !isCodingLocked else { return }
+        let client = aiClient
+        let generation = coding.suggestionGeneration
+        let startedAt = Date()
+        coding.aiBatchStartedAt = startedAt
+        coding.lastAIBatchElapsedSeconds = nil
+        coding.isSuggesting = true
+        coding.supplementingAI = true
+        defer {
+            if generation == coding.suggestionGeneration {
+                coding.isSuggesting = false
+                coding.supplementingAI = false
+                coding.aiBatchStartedAt = nil
+                coding.suggestionProgress = nil
+                coding.supplementTask = nil
+            }
+        }
+        do {
+            let batch = try await session.supplementAI(client, onlyIDs: failedSet, pipeline: candidatePipeline, onBatch: { [weak self] deltas, progress in
+                guard let self, self.coding.session === session,
+                      generation == self.coding.suggestionGeneration, self.activeReader === reader else { return }
+                self.coding.applyBatch(deltas, progress, reader: reader)
+            })
+            guard coding.session === session, generation == coding.suggestionGeneration else { return }
+            coding.lastAIBatchElapsedSeconds = coding.aiBatchProgress?.elapsedSeconds ?? Date().timeIntervalSince(startedAt)
+            await coding.refreshTables()
+            coding.recordAIBatchOutcome(batch: batch, eligibleBefore: Array(failedSet))
+            lastAIBatch = batch
+            showToast(batch.failed == 0 ? "失败项已重试完成" : "仍有 \(batch.failed) 条待重试", severity: batch.failed == 0 ? .ok : .p2)
+        } catch is CancellationError {
+            return
+        } catch {
+            showToast(error.localizedDescription, severity: .p1)
+        }
+    }
+
+    func locateTermIDInActiveTable(_ termID: String, severity: SeverityLevel = .p2) {
+        if coding.rowMode {
+            if let table = coding.selectedTable,
+               let match = table.rows.first(where: { $0.coding?.id == termID }) {
+                coding.selectedOriginalRowBySheet[table.sheetName] = match.originalRowNumber
+                coding.selectedTermID = termID
+                coding.rowScrollRequest = (table.sheetName, match.originalRowNumber, UUID())
+                coding.rowPulseRequest = (table.sheetName, match.originalRowNumber, severity, UUID())
+                return
+            }
+            for table in coding.sheetTables {
+                if let match = table.rows.first(where: { $0.coding?.id == termID }) {
+                    coding.selectedSheetName = table.sheetName
+                    coding.selectedOriginalRowBySheet[table.sheetName] = match.originalRowNumber
+                    coding.selectedTermID = termID
+                    coding.rowScrollRequest = (table.sheetName, match.originalRowNumber, UUID())
+                    coding.rowPulseRequest = (table.sheetName, match.originalRowNumber, severity, UUID())
+                    return
+                }
+            }
+        }
+        coding.selectedTermID = termID
+        coding.pendingScrollRowID = termID
+    }
+}
+
+extension CodingState {
+    func recordAIBatchOutcome(batch: AIBatchResult, eligibleBefore: [String]) {
+        let beforeSet = Set(eligibleBefore)
+        let rowsByID = Dictionary(uniqueKeysWithValues: uniqueRows.map { ($0.id, $0) })
+        var attIDs = [String]()
+        var pendingIDs = [String]()
+        for id in eligibleBefore {
+            guard let row = rowsByID[id] else { continue }
+            if row.sourceKind == .aiSuggestion { attIDs.append(id) }
+            else if row.triage == .aiPending { pendingIDs.append(id) }
+        }
+        // Track exact IDs for clickable ERR-01 chips and targeted retry
+        lastAIBatchAttentionIDs = attIDs
+        let remainingFailed = batch.failed > 0 ? Array(pendingIDs.prefix(batch.failed)) : []
+        lastAIBatchFailedIDs = remainingFailed
+        let failedSet = Set(remainingFailed)
+        lastAIBatchSkippedIDs = pendingIDs.filter { beforeSet.contains($0) && !failedSet.contains($0) }
     }
 }

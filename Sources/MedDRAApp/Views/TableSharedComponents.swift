@@ -10,7 +10,70 @@ class MedDRATableRowView: NSTableRowView {
         didSet { if oldValue != isHovered { needsDisplay = true } }
     }
 
+    private var pulseLayer: CALayer?
+
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
+
+    func triggerLocatePulse(severity: SeverityLevel = .p1) {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        wantsLayer = true
+        guard let host = layer else { return }
+        let overlay = pulseLayer ?? {
+            let l = CALayer()
+            l.cornerRadius = 0
+            host.addSublayer(l)
+            pulseLayer = l
+            return l
+        }()
+        overlay.frame = bounds
+        let sem = palette.nsSemantic(severity)
+        overlay.backgroundColor = sem.fg.withAlphaComponent(palette.isDark ? 0.24 : 0.14).cgColor
+        overlay.borderColor = sem.fg.withAlphaComponent(0.75).cgColor
+        overlay.borderWidth = 1.2
+        overlay.opacity = 0
+
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = 1.0
+        anim.toValue = 0.0
+        anim.duration = 0.8
+        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        anim.fillMode = .forwards
+        anim.isRemovedOnCompletion = true
+        overlay.removeAnimation(forKey: "locatePulse")
+        overlay.add(anim, forKey: "locatePulse")
+    }
+
+    func triggerBackfillFade() {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        wantsLayer = true
+        guard let host = layer else { return }
+        let overlay = pulseLayer ?? {
+            let l = CALayer()
+            host.addSublayer(l)
+            pulseLayer = l
+            return l
+        }()
+        overlay.frame = bounds
+        let blue = palette.nsSemantic(.p3).fg
+        overlay.backgroundColor = blue.withAlphaComponent(palette.isDark ? 0.16 : 0.10).cgColor
+        overlay.borderWidth = 0
+        overlay.opacity = 0
+
+        let anim = CABasicAnimation(keyPath: "opacity")
+        anim.fromValue = 1.0
+        anim.toValue = 0.0
+        anim.duration = 0.6
+        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        anim.fillMode = .forwards
+        anim.isRemovedOnCompletion = true
+        overlay.removeAnimation(forKey: "backfillFade")
+        overlay.add(anim, forKey: "backfillFade")
+    }
+
+    override func layout() {
+        super.layout()
+        pulseLayer?.frame = bounds
+    }
 
     override func drawBackground(in dirtyRect: NSRect) {
         if isHovered && !isSelected {

@@ -25,7 +25,10 @@ struct RecodeSheet: View {
     @State private var isSaving: Bool = false
     @State private var applySingleRowOnly: Bool = false
     @State private var overwriteExistingExceptions: Bool = false
+    @State private var highlightTargetMissing: Bool = false
+    @State private var highlightNoteMissing: Bool = false
     @FocusState private var queryFocused: Bool
+    @FocusState private var noteFocused: Bool
 
     private var blocksAutoSelect: Bool {
         isCompound && target.preselectedLLT == nil && target.initialLLTCode == nil
@@ -156,7 +159,7 @@ struct RecodeSheet: View {
                 .padding(.horizontal, 10)
                 .frame(height: 34)
                 .background(palette.dataSurface, in: fieldShape)
-                .overlay(fieldShape.strokeBorder(queryFocused ? palette.primary : palette.borderStrong, lineWidth: queryFocused ? 1 : 0.85))
+                .overlay(fieldShape.strokeBorder(highlightTargetMissing ? palette.semantic(.p0).fg : (queryFocused ? palette.primary : palette.borderStrong), lineWidth: highlightTargetMissing ? 1.4 : (queryFocused ? 1 : 0.85)))
                 .shadow(color: queryFocused ? palette.focusRing : .clear, radius: queryFocused ? 3.5 : 0)
 
                 // Candidate list (LLT current only)
@@ -332,10 +335,16 @@ struct RecodeSheet: View {
                         .scrollContentBackground(.hidden)
                         .padding(6)
                         .frame(height: 76)
+                        .focused($noteFocused)
                         .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                                .strokeBorder(isCompound && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? palette.semantic(.p0).border : palette.borderStrong, lineWidth: 0.9)
+                                .strokeBorder(
+                                    highlightNoteMissing
+                                        ? palette.semantic(.p0).fg
+                                        : (isCompound && note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? palette.semantic(.p0).border : palette.borderStrong),
+                                    lineWidth: highlightNoteMissing ? 1.4 : 0.9
+                                )
                         )
                 }
             }
@@ -343,7 +352,50 @@ struct RecodeSheet: View {
 
             Divider().overlay(palette.borderSubtle)
 
-            HStack {
+            HStack(spacing: 8) {
+                if selectedCandidate == nil {
+                    Button {
+                        queryFocused = true
+                        highlightTargetMissing = true
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(1500))
+                            await MainActor.run { highlightTargetMissing = false }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.system(size: 11))
+                            Text("请先选择现行 LLT")
+                                .font(AppPalette.microFont(weight: .medium))
+                        }
+                        .foregroundStyle(palette.semantic(.p1).fg)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background(palette.semantic(.p1).bg, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                } else if note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button {
+                        noteFocused = true
+                        highlightNoteMissing = true
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(1500))
+                            await MainActor.run { highlightNoteMissing = false }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "pencil.circle.fill")
+                                .font(.system(size: 11))
+                            Text("请填写修改说明")
+                                .font(AppPalette.microFont(weight: .medium))
+                        }
+                        .foregroundStyle(palette.semantic(.p1).fg)
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .background(palette.semantic(.p1).bg, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
                 Spacer()
                 SecondaryActionButton(title: "取消", form: true) { dismiss() }
                 PrimaryActionButton(title: isSaving ? "保存中…" : "确认修改", icon: "checkmark", form: true, isEnabled: canSave && !isSaving) {

@@ -78,9 +78,10 @@ struct SearchWorkspaceView: View {
                             ProgressView().controlSize(.small)
                         } else if appState.search.elapsedMs > 0 {
                             let count = appState.search.mode == .clinical ? (appState.search.response?.hits.count ?? 0) : appState.search.advancedHits.count
-                            Text("\(count) 条 · \(String(format: "%.1f", appState.search.elapsedMs)) ms")
+                            Text("共 \(count) 条")
                                 .font(AppPalette.codeFont(size: 11))
                                 .foregroundStyle(palette.inkMuted)
+                                .help("检索耗时 \(String(format: "%.1f", appState.search.elapsedMs)) 毫秒")
                         }
                     }
 
@@ -290,7 +291,7 @@ struct SearchWorkspaceView: View {
                     appState.rerunActiveSearch()
                 }
             )) {
-                Text("忽略变音符")
+                Text("忽略重音符号（如 é/e）")
                     .font(AppPalette.microFont())
                     .foregroundStyle(palette.inkBody)
             }
@@ -552,7 +553,7 @@ struct SearchWorkspaceView: View {
             } else {
                 emptyResultsView(
                     title: "布尔高级搜索",
-                    subtitle: "支持 AND / OR / NOT 组合查询，层级多选、SOC 下拉、忽略变音符与非现行术语选项均实时生效。",
+                    subtitle: "支持「且 / 或 / 不含」多条件组合检索，层级多选、SOC 下拉、忽略重音符号与非现行术语选项均实时生效。",
                     showClinicalSamples: false
                 )
             }
@@ -674,10 +675,6 @@ private struct SearchHitRowView: View {
                     if let soc = hit.primarySOC {
                         PrimarySOCChip(soc: soc, language: appState.language)
                     }
-                    Text("\(hit.score) 分")
-                        .font(AppPalette.codeFont(size: 11, weight: .semibold))
-                        .foregroundStyle(hit.score >= 95 ? (isSelected ? palette.textAccentHover : palette.textAccent) : (isSelected ? palette.inkBody : palette.inkMuted))
-                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 if sec != nil || needsExplanationLine {

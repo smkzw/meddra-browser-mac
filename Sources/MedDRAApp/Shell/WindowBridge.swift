@@ -64,8 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if MainActor.assumeIsolated({ state.coding.hasUnsavedHumanEdits }) {
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "仍有未保存的编码、审核或近期任务修改"
-            alert.informativeText = "关闭应用将丢失批量编码、编码审核以及本次会话近期任务中的未保存决定。建议先保存草稿或导出完整报告。"
+            alert.messageText = "仍有未保存的项目工作台或近期任务修改"
+            alert.informativeText = "关闭应用将丢失项目工作台以及本次会话近期任务中的未保存决定。建议先保存草稿或导出完整报告。"
             alert.addButton(withTitle: "返回保存")
             alert.addButton(withTitle: "直接退出")
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
@@ -129,8 +129,8 @@ final class MainWindowDelegate: NSObject, NSWindowDelegate {
         if MainActor.assumeIsolated({ state.coding.hasUnsavedHumanEdits }) {
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "关闭窗口前请确认编码与审核决定"
-            alert.informativeText = "当前批量编码、编码审核或本次会话的近期任务包含尚未导出或保存草稿的人工修改，直接关闭后不会自动保留。"
+            alert.messageText = "关闭窗口前请确认项目工作台决定"
+            alert.informativeText = "当前项目工作台或本次会话的近期任务包含尚未导出或保存草稿的人工修改，直接关闭后不会自动保留。"
             alert.addButton(withTitle: "返回继续")
             alert.addButton(withTitle: "放弃修改并关闭")
             guard alert.runModal() == .alertSecondButtonReturn else { return false }
@@ -1037,6 +1037,186 @@ struct WindowConfigurator: NSViewRepresentable {
                         state.coding.showClinicalExcelExportSheet = true
                         try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
                         logState(label)
+                    case "setup_v25_demo_project":
+                        if let reader = state.activeReader,
+                           let identity = state.activeIdentity,
+                           let engine = state.searchEngine {
+                            func findLLT(_ q: String, fallback: Int = 0) -> MedDRATerm? {
+                                var opts = SearchOptions()
+                                opts.levels = [.llt]
+                                opts.includeNonCurrent = false
+                                opts.limit = 10
+                                let hits = engine.search(q, options: opts).hits.map(\.term).filter { $0.level == .llt && $0.current }
+                                guard !hits.isEmpty else { return nil }
+                                return hits[min(fallback, hits.count - 1)]
+                            }
+                            let p1 = StudyProject(
+                                studyCode: "SYN-2026-01",
+                                name: "合成临床研究项目",
+                                dictionary: identity,
+                                indication: "特应性皮炎",
+                                phaseNotes: "III期 · 多中心双盲",
+                                codingPolicy: "脱敏合成演示项目，按方案统一口径执行"
+                            )
+                            let p2 = StudyProject(
+                                studyCode: "SYN-2026-02",
+                                name: "二期探索示例",
+                                dictionary: identity,
+                                indication: "慢性荨麻疹",
+                                phaseNotes: "II期"
+                            )
+                            if let saved1 = try? await state.saveProject(p1) {
+                                _ = try? await state.saveProject(p2)
+                                try? await state.selectProject(saved1)
+
+                                let demoDir = URL(fileURLWithPath: NSTemporaryDirectory())
+                                    .appendingPathComponent("meddra-v25-demo-\(UUID().uuidString)")
+                                try? FileManager.default.createDirectory(at: demoDir, withIntermediateDirectories: true)
+
+                                let c1Lines = [
+                                    "受试者编号(SUBJID),访视(VISIT),不良事件名称(AETERM),严重程度(AESEV),转归(AEOUT)",
+                                    "S001,V2,头痛,轻度,痊愈",
+                                    "S002,V2,恶心呕吐,中度,好转",
+                                    "S003,V3,血小板升高,轻度,持续",
+                                    "S004,V3,皮疹,轻度,痊愈",
+                                    "S005,V4,高血压,中度,持续",
+                                    "S006,V4,咳嗽,轻度,痊愈",
+                                    "S007,V5,发热,中度,好转",
+                                    "S008,V5,头晕,轻度,痊愈",
+                                    "S009,V6,ALT轻度升高,轻度,持续",
+                                    "S010,V6,乏力,轻度,痊愈"
+                                ]
+                                let csv1 = demoDir.appendingPathComponent("SYN-2026-01-Cut1-Coding.csv")
+                                try? c1Lines.joined(separator: "\n").write(to: csv1, atomically: true, encoding: .utf8)
+                                if let doc1 = try? ListingParser.parse(url: csv1) {
+                                    let d1 = ISO8601DateFormatter().date(from: "2026-03-15T00:00:00Z") ?? Date().addingTimeInterval(-86400 * 17)
+                                    try? await state.importWorkbench(doc1, mode: .coding, cutDate: d1, label: "2026-03-15 初次切库")
+                                    try? await state.saveActiveBatch()
+                                }
+
+                                let h1 = findLLT("头痛", fallback: 0)
+                                let h2 = findLLT("紧张性头痛", fallback: 0) ?? findLLT("头痛", fallback: 1) ?? h1
+                                let r1 = findLLT("皮疹", fallback: 0)
+                                let r2 = findLLT("过敏性皮炎", fallback: 0) ?? findLLT("皮疹", fallback: 1) ?? r1
+                                let u1 = findLLT("荨麻疹", fallback: 0) ?? r1
+                                let f1 = findLLT("发热", fallback: 0)
+                                let k1 = findLLT("咳嗽", fallback: 0)
+                                let alt1 = findLLT("丙氨酸氨基转移酶升高", fallback: 0) ?? findLLT("ALT升高", fallback: 0)
+                                let dizzy1 = findLLT("头晕", fallback: 0)
+
+                                func ptPair(_ t: MedDRATerm?) -> (String, String, String, String) {
+                                    guard let t else { return ("", "", "", "") }
+                                    let pt = reader.term(code: t.parentPT, level: .pt)
+                                    return (t.codeText, t.zh, pt?.codeText ?? "", pt?.zh ?? "")
+                                }
+                                let th1 = ptPair(h1), th2 = ptPair(h2), tr1 = ptPair(r1), tf1 = ptPair(f1), tk1 = ptPair(k1), ta1 = ptPair(alt1), td1 = ptPair(dizzy1)
+                                let c2Lines = [
+                                    "受试者编号(SUBJID),访视(VISIT),不良事件名称(AETERM),LLT编码(LLTCODE),LLT名称(LLTTERM),PT编码(PTCODE),PT名称(PTTERM)",
+                                    "S001,V2,头痛,\(th1.0),\(th1.1),\(th1.2),\(th1.3)",
+                                    "S002,V2,头痛,\(th2.0),\(th2.1),\(th2.2),\(th2.3)",
+                                    "S003,V3,皮疹,\(tr1.0),\(tr1.1),\(tr1.2),\(tr1.3)",
+                                    "S004,V3,荨麻疹,\(tr1.0),\(tr1.1),\(tr1.2),\(tr1.3)",
+                                    "S005,V4,发热,\(tf1.0),\(tf1.1),\(tf1.2),\(tf1.3)",
+                                    "S006,V4,咳嗽,\(tk1.0),\(tk1.1),\(tk1.2),\(tk1.3)",
+                                    "S007,V5,ALT轻度升高,\(ta1.0),\(ta1.1),\(ta1.2),\(ta1.3)",
+                                    "S008,V5,头晕,\(td1.0),\(td1.1),\(td1.2),\(td1.3)",
+                                    "S009,V6,胸闷,99999999,无效测试编码,\(td1.2),\(td1.3)",
+                                    "S010,V6,乏力,\(ptPair(findLLT("乏力")).0),\(ptPair(findLLT("乏力")).1),\(ptPair(findLLT("乏力")).2),\(ptPair(findLLT("乏力")).3)"
+                                ]
+                                let csv2 = demoDir.appendingPathComponent("SYN-2026-01-Cut2-Review.csv")
+                                try? c2Lines.joined(separator: "\n").write(to: csv2, atomically: true, encoding: .utf8)
+                                if let doc2 = try? ListingParser.parse(url: csv2) {
+                                    let d2 = ISO8601DateFormatter().date(from: "2026-04-01T00:00:00Z") ?? Date()
+                                    try? await state.importWorkbench(doc2, mode: .review, cutDate: d2, label: "2026-04-01 期中审核切库")
+                                    if let token = state.coding.revisionToken,
+                                       let queryTarget = state.coding.sheetTables.flatMap({ $0.rows }).compactMap(\.submitted).first(where: { $0.rawTerm == "胸闷" }) {
+                                        try? await state.applyReview(ids: [queryTarget.id], lltCode: nil, note: "请核实原始病历中胸闷伴随症状", expected: token)
+                                    }
+                                    try? await state.saveActiveBatch()
+                                }
+
+                                if let gTerm = r1 {
+                                    _ = try? await state.globalDecisionStore.save(
+                                        domain: .ae,
+                                        rawTerm: "皮疹",
+                                        lltCode: gTerm.code,
+                                        rationale: "全局通用皮肤不良事件标准口径",
+                                        reader: reader
+                                    )
+                                }
+                                if let pTerm = r2, let pStore = state.projectDecisionStore {
+                                    _ = try? await pStore.save(
+                                        domain: .ae,
+                                        rawTerm: "皮疹",
+                                        lltCode: pTerm.code,
+                                        rationale: "本项目特应性皮炎方案统一归类口径",
+                                        reader: reader
+                                    )
+                                    if let altTerm = alt1 {
+                                        _ = try? await pStore.save(
+                                            domain: .ae,
+                                            rawTerm: "ALT轻度升高",
+                                            lltCode: altTerm.code,
+                                            rationale: "本项目肝酶轻度升高统一映射",
+                                            reader: reader
+                                        )
+                                    }
+                                }
+                                if let u = u1, u.code != r1?.code {
+                                    _ = try? await state.globalDecisionStore.save(
+                                        domain: .ae,
+                                        rawTerm: "荨麻疹",
+                                        lltCode: u.code,
+                                        rationale: "全局通用荨麻疹映射",
+                                        reader: reader
+                                    )
+                                }
+                                state.notifyDecisionStoreChanged()
+                                state.showingProjectOverview = true
+                                state.projectOverviewTab = .batches
+                                state.activeTab = .coding
+                            }
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
+                        logState(label)
+                    case "show_project_overview":
+                        state.activeTab = .coding
+                        state.showingProjectOverview = true
+                        if let raw = step["tab"] as? String, let t = ProjectOverviewTab(rawValue: raw) {
+                            state.projectOverviewTab = t
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 450))
+                        logState(label)
+                    case "open_demo_batch":
+                        let wantedMode = (step["mode"] as? String).flatMap(WorkbenchMode.init(rawValue:))
+                        let labelPart = step["labelContains"] as? String
+                        let matched = state.projectBatches.first { b in
+                            if let wantedMode, b.mode != wantedMode { return false }
+                            if let labelPart, !b.label.contains(labelPart) { return false }
+                            return true
+                        }
+                        if let matched {
+                            await state.switchToProjectBatch(matched)
+                            state.showingProjectOverview = false
+                            state.activeTab = .coding
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
+                        logState(label)
+                    case "set_consistency_drawer":
+                        state.coding.showConsistencyDrawer = step["open"] as? Bool ?? true
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 450))
+                        logState(label)
+                    case "open_new_project_sheet":
+                        state.showNewProjectSheet = step["open"] as? Bool ?? true
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 550))
+                        logState(label)
+                    case "set_decision_scope":
+                        state.activeTab = .decisions
+                        if let s = step["scope"] as? String {
+                            state.decisionLibraryScope = (s == "global") ? .global : .project
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 500))
+                        logState(label)
                     case "capture":
                         let outPath = step["path"] as? String ?? ""
                         let sheet = step["sheet"] as? Bool ?? false
@@ -1131,12 +1311,19 @@ struct WindowConfigurator: NSViewRepresentable {
                     if appState.coding.recodeTarget != nil { appState.coding.recodeTarget = nil; return true }
                     if appState.quickRecodeTarget != nil { appState.quickRecodeTarget = nil; return true }
                     if appState.auditRecodeTarget != nil { appState.auditRecodeTarget = nil; return true }
+                    if appState.showNewProjectSheet { appState.showNewProjectSheet = false; return true }
+                    if appState.editingProject != nil { appState.editingProject = nil; return true }
+                    if appState.showArchiveTempBatchSheet { appState.showArchiveTempBatchSheet = false; return true }
                     if appState.coding.showBatchAcceptSheet { appState.coding.showBatchAcceptSheet = false; return true }
                     if appState.coding.showBatchNoteSheet { appState.coding.showBatchNoteSheet = false; return true }
                     if appState.coding.showExportSummarySheet { appState.coding.showExportSummarySheet = false; return true }
                     if appState.coding.showTermMatchInheritSheet { appState.coding.showTermMatchInheritSheet = false; return true }
                     if appState.coding.showColumnMapper { appState.coding.cancelColumnMapper(); return true }
                     if appState.coding.draftMismatch != nil { appState.coding.draftMismatch = nil; return true }
+                    if appState.activeTab == .coding, appState.coding.showConsistencyDrawer {
+                        withAnimation(.easeOut(duration: 0.16)) { appState.coding.showConsistencyDrawer = false }
+                        return true
+                    }
                     if appState.activeTab == .coding, appState.coding.showEmbeddedInspector {
                         withAnimation(.easeOut(duration: 0.14)) { appState.coding.showEmbeddedInspector = false }
                         appState.coding.inspectorOwnerTermID = nil

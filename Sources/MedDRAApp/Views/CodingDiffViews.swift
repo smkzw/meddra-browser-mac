@@ -478,10 +478,10 @@ struct BaselineInheritConfirmSheet: View {
             selectedIDs = ids
         }
 
-        let eligibleSelectedCount: Int = {
-            guard isSelectedScope else { return 0 }
-            let modelsByID = Dictionary(uniqueKeysWithValues: appState.coding.allCachedModels().map { ($0.id, $0) })
-            return selectedIDs.reduce(0) { acc, id in
+        let modelsByID = Dictionary(uniqueKeysWithValues: appState.coding.allCachedModels().map { ($0.id, $0) })
+        let eligibleSelectedIDs: [String] = {
+            guard isSelectedScope else { return [] }
+            return selectedIDs.filter { id in
                 guard let model = modelsByID[id],
                       let diff = appState.coding.diffs[id],
                       diff.category == .unchangedInherited,
@@ -489,12 +489,41 @@ struct BaselineInheritConfirmSheet: View {
                       let prevState = diff.previousState,
                       prevState == .accepted || prevState == .modified,
                       diff.inheritedOccurrenceCount == model.occurrenceCount else {
-                    return acc
+                    return false
                 }
-                return acc + 1
+                return true
             }
         }()
-        let ineligibleSelectedCount = max(0, selectedIDs.count - eligibleSelectedCount)
+        let ineligibleDetails: [(id: String, rawTerm: String, reason: String)] = {
+            guard isSelectedScope else { return [] }
+            let eligibleSet = Set(eligibleSelectedIDs)
+            return selectedIDs.filter { !eligibleSet.contains($0) }.map { id in
+                guard let model = modelsByID[id] else {
+                    return (id: id, rawTerm: id, reason: "未在当前缓存中找到记录")
+                }
+                guard let diff = appState.coding.diffs[id] else {
+                    return (id: id, rawTerm: model.rawTerm, reason: "未命中上轮基线，属于本轮新增或未配对项")
+                }
+                if diff.category == .dictionaryConflict {
+                    return (id: id, rawTerm: model.rawTerm, reason: "词典升级冲突，须人工复核")
+                }
+                if diff.category == .modifiedVerbatim {
+                    return (id: id, rawTerm: model.rawTerm, reason: "原话或临床字段已变更")
+                }
+                if diff.category == .added {
+                    return (id: id, rawTerm: model.rawTerm, reason: "包含本轮新增位置")
+                }
+                if model.decision.state != .pending {
+                    return (id: id, rawTerm: model.rawTerm, reason: "本轮已人工处置")
+                }
+                if diff.previousState != .accepted && diff.previousState != .modified {
+                    return (id: id, rawTerm: model.rawTerm, reason: "上轮未签核或无实质人工依据")
+                }
+                return (id: id, rawTerm: model.rawTerm, reason: "存在新增位置，禁止部分沿用")
+            }
+        }()
+        let eligibleSelectedCount = eligibleSelectedIDs.count
+        let ineligibleSelectedCount = ineligibleDetails.count
         let canConfirm = isSelectedScope
             ? (eligibleSelectedCount > 0 && ineligibleSelectedCount == 0)
             : (allEligibleCount > 0)
@@ -556,15 +585,48 @@ struct BaselineInheritConfirmSheet: View {
             if isSelectedScope && ineligibleSelectedCount > 0 {
                 let p1 = palette.semantic(.p1)
                 let shape = RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
-                HStack(alignment: .top, spacing: 7) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12))
-                        .foregroundStyle(p1.fg)
-                        .padding(.top, 1)
-                    Text("多选沿用执行整批核验：当前勾选混入了 \(ineligibleSelectedCount) 条不符合沿用条件的记录，禁止部分沿用。请先取消勾选不符合项，再执行沿用。")
-                        .font(AppPalette.compactFont(weight: .medium))
-                        .foregroundStyle(p1.fg)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(p1.fg)
+                            .padding(.top, 1)
+                        Text("多选沿用执行整批核验：当前勾选混入了 \(ineligibleSelectedCount) 条不符合沿用条件的记录，禁止部分沿用。点击任一条目可定位至工作表核对。")
+                            .font(AppPalette.compactFont(weight: .medium))
+                            .foregroundStyle(p1.fg)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(ineligibleDetails, id: \.id) { item in
+                                Button {
+                                    dismiss()
+                                    appState.locateTermIDInActiveTable(item.id, severity: .p1)
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "arrow.right.circle")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(p1.fg)
+                                        Text(item.rawTerm)
+                                            .font(AppPalette.microFont(weight: .semibold))
+                                            .foregroundStyle(palette.inkPrimary)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        Text(item.reason)
+                                            .font(AppPalette.microFont())
+                                            .foregroundStyle(p1.fg)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(palette.dataSurface.opacity(0.85), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 112)
                 }
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -573,6 +635,18 @@ struct BaselineInheritConfirmSheet: View {
             }
 
             HStack {
+                if isSelectedScope && ineligibleSelectedCount > 0 && eligibleSelectedCount > 0 {
+                    SecondaryActionButton(
+                        title: "自动剔除不符合项并沿用其余 \(eligibleSelectedCount) 条",
+                        icon: "line.3.horizontal.decrease.circle",
+                        isEnabled: !appState.isCodingLocked && !appState.coding.isBaselineBusy
+                    ) {
+                        dismiss()
+                        appState.coding.selectedRowIDs = Set(eligibleSelectedIDs)
+                        appState.runApplySelectedInheritedDecisions(termIDs: eligibleSelectedIDs)
+                    }
+                    .accessibilityIdentifier("coding.inheritConfirm.autoFilterAndApply")
+                }
                 Spacer()
                 SecondaryActionButton(title: "取消") { dismiss() }
                     .accessibilityIdentifier("coding.inheritConfirm.cancel")

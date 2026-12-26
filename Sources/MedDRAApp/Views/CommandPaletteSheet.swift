@@ -91,27 +91,23 @@ struct CommandPaletteSheet: View {
                         }
 
                         sectionTitle("切换工作区与快捷动作")
-                        paletteRow("查阅（智能检索 / 5 级树 / SMQ）", shortcut: "⌘1", icon: "magnifyingglass") {
+                        paletteRow("词典查阅（智能检索 / 5 级树 / SMQ）", shortcut: "⌘1", icon: "magnifyingglass") {
                             appState.switchWorkspace(to: .search); dismiss()
                         }
                         paletteRow("快捷编码", shortcut: "⌘2", icon: "bolt.fill") {
                             appState.switchWorkspace(to: .quickCode); dismiss()
                         }
-                        paletteRow("批量编码", shortcut: "⌘3", icon: "tablecells") {
+                        paletteRow("项目工作台（编码 / 医学审核 / 切库对比）", shortcut: "⌘3", icon: "tablecells") {
                             appState.switchWorkspace(to: .coding); dismiss()
                         }
-                        paletteRow("编码审核", shortcut: "⌘4", icon: "checkmark.shield") {
-                            appState.switchWorkspace(to: .audit); dismiss()
-                        }
-                        paletteRow("决策库", shortcut: "⌘5", icon: "bookmark.square") {
+                        paletteRow("决策库（当前项目 / 全局通用）", shortcut: "⌘4", icon: "bookmark.square") {
                             appState.switchWorkspace(to: .decisions); dismiss()
                         }
-                        paletteRow("打开新清单…", shortcut: "⌘I", icon: "square.and.arrow.down") {
-                            if appState.activeTab == .audit {
-                                dismiss(); appState.importAuditFile()
-                            } else {
-                                appState.switchWorkspace(to: .coding); dismiss(); appState.importListingFile()
-                            }
+                        paletteRow("新建研究项目…", shortcut: "⌘⇧N", icon: "folder.badge.plus") {
+                            dismiss(); appState.showNewProjectSheet = true
+                        }
+                        paletteRow("导入新清单…", shortcut: "⌘I", icon: "square.and.arrow.down") {
+                            appState.switchWorkspace(to: .coding); dismiss(); appState.importListingFile(openMapper: true)
                         }
                         paletteRow("打开收藏夹", shortcut: "⌘B", icon: "bookmark") {
                             appState.openRootSheet(.binAndHistory, binTab: .bin)

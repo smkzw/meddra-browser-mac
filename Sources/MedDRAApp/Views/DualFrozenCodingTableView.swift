@@ -50,7 +50,8 @@ func codingTriageBadgeStyle(_ row: CodingRowSummary, palette: AppPalette) -> (te
         return (label, s.fg, s.bg, s.border)
     case .aiMatched:
         let s = palette.nsSemantic(.p3)
-        return ("AI 已确定", s.fg, s.bg, s.border)
+        let label = row.source == "快速匹配" ? "快速初判" : "AI 已确定"
+        return (label, s.fg, s.bg, s.border)
     case .aiSuggestion:
         let s = palette.nsSemantic(.p3)
         return ("AI 待复核", s.fg, s.bg, s.border)
@@ -411,7 +412,7 @@ struct ColumnFilterPopoverView: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let oid = columnOID, !oid.isEmpty, oid != columnTitle {
-                    Text(oid)
+                    Text("字段代码：\(oid)")
                         .font(AppPalette.codeFont(size: 10.5))
                         .foregroundStyle(palette.inkMuted)
                         .lineLimit(1)
@@ -795,7 +796,9 @@ final class FrozenCodingNSTableView: NSTableView {
 final class DualFrozenContainerView: NSView {
     static let codingColumnIDs: Set<String> = [
         "dot", "term", "codingCompact",
-        "lltCode", "lltName", "ptCode", "ptName", "socCode", "socName"
+        "lltCode", "lltName", "ptCode", "ptName", "socCode", "socName",
+        "submitted.lltCode", "submitted.lltName", "effective.lltCode", "effective.lltName",
+        "effective.ptName", "effective.socName"
     ]
 
     let leftScrollView = NSScrollView()
@@ -987,6 +990,12 @@ struct DualFrozenCodingTableRepresentable: NSViewRepresentable {
     var triageBuckets: Set<CodingTriageBucket> = []
     var searchQuery: String = ""
     var drillTermID: String? = nil
+    var workbenchMode: WorkbenchMode = .coding
+    var isInProject: Bool = false
+    var pulseRequestNonce: UUID? = nil
+    var pulseRequestRowNumber: Int? = nil
+    var pulseSeverity: SeverityLevel = .p1
+    var onClearPulseRequest: (() -> Void)? = nil
     var savedScrollOriginProvider: (() -> CGPoint?)? = nil
     var onSaveScrollOrigin: ((_ sheetName: String, _ origin: CGPoint) -> Void)? = nil
 
@@ -1013,6 +1022,12 @@ struct DualFrozenCodingTableRepresentable: NSViewRepresentable {
     let onClearDecisionRow: (_ originalRowNumber: Int, _ termID: String) -> Void
     let onSaveDecision: (_ termID: String) -> Void
     let onLocateInTree: (_ termID: String) -> Void
+    var onSaveDecisionToGlobal: ((_ termID: String) -> Void)? = nil
+    var onConfirmOriginal: ((_ originalRowNumber: Int, _ row: AuditRow) -> Void)? = nil
+    var onAdoptProposed: ((_ originalRowNumber: Int, _ row: AuditRow, _ lltCode: UInt32) -> Void)? = nil
+    var onReviewRecode: ((_ originalRowNumber: Int, _ row: AuditRow) -> Void)? = nil
+    var onReviewQuery: ((_ originalRowNumber: Int, _ row: AuditRow) -> Void)? = nil
+    var onUndoReviewRow: (() -> Void)? = nil
     var onBatchQueryRows: (([(originalRowNumber: Int, termID: String?)]) -> Void)? = nil
     var onBatchIgnoreRows: (([(originalRowNumber: Int, termID: String?)]) -> Void)? = nil
 
@@ -1098,7 +1113,9 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
     private var lastIsDark: Bool = false
     private var lastLanguage: TermLanguage = .bilingual
     private var lastIsLocked: Bool = false
+    private var lastWorkbenchMode: WorkbenchMode = .coding
     private var lastScrollNonce: UUID?
+    private var lastPulseNonce: UUID?
     private var lastFilterPopoverKey: String?
     private var activePopover: NSPopover?
 
@@ -1108,6 +1125,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         self.lastIsDark = parent.palette.isDark
         self.lastLanguage = parent.language
         self.lastIsLocked = parent.isLocked
+        self.lastWorkbenchMode = parent.workbenchMode
     }
 
     func setHoveredRow(_ row: Int) {
@@ -1126,6 +1144,10 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             let statusCol = tv.column(withIdentifier: .init("status"))
             if statusCol >= 0 {
                 tv.reloadData(forRowIndexes: dirty, columnIndexes: IndexSet(integer: statusCol))
+            }
+            let findingsCol = tv.column(withIdentifier: .init("findings"))
+            if findingsCol >= 0 {
+                tv.reloadData(forRowIndexes: dirty, columnIndexes: IndexSet(integer: findingsCol))
             }
         }
     }
@@ -1148,6 +1170,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         let paletteChanged = lastIsDark != next.palette.isDark
         let langChanged = lastLanguage != next.language
         let lockChanged = lastIsLocked != next.isLocked
+        let modeChanged = lastWorkbenchMode != next.workbenchMode
         let sheetChanged = lastSheetName != next.table.sheetName || table.targetColumnIndex != next.table.targetColumnIndex
         let densityChanged = lastCompactDensity != next.compactRowDensity
         let expandChanged = lastExpandCoding != next.expandCodingColumns
@@ -1166,7 +1189,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             lastCompactDensity = next.compactRowDensity
         }
 
-        let needColumnRebuild = sheetChanged || expandChanged || hiddenChanged || frozenChanged
+        let needColumnRebuild = sheetChanged || expandChanged || hiddenChanged || frozenChanged || modeChanged
             || container.rightTableView.numberOfColumns == 0
 
         let oldTable = table
@@ -1180,6 +1203,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         lastEffectiveFrozen = container.effectiveFrozen
         lastLanguage = next.language
         lastIsLocked = next.isLocked
+        lastWorkbenchMode = next.workbenchMode
 
         if needColumnRebuild {
             reconfigureColumns(preserveCurrentScroll: !sheetChanged && didAttachInitialScroll)
@@ -1187,13 +1211,14 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             container.layoutSubtreeIfNeeded()
         }
 
-        if rowOrderChanged || sheetChanged || paletteChanged || langChanged || lockChanged || densityChanged || needColumnRebuild {
+        if rowOrderChanged || sheetChanged || paletteChanged || langChanged || lockChanged || densityChanged || modeChanged || needColumnRebuild {
             rebuildRowLookup()
             container.leftTableView.reloadData()
             container.rightTableView.reloadData()
         } else if oldRev != next.tableRevision {
             // O(1) incremental AI-backfill & decision refresh: NEVER reload untouched raw clinical columns!
             var changed = IndexSet()
+            var newlyBackfilled = IndexSet()
             for (vIdx, srcIdx) in visibleIndices.enumerated() {
                 guard srcIdx < oldTable.rows.count, srcIdx < table.rows.count else {
                     changed.insert(vIdx)
@@ -1201,8 +1226,13 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 }
                 let a = oldTable.rows[srcIdx]
                 let b = table.rows[srcIdx]
-                if a.coding != b.coding || a.isException != b.isException {
+                if a.coding != b.coding || a.isException != b.isException || a.effective != b.effective || a.proposed != b.proposed {
                     changed.insert(vIdx)
+                    let wasAIPending = a.coding?.triage == .aiPending || a.coding == nil
+                    let isAIFilled = b.coding?.triage == .aiMatched || b.coding?.triage == .aiSuggestion
+                    if wasAIPending && isAIFilled {
+                        newlyBackfilled.insert(vIdx)
+                    }
                 }
             }
             if !changed.isEmpty {
@@ -1210,7 +1240,6 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 if !leftCols.isEmpty {
                     container.leftTableView.reloadData(forRowIndexes: changed, columnIndexes: leftCols)
                 }
-                // On right table, only reload coding-related columns (status + coding cols if unfrozen)
                 var rightDirty = IndexSet()
                 for (i, col) in container.rightTableView.tableColumns.enumerated() {
                     if !col.identifier.rawValue.hasPrefix("raw.") {
@@ -1219,6 +1248,15 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 }
                 if !rightDirty.isEmpty {
                     container.rightTableView.reloadData(forRowIndexes: changed, columnIndexes: rightDirty)
+                }
+            }
+            // Subtle 0.6s fade on currently visible newly backfilled left-frozen rows (respects Reduce Motion)
+            if !newlyBackfilled.isEmpty {
+                let visibleRange = container.leftTableView.rows(in: container.leftTableView.visibleRect)
+                for vIdx in newlyBackfilled where NSLocationInRange(vIdx, visibleRange) {
+                    if let rv = container.leftTableView.rowView(atRow: vIdx, makeIfNecessary: false) as? DualCodingRowView {
+                        rv.triggerBackfillFade()
+                    }
                 }
             }
         }
@@ -1234,14 +1272,26 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         // Sync selection
         syncSelection(selectedRow: next.selectedOriginalRow, selectedRows: next.selectedOriginalRows)
 
-        // Programmatic row scroll
+        // Programmatic centered row scroll + optional 0.8s locate pulse (ERR-01)
         if let nonce = next.scrollRequestNonce, nonce != lastScrollNonce {
             lastScrollNonce = nonce
             if let rNum = next.scrollRequestRowNumber, let vIdx = rawRowToVisible[rNum] {
-                container.rightTableView.scrollRowToVisible(vIdx)
-                container.leftTableView.scrollRowToVisible(vIdx)
+                scrollRowCentered(vIdx, in: container)
             }
             DispatchQueue.main.async { next.onClearRowScrollRequest() }
+        }
+        if let pNonce = next.pulseRequestNonce, pNonce != lastPulseNonce {
+            lastPulseNonce = pNonce
+            if let rNum = next.pulseRequestRowNumber, let vIdx = rawRowToVisible[rNum] {
+                scrollRowCentered(vIdx, in: container)
+                if let lv = container.leftTableView.rowView(atRow: vIdx, makeIfNecessary: false) as? DualCodingRowView {
+                    lv.triggerLocatePulse(severity: next.pulseSeverity)
+                }
+                if let rv = container.rightTableView.rowView(atRow: vIdx, makeIfNecessary: false) as? DualCodingRowView {
+                    rv.triggerLocatePulse(severity: next.pulseSeverity)
+                }
+            }
+            DispatchQueue.main.async { next.onClearPulseRequest?() }
         }
 
         // Programmatic filter popover trigger (e.g., clicking active filter chip)
@@ -1254,6 +1304,19 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 self.lastFilterPopoverKey = nil
             }
         }
+    }
+
+    private func scrollRowCentered(_ vIdx: Int, in container: DualFrozenContainerView) {
+        let tv = container.rightTableView
+        let rect = tv.rect(ofRow: vIdx)
+        let clipH = container.rightClipView.bounds.height
+        let targetY = max(-container.rightClipView.contentInsets.top, rect.midY - clipH * 0.5)
+        let maxY = max(-container.rightClipView.contentInsets.top, tv.bounds.height - clipH + container.rightClipView.contentInsets.bottom)
+        let clampedY = min(targetY, maxY)
+        container.rightClipView.scroll(to: CGPoint(x: container.rightClipView.bounds.origin.x, y: clampedY))
+        container.rightScrollView.reflectScrolledClipView(container.rightClipView)
+        tv.scrollRowToVisible(vIdx)
+        container.leftTableView.scrollRowToVisible(vIdx)
     }
 
     private func rebuildRowLookup() {
@@ -1303,23 +1366,37 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             for col in tv.tableColumns.reversed() { tv.removeTableColumn(col) }
         }
 
+        let isReview = parent.workbenchMode == .review
         let codingSpecs: [(String, String, CGFloat, CGFloat, CGFloat)]
         if expanded {
-            codingSpecs = [
-                ("dot", "", 24, 24, 26),
-                ("term", "原话", 136, 90, 320),
-                ("lltCode", "LLT 编码", 88, 76, 120),
-                ("lltName", "LLT 名称", 128, 90, 280),
-                ("ptCode", "PT 编码", 88, 76, 120),
-                ("ptName", "PT 名称", 128, 90, 280),
-                ("socCode", "主 SOC 编码", 94, 80, 120),
-                ("socName", "主 SOC 名称", 116, 90, 240)
-            ]
+            if isReview {
+                codingSpecs = [
+                    ("dot", "", 24, 24, 26),
+                    ("term", "原话", 136, 90, 320),
+                    ("submitted.lltCode", "原 LLT 码", 88, 76, 120),
+                    ("submitted.lltName", "原 LLT 名称", 124, 90, 260),
+                    ("effective.lltCode", "复核 LLT 码", 92, 76, 120),
+                    ("effective.lltName", "复核 LLT 名称", 128, 90, 260),
+                    ("effective.ptName", "复核 PT", 118, 90, 240),
+                    ("effective.socName", "复核主 SOC", 116, 90, 240)
+                ]
+            } else {
+                codingSpecs = [
+                    ("dot", "", 24, 24, 26),
+                    ("term", "原话", 136, 90, 320),
+                    ("lltCode", "LLT 编码", 88, 76, 120),
+                    ("lltName", "LLT 名称", 128, 90, 280),
+                    ("ptCode", "PT 编码", 88, 76, 120),
+                    ("ptName", "PT 名称", 128, 90, 280),
+                    ("socCode", "主 SOC 编码", 94, 80, 120),
+                    ("socName", "主 SOC 名称", 116, 90, 240)
+                ]
+            }
         } else {
             codingSpecs = [
                 ("dot", "", 24, 24, 26),
                 ("term", "原话 / 行号", 148, 108, 320),
-                ("codingCompact", "LLT / PT · 主 SOC", 224, 156, 420)
+                ("codingCompact", isReview ? "原编码 → 核查/建议" : "LLT / PT · 主 SOC", isReview ? 268 : 224, 156, 440)
             ]
         }
 
@@ -1344,7 +1421,11 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             targetForCoding.addTableColumn(makeColumn(id: id, title: title, width: w, minW: minW, maxW: maxW))
         }
 
-        container.rightTableView.addTableColumn(makeColumn(id: "status", title: "分流 / 来源", width: 120, minW: 100, maxW: 190))
+        if isReview {
+            container.rightTableView.addTableColumn(makeColumn(id: "findings", title: "核查发现 / 处置", width: 176, minW: 132, maxW: 280))
+        } else {
+            container.rightTableView.addTableColumn(makeColumn(id: "status", title: "分流 / 来源", width: 120, minW: 100, maxW: 190))
+        }
 
         // 100% original non-sensitive columns in original Excel column order
         let sampleRows = table.rows.prefix(100)
@@ -1384,7 +1465,9 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
 
     func columnKey(for col: NSTableColumn) -> String {
         let raw = col.identifier.rawValue
-        if raw == "codingCompact" { return "lltName" }
+        if raw == "codingCompact" {
+            return parent.workbenchMode == .review ? "submitted.lltName" : "lltName"
+        }
         return raw
     }
 
@@ -1477,7 +1560,15 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 "ptName": "PT 名称",
                 "socCode": "主 SOC 编码",
                 "socName": "主 SOC 名称",
-                "status": "分流 / 来源"
+                "status": "分流 / 来源",
+                "findings": "核查发现 / 处置",
+                "findings.risk": "核查分级",
+                "submitted.lltCode": "原 LLT 编码",
+                "submitted.lltName": "原 LLT 名称",
+                "effective.lltCode": "复核 LLT 编码",
+                "effective.lltName": "复核 LLT 名称",
+                "effective.ptName": "复核 PT",
+                "effective.socName": "复核主 SOC"
             ]
             title = names[columnKey] ?? columnKey
             oid = nil
@@ -1609,7 +1700,17 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         case "dot":
             let v = (tableView.makeView(withIdentifier: col.identifier, owner: self) as? DotCellView) ?? DotCellView()
             v.identifier = col.identifier
-            if let coding {
+            if parent.workbenchMode == .review {
+                if item.effective != nil {
+                    v.dot.layer?.backgroundColor = pal.nsSemantic(.ok).fg.cgColor
+                } else if coding?.status == .query {
+                    v.dot.layer?.backgroundColor = pal.nsSemantic(.p1).fg.cgColor
+                } else if let sub = item.submitted, sub.risk != .ok {
+                    v.dot.layer?.backgroundColor = pal.nsSemantic(sub.risk.severity).fg.cgColor
+                } else {
+                    v.dot.layer?.backgroundColor = pal.nsInkMuted.withAlphaComponent(0.28).cgColor
+                }
+            } else if let coding {
                 v.dot.layer?.backgroundColor = codingTriageDotColor(coding.triage, palette: pal).cgColor
             } else {
                 v.dot.layer?.backgroundColor = pal.nsInkMuted.withAlphaComponent(0.28).cgColor
@@ -1641,6 +1742,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             v.identifier = col.identifier
             v.configure(
                 row: item,
+                workbenchMode: parent.workbenchMode,
                 language: parent.language,
                 compact: compact,
                 palette: pal,
@@ -1651,6 +1753,48 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 },
                 onCopyCode: { [weak self] code in
                     self?.parent.onCopyText(String(code), "已复制代码 \(String(code))")
+                }
+            )
+            return v
+
+        case "submitted.lltCode", "submitted.lltName", "effective.lltCode", "effective.lltName", "effective.ptName", "effective.socName":
+            let v = (tableView.makeView(withIdentifier: col.identifier, owner: self) as? ClinicalValueCellView) ?? ClinicalValueCellView()
+            v.identifier = col.identifier
+            let val = item.value(for: colID)
+            let isCode = colID.hasSuffix("Code")
+            v.valueLabel.font = isCode ? .monospacedDigitSystemFont(ofSize: 12, weight: .regular) : .systemFont(ofSize: 12.5, weight: colID.hasSuffix("lltName") ? .medium : .regular)
+            v.valueLabel.stringValue = val.isEmpty ? "—" : val
+            v.valueLabel.textColor = val.isEmpty ? pal.nsInkTertiary : (isSelected ? pal.nsInkPrimary : pal.nsInkBody)
+            v.toolTip = val.isEmpty ? nil : val
+            return v
+
+        case "findings":
+            let v = (tableView.makeView(withIdentifier: col.identifier, owner: self) as? DualStatusActionCellView) ?? DualStatusActionCellView()
+            v.identifier = col.identifier
+            let showButtons = (row == hoveredRow || isSelected) && item.submitted != nil
+            v.configureReview(
+                row: item,
+                showButtons: showButtons,
+                isLocked: parent.isLocked,
+                palette: pal,
+                onPrimary: { [weak self] in
+                    guard let self, let sub = item.submitted else { return }
+                    let proposedDiff: UInt32? = item.proposed?.llt.flatMap { $0.code != sub.submittedLLT ? $0.code : nil }
+                    if let code = proposedDiff, sub.risk != .ok {
+                        self.parent.onAdoptProposed?(item.originalRowNumber, sub, code)
+                    } else if sub.risk != .p0 && sub.risk != .p1 && sub.submittedLLT != nil && sub.llt?.code == sub.submittedLLT {
+                        self.parent.onConfirmOriginal?(item.originalRowNumber, sub)
+                    } else {
+                        self.parent.onReviewRecode?(item.originalRowNumber, sub)
+                    }
+                },
+                onRecode: { [weak self] in
+                    guard let self, let sub = item.submitted else { return }
+                    self.parent.onReviewRecode?(item.originalRowNumber, sub)
+                },
+                onQuery: { [weak self] in
+                    guard let self, let sub = item.submitted else { return }
+                    self.parent.onReviewQuery?(item.originalRowNumber, sub)
                 }
             )
             return v
@@ -1800,8 +1944,44 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         }
 
         guard let coding = item.coding else {
-            add("空原话行（无待编码内容）", enabled: false) {}
+            if parent.workbenchMode == .review, let sub = item.submitted {
+                let canConfirm = sub.risk != .p0 && sub.risk != .p1 && sub.submittedLLT != nil && sub.llt?.code == sub.submittedLLT
+                add("确认原编码", enabled: !locked && canConfirm) { [weak self] in
+                    self?.parent.onConfirmOriginal?(item.originalRowNumber, sub)
+                }
+                add("修改编码…", enabled: !locked) { [weak self] in
+                    self?.parent.onReviewRecode?(item.originalRowNumber, sub)
+                }
+                add("标记待质疑", enabled: !locked) { [weak self] in
+                    self?.parent.onReviewQuery?(item.originalRowNumber, sub)
+                }
+            } else {
+                add("空原话行（无待编码内容）", enabled: false) {}
+            }
             return menu
+        }
+
+        if parent.workbenchMode == .review, let sub = item.submitted {
+            let canConfirm = !locked && sub.risk != .p0 && sub.risk != .p1 && sub.submittedLLT != nil && sub.llt?.code == sub.submittedLLT
+            let proposedCode: UInt32? = item.proposed?.llt.flatMap { $0.code != sub.submittedLLT ? $0.code : nil }
+            add("确认原编码", enabled: canConfirm) { [weak self] in
+                guard canConfirm else { return }
+                self?.parent.onConfirmOriginal?(item.originalRowNumber, sub)
+            }
+            add(proposedCode.map { "采纳建议编码 (\($0))" } ?? "采纳建议编码", enabled: !locked && proposedCode != nil) { [weak self] in
+                guard let proposedCode else { return }
+                self?.parent.onAdoptProposed?(item.originalRowNumber, sub, proposedCode)
+            }
+            add("修改编码…", enabled: !locked) { [weak self] in
+                self?.parent.onReviewRecode?(item.originalRowNumber, sub)
+            }
+            add("标记待质疑", enabled: !locked) { [weak self] in
+                self?.parent.onReviewQuery?(item.originalRowNumber, sub)
+            }
+            add("撤销上次处置", enabled: !locked && parent.onUndoReviewRow != nil) { [weak self] in
+                self?.parent.onUndoReviewRow?()
+            }
+            menu.addItem(.separator())
         }
 
         let canAccept = CodingTableRepresentable.canAcceptDisplayedRow(coding, isLocked: locked)
@@ -1809,39 +1989,50 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         let canSave = CodingTableRepresentable.canSaveDecisionRow(coding, isLocked: locked)
         let occCount = parent.occurrenceCountByTerm[coding.id] ?? coding.occurrenceCount
 
-        if let llt = coding.llt {
+        if parent.workbenchMode == .coding, let llt = coding.llt {
             add("采纳当前编码 (\(llt.code))", enabled: canAccept) { [weak self] in
                 guard canAccept else { return }
                 self?.parent.onSelectRow(item.originalRowNumber, coding.id)
                 self?.parent.onAcceptDisplayed(coding.id, llt.code)
             }
         }
-        add("修改编码…   E", enabled: !locked) { [weak self] in
-            guard !locked else { return }
-            self?.parent.onRecodeRow(item.originalRowNumber, coding.id, item.isException)
+        if parent.workbenchMode == .coding {
+            add("修改编码…   E", enabled: !locked) { [weak self] in
+                guard !locked else { return }
+                self?.parent.onRecodeRow(item.originalRowNumber, coding.id, item.isException)
+            }
         }
         add("发起 AI 辅助辨析", enabled: canRequestAI) { [weak self] in
             guard canRequestAI else { return }
             self?.parent.onRequestAI(coding.id)
         }
-        add("标记待质疑", enabled: !locked) { [weak self] in
-            guard !locked else { return }
-            self?.parent.onQueryRow(item.originalRowNumber, coding.id)
-        }
-        add("忽略   R", enabled: !locked) { [weak self] in
-            guard !locked else { return }
-            self?.parent.onIgnoreRow(item.originalRowNumber, coding.id)
-        }
-        let canClear = !locked && (item.isException || coding.status == .adjusted || coding.status == .query || coding.status == .ignored)
-        add("清除人工决定   U", enabled: canClear) { [weak self] in
-            guard canClear else { return }
-            self?.parent.onClearDecisionRow(item.originalRowNumber, coding.id)
+        if parent.workbenchMode == .coding {
+            add("标记待质疑", enabled: !locked) { [weak self] in
+                guard !locked else { return }
+                self?.parent.onQueryRow(item.originalRowNumber, coding.id)
+            }
+            add("忽略   R", enabled: !locked) { [weak self] in
+                guard !locked else { return }
+                self?.parent.onIgnoreRow(item.originalRowNumber, coding.id)
+            }
+            let canClear = !locked && (item.isException || coding.status == .adjusted || coding.status == .query || coding.status == .ignored)
+            add("清除人工决定   U", enabled: canClear) { [weak self] in
+                guard canClear else { return }
+                self?.parent.onClearDecisionRow(item.originalRowNumber, coding.id)
+            }
         }
         menu.addItem(.separator())
-        add("存入决策库", enabled: canSave) { [weak self] in
+        add(parent.isInProject ? "存入当前项目决策库" : "存入决策库", enabled: canSave) { [weak self] in
             guard canSave else { return }
             self?.parent.onSelectRow(item.originalRowNumber, coding.id)
             self?.parent.onSaveDecision(coding.id)
+        }
+        if parent.isInProject {
+            add("同时存入全局通用决策库", enabled: canSave) { [weak self] in
+                guard canSave else { return }
+                self?.parent.onSelectRow(item.originalRowNumber, coding.id)
+                self?.parent.onSaveDecisionToGlobal?(coding.id)
+            }
         }
         add("查看详情   D") { [weak self] in
             self?.parent.onClickLLT(item.originalRowNumber, coding.id)
@@ -1920,6 +2111,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
 
             exceptionLabel.font = .systemFont(ofSize: 10, weight: .semibold)
             exceptionLabel.stringValue = "特例"
+            exceptionLabel.toolTip = "本行已单独改码，不随同名原话联动"
             exceptionLabel.translatesAutoresizingMaskIntoConstraints = false
             exceptionLabel.setContentHuggingPriority(.required, for: .horizontal)
             exceptionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -2028,10 +2220,62 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             if let currentCode { onCopyCode?(currentCode) }
         }
 
-        func configure(row: SheetRowHandle, language: TermLanguage, compact: Bool, palette: AppPalette, subColor: NSColor, onLLTMouseDown: @escaping () -> Void, onCopyCode: @escaping (UInt32) -> Void) {
+        func configure(row: SheetRowHandle, workbenchMode: WorkbenchMode, language: TermLanguage, compact: Bool, palette: AppPalette, subColor: NSColor, onLLTMouseDown: @escaping () -> Void, onCopyCode: @escaping (UInt32) -> Void) {
             self.onCopyCode = onCopyCode
             topConstraint?.constant = compact ? 7.5 : 7
             subLabel.isHidden = compact
+
+            if workbenchMode == .review, let sub = row.submitted {
+                let submittedCode = sub.submittedLLT.map(String.init) ?? row.value(for: "submitted.lltCode")
+                let submittedName = row.value(for: "submitted.lltName").isEmpty ? (sub.llt?.displayPrimary(language: language) ?? "") : row.value(for: "submitted.lltName")
+                if let eff = row.effective, let effLLT = eff.llt {
+                    let name = (language == .en && !effLLT.secondary.isEmpty) ? effLLT.secondary : effLLT.primary
+                    lltButton.text = "✓ \(name)"
+                    lltButton.baseColor = palette.nsSemantic(.ok).fg
+                    lltButton.isInteractive = true
+                    lltButton.onMouseDown = { _, _ in onLLTMouseDown() }
+                    currentCode = effLLT.code
+                    codePill.isHidden = false
+                    codePill.configure(title: String(effLLT.code), font: .monospacedSystemFont(ofSize: 10.5, weight: .medium), palette: palette, style: .codeChip)
+                    let ptName = eff.pt.map { (language == .en && !$0.secondary.isEmpty) ? $0.secondary : $0.primary } ?? ""
+                    let changed = sub.submittedLLT != effLLT.code
+                    subLabel.stringValue = changed
+                        ? "原 \(submittedCode.isEmpty ? "无" : submittedCode) → 已修订 · PT \(ptName)"
+                        : "已确认原码 · PT \(ptName)"
+                    subLabel.textColor = subColor
+                } else {
+                    let origDisplay = submittedName.isEmpty ? (submittedCode.isEmpty ? "未提供原码" : "原码 \(submittedCode)") : "原: \(submittedName)"
+                    lltButton.text = origDisplay
+                    lltButton.baseColor = sub.risk == .p0 ? palette.nsSemantic(.p0).fg : palette.nsInkPrimary
+                    lltButton.hoverColor = palette.nsTextAccentHover
+                    lltButton.isInteractive = row.coding != nil
+                    lltButton.onMouseDown = row.coding != nil ? { _, _ in onLLTMouseDown() } : nil
+                    if let code = sub.submittedLLT {
+                        currentCode = code
+                        codePill.isHidden = false
+                        codePill.configure(title: String(code), font: .monospacedSystemFont(ofSize: 10.5, weight: .medium), palette: palette, style: .codeChip)
+                    } else {
+                        currentCode = nil
+                        codePill.isHidden = true
+                    }
+                    if let prop = row.proposed?.llt, prop.code != sub.submittedLLT {
+                        let pName = (language == .en && !prop.secondary.isEmpty) ? prop.secondary : prop.primary
+                        subLabel.stringValue = "→ 建议: \(pName) (\(prop.code))"
+                        subLabel.textColor = palette.nsTextAccent
+                    } else if let firstFinding = row.findings.first {
+                        subLabel.stringValue = firstFinding.reason
+                        subLabel.textColor = palette.nsSemantic(sub.risk.severity).fg
+                    } else if let pt = sub.pt {
+                        subLabel.stringValue = "PT \(pt.displayPrimary(language: language)) · 核查一致"
+                        subLabel.textColor = subColor
+                    } else {
+                        subLabel.stringValue = ""
+                        subLabel.textColor = subColor
+                    }
+                }
+                lltButton.invalidateIntrinsicContentSize()
+                return
+            }
 
             guard let coding = row.coding else {
                 lltButton.text = "—"
@@ -2128,6 +2372,64 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
 
         @objc private func recodeClicked() { onRecode?() }
         @objc private func queryClicked() { onQuery?() }
+
+        func configureReview(
+            row: SheetRowHandle,
+            showButtons: Bool,
+            isLocked: Bool,
+            palette: AppPalette,
+            onPrimary: @escaping () -> Void,
+            onRecode: @escaping () -> Void,
+            onQuery: @escaping () -> Void
+        ) {
+            self.onRecode = onRecode
+            self.onQuery = onQuery
+            guard let sub = row.submitted else {
+                badgeBox.isHidden = true
+                recodeBtn.isHidden = true
+                queryBtn.isHidden = true
+                return
+            }
+            if showButtons {
+                badgeBox.isHidden = true
+                recodeBtn.isHidden = false
+                queryBtn.isHidden = false
+                let btnFont = NSFont.systemFont(ofSize: 11, weight: .medium)
+                let hasValidProp = row.proposed?.llt.flatMap { $0.code != sub.submittedLLT ? $0.code : nil } != nil && sub.risk != .ok
+                recodeBtn.configure(title: hasValidProp ? "采纳" : "改码", font: btnFont, palette: palette, style: .action)
+                self.onRecode = hasValidProp ? onPrimary : onRecode
+                queryBtn.configure(title: "质疑", font: btnFont, palette: palette, style: .action)
+                recodeBtn.isEnabled = !isLocked
+                queryBtn.isEnabled = !isLocked
+            } else {
+                recodeBtn.isHidden = true
+                queryBtn.isHidden = true
+                if row.effective != nil {
+                    let s = palette.nsSemantic(.ok)
+                    badgeBox.isHidden = false
+                    badgeLabel.stringValue = "已签核"
+                    badgeLabel.textColor = s.fg
+                    badgeBox.layer?.backgroundColor = s.bg.cgColor
+                    badgeBox.layer?.borderColor = s.border.cgColor
+                } else if row.coding?.status == .query {
+                    let s = palette.nsSemantic(.p1)
+                    badgeBox.isHidden = false
+                    badgeLabel.stringValue = "待质疑"
+                    badgeLabel.textColor = s.fg
+                    badgeBox.layer?.backgroundColor = s.bg.cgColor
+                    badgeBox.layer?.borderColor = s.border.cgColor
+                } else if sub.risk != .ok {
+                    let s = palette.nsSemantic(sub.risk.severity)
+                    badgeBox.isHidden = false
+                    badgeLabel.stringValue = row.findings.first?.reason ?? sub.risk.shortClinicalLabelZh
+                    badgeLabel.textColor = s.fg
+                    badgeBox.layer?.backgroundColor = s.bg.cgColor
+                    badgeBox.layer?.borderColor = s.border.cgColor
+                } else {
+                    badgeBox.isHidden = true
+                }
+            }
+        }
 
         func configure(coding: CodingRowSummary?, showButtons: Bool, isLocked: Bool, palette: AppPalette, onRecode: @escaping () -> Void, onQuery: @escaping () -> Void) {
             self.onRecode = onRecode

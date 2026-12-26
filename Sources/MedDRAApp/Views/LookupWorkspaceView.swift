@@ -10,7 +10,7 @@ struct LookupWorkspaceView: View {
         VStack(spacing: 0) {
             PageHeader {
                 HStack(spacing: 10) {
-                    Text("查阅")
+                    Text("词典查阅")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(palette.inkPrimary)
                         .fixedSize(horizontal: true, vertical: false)

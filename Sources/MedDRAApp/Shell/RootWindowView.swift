@@ -95,7 +95,7 @@ struct RootWindowView: View {
                                 Text("松开以导入清单或草稿")
                                     .font(AppPalette.sectionFont(weight: .semibold))
                                     .foregroundStyle(palette.inkPrimary)
-                                Text("支持 .xlsx / .xlsm / .csv / .tsv / .meddra-draft.json")
+                                Text("支持 Excel / CSV 临床清单与项目草稿")
                                     .font(AppPalette.compactFont())
                                     .foregroundStyle(palette.inkMuted)
                             }
@@ -132,6 +132,24 @@ struct RootWindowView: View {
             .preferredColorScheme(appState.preferredColorScheme)
             .sheetToastOverlay(appState: appState)
         }
+        .sheet(isPresented: $appState.showNewProjectSheet) {
+            ProjectEditorSheet(appState: appState, editing: nil)
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
+        }
+        .sheet(item: $appState.editingProject) { project in
+            ProjectEditorSheet(appState: appState, editing: project)
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
+        }
+        .sheet(isPresented: $appState.showArchiveTempBatchSheet) {
+            ArchiveTempBatchSheet(appState: appState)
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
+        }
         .alert(
             appState.pendingColdLoadPrompt?.title ?? "确认切换模型？",
             isPresented: Binding(
@@ -142,7 +160,7 @@ struct RootWindowView: View {
             Button("取消", role: .cancel) { appState.pendingColdLoadPrompt = nil }
             Button(appState.pendingColdLoadPrompt?.confirmLabel ?? "继续切换并执行") { appState.confirmPendingColdLoad() }
         } message: {
-            Text(appState.pendingColdLoadPrompt?.message ?? "切换模型约需 1–3 分钟，将暂时替换 Spark 主力模型，是否继续？")
+            Text(appState.pendingColdLoadPrompt?.message ?? "切换模型约需 1–3 分钟，将暂时替换当前主力模型，是否继续？")
         }
         .onChange(of: appState.isSwitchingRelease, initial: true) { _, switching in
             switchDebounceTask?.cancel()
@@ -191,10 +209,8 @@ struct RootWindowView: View {
             LookupWorkspaceView(appState: appState)
         case .quickCode:
             QuickCodeView(appState: appState)
-        case .coding:
+        case .coding, .audit:
             CodingWorkspaceView(appState: appState)
-        case .audit:
-            AuditWorkbenchView(appState: appState)
         case .decisions:
             DecisionLibraryView(appState: appState)
         case .settings:

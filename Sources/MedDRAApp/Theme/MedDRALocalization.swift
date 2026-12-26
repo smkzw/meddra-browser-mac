@@ -31,7 +31,7 @@ extension TermLevel {
 
 extension MatchChannel {
     var shortCode: String {
-        "C\(rawValue)"
+        ""
     }
 
     var labelZh: String {
@@ -48,7 +48,7 @@ extension MatchChannel {
     }
 
     var badgeZh: String {
-        "\(shortCode) \(labelZh)"
+        labelZh
     }
 }
 
@@ -86,15 +86,20 @@ extension ClinicalWarningType {
 
 extension CodingType {
     var shortBadge: String {
+        chineseShortName
+    }
+
+    var chineseShortName: String {
         switch self {
-        case .ae: return "AE"
-        case .mh: return "MH"
-        case .cm: return "CM"
-        case .ah: return "AH"
-        case .allergy: return "ALR"
-        case .ds: return "DS"
-        case .sh, .pr: return rawValue
-        case .procedure: return "手术"
+        case .ae: return "不良事件"
+        case .mh: return "既往病史"
+        case .cm: return "合并用药"
+        case .ah: return "用药史"
+        case .allergy: return "过敏史"
+        case .ds: return "疾病史"
+        case .sh: return "手术史"
+        case .pr: return "操作"
+        case .procedure: return "手术/操作"
         case .other: return "其他"
         }
     }
@@ -131,9 +136,9 @@ extension TextOperator {
 extension BooleanOperator {
     var labelZh: String {
         switch self {
-        case .and: return "且 (AND)"
-        case .or: return "或 (OR)"
-        case .not: return "非 (NOT)"
+        case .and: return "同时包含（且）"
+        case .or: return "任一满足（或）"
+        case .not: return "排除（不含）"
         }
     }
 
@@ -151,9 +156,9 @@ extension BooleanOperator {
 extension ClinicalRule {
     var tierLabelZh: String {
         switch tier {
-        case "L1": return "L1 临床同义"
-        case "L2": return "L2 检验缩写"
-        case "L3": return "L3 核对警示"
+        case "L1": return "临床同义词"
+        case "L2": return "检验缩写"
+        case "L3": return "核对警示"
         case "trend": return "检验趋势"
         default: return "扩展规则"
         }
@@ -417,12 +422,21 @@ extension CodingRisk {
         }
     }
 
+    var shortClinicalLabelZh: String {
+        switch self {
+        case .p0: return "错码·非现行"
+        case .p1: return "语义·漏拆"
+        case .p2: return "歧义·提示"
+        case .ok: return "核查一致"
+        }
+    }
+
     var labelZh: String {
         switch self {
-        case .p0: return "P0"
-        case .p1: return "P1"
-        case .p2: return "P2"
-        case .ok: return "通过"
+        case .p0: return "严重异常（错码/非现行）"
+        case .p1: return "重点复核（语义/漏拆）"
+        case .p2: return "一般提示（歧义/仅PT）"
+        case .ok: return "核查一致"
         }
     }
 }
@@ -636,7 +650,7 @@ enum CodingDiffFieldLabels {
         case "RECORD_ANCHOR": return "记录对齐不唯一"
         case "DECISION": return "上轮审阅状态不一致"
         case "NOTE": return "复合事件缺少有效改码依据"
-        default: return key
+        default: return "其他字段（\(key)）"
         }
     }
 }

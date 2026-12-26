@@ -328,7 +328,7 @@ struct RecentTasksEmptyCard: View {
                             HStack(spacing: 8) {
                                 SeverityBadge(
                                     severity: file.kind == .coding ? .p3 : .ok,
-                                    text: file.kind == .coding ? "批量编码" : "编码审核"
+                                    text: file.kind == .coding ? "新建编码" : "医学审核"
                                 )
                                 Text(file.filename)
                                     .font(AppPalette.compactFont(weight: .semibold))

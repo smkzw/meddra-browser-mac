@@ -34,9 +34,13 @@ struct SettingsView: View {
     @State private var keychainFeedback: (text: String, severity: SeverityLevel)? = nil
     @State private var lastProbeDiagnostic: String? = nil
     @State private var lastProbeIsError = false
+    @State private var invalidCustomURL: String? = nil
+    @State private var invalidCustomModel: String? = nil
+    @FocusState private var customURLFocused: Bool
+    @FocusState private var customModelFocused: Bool
 
     private var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.4.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.5.0"
     }
 
     private var selectedDGXModel: DGXModel? {
@@ -118,7 +122,7 @@ struct SettingsView: View {
             Text(
                 pendingEvictionClient?.preset.model == "lingsante"
                     ? "将唤醒独立医疗多模态模型（约 5 秒），不影响主力模型，是否继续？"
-                    : "切换模型约需 1–3 分钟，将暂时替换 Spark 主力模型，是否继续？"
+                    : "切换模型约需 1–3 分钟，将暂时替换当前主力模型，是否继续？"
             )
         }
     }
@@ -338,7 +342,7 @@ struct SettingsView: View {
         switch group {
         case .resident: return "常驻在线 · 推荐主力"
         case .medical: return "按需唤醒独立节点（约 5 秒），不影响主力模型"
-        case .alternate: return "按需切模，约需 1–3 分钟，将暂时替换 Spark 主力模型"
+        case .alternate: return "按需切模，约需 1–3 分钟，将暂时替换当前主力模型"
         }
     }
 
@@ -427,35 +431,55 @@ struct SettingsView: View {
                         }
 
                         if appState.endpointID == .custom {
-                            HStack(spacing: 12) {
-                                Text("接口地址")
-                                    .font(AppPalette.bodyFont(weight: .medium))
-                                    .foregroundStyle(palette.inkPrimary)
-                                    .frame(width: 84, alignment: .leading)
-                                TextField("", text: $appState.aiCustomURL, prompt: Text(""))
-                                    .textFieldStyle(.plain)
-                                    .font(AppPalette.codeFont(size: 12))
-                                    .foregroundStyle(palette.inkPrimary)
-                                    .highContrastPlaceholder("https://.../v1", isEmpty: appState.aiCustomURL.isEmpty, font: AppPalette.codeFont(size: 12))
-                                    .padding(.horizontal, 10)
-                                    .frame(height: AppPalette.formControlHeight)
-                                    .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 12) {
+                                    Text("接口地址")
+                                        .font(AppPalette.bodyFont(weight: .medium))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .frame(width: 84, alignment: .leading)
+                                    TextField("", text: $appState.aiCustomURL, prompt: Text(""))
+                                        .textFieldStyle(.plain)
+                                        .font(AppPalette.codeFont(size: 12))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .highContrastPlaceholder("https://.../v1", isEmpty: appState.aiCustomURL.isEmpty, font: AppPalette.codeFont(size: 12))
+                                        .focused($customURLFocused)
+                                        .onChange(of: appState.aiCustomURL) { _, _ in invalidCustomURL = nil }
+                                        .padding(.horizontal, 10)
+                                        .frame(height: AppPalette.formControlHeight)
+                                        .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(invalidCustomURL != nil ? palette.semantic(.p0).fg : palette.borderStrong, lineWidth: invalidCustomURL != nil ? 1.4 : 0.85))
+                                }
+                                if let err = invalidCustomURL {
+                                    Text(err)
+                                        .font(AppPalette.microFont(weight: .medium))
+                                        .foregroundStyle(palette.semantic(.p0).fg)
+                                        .padding(.leading, 96)
+                                }
                             }
-                            HStack(spacing: 12) {
-                                Text("模型名称")
-                                    .font(AppPalette.bodyFont(weight: .medium))
-                                    .foregroundStyle(palette.inkPrimary)
-                                    .frame(width: 84, alignment: .leading)
-                                TextField("", text: $appState.aiCustomModel, prompt: Text(""))
-                                    .textFieldStyle(.plain)
-                                    .font(AppPalette.codeFont(size: 12))
-                                    .foregroundStyle(palette.inkPrimary)
-                                    .highContrastPlaceholder("model-id", isEmpty: appState.aiCustomModel.isEmpty, font: AppPalette.codeFont(size: 12))
-                                    .padding(.horizontal, 10)
-                                    .frame(height: AppPalette.formControlHeight)
-                                    .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 12) {
+                                    Text("模型名称")
+                                        .font(AppPalette.bodyFont(weight: .medium))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .frame(width: 84, alignment: .leading)
+                                    TextField("", text: $appState.aiCustomModel, prompt: Text(""))
+                                        .textFieldStyle(.plain)
+                                        .font(AppPalette.codeFont(size: 12))
+                                        .foregroundStyle(palette.inkPrimary)
+                                        .highContrastPlaceholder("输入模型名称，如 glm-5.3-flash", isEmpty: appState.aiCustomModel.isEmpty, font: AppPalette.codeFont(size: 12))
+                                        .focused($customModelFocused)
+                                        .onChange(of: appState.aiCustomModel) { _, _ in invalidCustomModel = nil }
+                                        .padding(.horizontal, 10)
+                                        .frame(height: AppPalette.formControlHeight)
+                                        .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(invalidCustomModel != nil ? palette.semantic(.p0).fg : palette.borderStrong, lineWidth: invalidCustomModel != nil ? 1.4 : 0.85))
+                                }
+                                if let err = invalidCustomModel {
+                                    Text(err)
+                                        .font(AppPalette.microFont(weight: .medium))
+                                        .foregroundStyle(palette.semantic(.p0).fg)
+                                        .padding(.leading, 96)
+                                }
                             }
                         } else if appState.endpointID == .cms {
                             HStack(spacing: 12) {
@@ -566,7 +590,7 @@ struct SettingsView: View {
                                                 }
                                             }
                                         }
-                                        Section("按需切模 · 暂替 Spark 主力") {
+                                        Section("按需切模 · 暂替当前主力模型") {
                                             ForEach(alternateModels) { m in
                                                 Button {
                                                     appState.modelID = m.id
@@ -770,8 +794,8 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(
                                     appState.endpointID == .cms
-                                        ? "实时状态（目录响应 \(probe.elapsedMS) ms · 密钥有效）"
-                                        : "实时模型状态（目录响应 \(probe.elapsedMS) ms · 密钥有效）"
+                                        ? "实时状态（目录响应 \(probe.elapsedMS) 毫秒 · 密钥有效）"
+                                        : "实时模型状态（目录响应 \(probe.elapsedMS) 毫秒 · 密钥有效）"
                                 )
                                     .font(AppPalette.microFont(weight: .semibold))
                                     .foregroundStyle(palette.inkMuted)
@@ -891,18 +915,18 @@ struct SettingsView: View {
 
                 DataReadingSurface(cornerRadius: AppPalette.radiusMD) {
                     let rows: [(String, String)] = [
-                        ("⌘1 / ⌘2 / ⌘3", "查阅 / 快捷编码 / 批量编码"),
-                        ("⌘4 / ⌘5 / ⌘6", "编码审核 / 决策库 / 设置"),
-                        ("⌘I", "打开新清单（自动适配批量编码或审核页）"),
+                        ("⌘1 / ⌘2 / ⌘3 / ⌘4", "词典查阅 / 快捷编码 / 项目工作台 / 决策库"),
+                        ("⌘, / ⌘⇧N", "打开设置 / 新建研究项目"),
+                        ("⌘I", "导入新临床清单（自动识别新建编码或医学审核）"),
                         ("⌘⇧L", "一键切换浅色 / 深色外观"),
-                        ("⌘[ / ⌘]", "导航后退 / 前进（5 级树秒回批量编码）"),
-                        ("⌥⌘I / Esc", "展开或收起右侧检查器"),
+                        ("⌘[ / ⌘]", "导航后退 / 前进（5 级树秒回项目工作台）"),
+                        ("⌥⌘I / Esc", "展开或收起右侧检查器与抽屉"),
                         ("⌘K", "快捷跳转面板"),
                         ("⌘B / ⌘⇧H", "收藏夹 / 当前会话操作历史"),
                         ("⌘F / /", "聚焦智能检索输入框"),
                         ("⌘C", "复制选中文本或 8 位 MedDRA 代码"),
                         ("↑ / ↓ / J / K", "列表上下移动"),
-                        ("E / R / U / D", "批量编码：改码 / 忽略 / 清除 / 详情")
+                        ("E / R / U / D", "项目工作台：改码 / 忽略 / 清除 / 详情")
                     ]
                     VStack(spacing: 0) {
                         ForEach(Array(rows.enumerated()), id: \.offset) { idx, row in
@@ -941,10 +965,10 @@ struct SettingsView: View {
         }
         let tiers: [(String, String)] = [
             ("ALL", "全部 \(allRules.count)"),
-            ("L1", "L1 同义 \(allRules.filter { $0.tier == "L1" }.count)"),
-            ("L2", "L2 缩写 \(allRules.filter { $0.tier == "L2" }.count)"),
-            ("L3", "L3 警示 \(allRules.filter { $0.tier == "L3" }.count)"),
-            ("trend", "趋势 \(allRules.filter { $0.tier == "trend" }.count)")
+            ("L1", "临床同义词 \(allRules.filter { $0.tier == "L1" }.count)"),
+            ("L2", "检验缩写 \(allRules.filter { $0.tier == "L2" }.count)"),
+            ("L3", "核对警示 \(allRules.filter { $0.tier == "L3" }.count)"),
+            ("trend", "检验趋势 \(allRules.filter { $0.tier == "trend" }.count)")
         ]
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -1066,9 +1090,24 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Two-Stage Safe DGX Probe (user-initiated only)
+    // MARK: - Single-GET Safe Endpoint Probe (user-initiated only)
     private func runTwoStageProbe() {
         guard appState.aiEnabled else { return }
+        if appState.endpointID == .custom {
+            let urlStr = appState.aiCustomURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if urlStr.isEmpty || !urlStr.lowercased().hasPrefix("https://") || URL(string: urlStr) == nil {
+                invalidCustomURL = "请填写有效的 HTTPS 接口地址（如 https://example.com/v1）"
+                customURLFocused = true
+                return
+            }
+            if appState.aiCustomModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                invalidCustomModel = "请填写模型名称（如 glm-5.3-flash）"
+                customModelFocused = true
+                return
+            }
+        }
+        invalidCustomURL = nil
+        invalidCustomModel = nil
         aiDiagnosticGen &+= 1
         let gen = aiDiagnosticGen
         let rev = appState.aiConfigRevision
@@ -1085,17 +1124,21 @@ struct SettingsView: View {
                     self.appState.aiAvailableModels = cat.models
                     let st = cat.status[client.preset.model]?.rawValue ?? "未知"
                     self.appState.aiTestStatus = self.appState.endpointID == .cms
-                        ? "目录已连通（\(cat.elapsedMS) ms · \(LLMPreset.cmsModel) 可用），正在验证首字响应…"
-                        : "目录已连通（\(cat.elapsedMS) ms · \(cat.models.count) 个对话模型 · 当前 \(client.preset.model)：\(st)），正在验证首字响应…"
+                        ? "模型目录已连通（\(LLMPreset.cmsModel) 可用），正在验证模型响应…"
+                        : "模型目录已连通（\(cat.models.count) 个对话模型 · 当前 \(client.preset.model)：\(st)），正在验证模型响应…"
                 }
-                let elapsed = await client.lastProbe?.elapsedMS ?? 0
+                let diag = await client.lastProbe
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
+                    let totalSec = String(format: "%.2f", Double(diag?.elapsedMS ?? 0) / 1000.0)
+                    let retryNote = (diag?.attempts ?? 1) > 1 ? " · 自动重试 \((diag?.attempts ?? 1) - 1) 次后恢复" : ""
+                    let visibleNote = (diag?.visibleCharacters ?? 0) > 0 ? " · 已确认有效正文回复" : ""
                     switch tok {
                     case .success(let ms):
-                        self.appState.aiTestStatus = "测通成功 · 总耗时 \(elapsed) ms · 首片 \(ms) ms"
+                        let firstSec = String(format: "%.2f", Double(ms) / 1000.0)
+                        self.appState.aiTestStatus = "测通成功 · 总用时 \(totalSec) 秒（首段响应 \(firstSec) 秒）\(visibleNote)\(retryNote)"
                     case .requiresConfirmation:
-                        self.appState.aiTestStatus = "目录测通成功（\(elapsed) ms）· 请确认后再向当前模型发送实测请求"
+                        self.appState.aiTestStatus = "目录测通成功（\(totalSec) 秒）· 请确认后再向当前模型发送实测请求"
                         self.pendingEvictionClient = client
                         self.pendingEvictionRevision = rev
                         self.showEvictionAlert = true
@@ -1103,12 +1146,15 @@ struct SettingsView: View {
                     self.appState.aiTesting = false
                 }
             } catch {
+                let diag = await client.lastProbe
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
                     let cleaned = Self.cleanAIError(error)
-                    self.lastProbeDiagnostic = (error as? LLMClient.Failure)?.diagnostic ?? error.localizedDescription
+                    let stageText = diag.map { "阶段：\($0.stage) · 用时：\($0.elapsedMS) ms · 尝试：\($0.attempts) 次 · 可见字符：\($0.visibleCharacters) · 错误：\($0.failure ?? cleaned)" }
+                    self.lastProbeDiagnostic = stageText ?? (error as? LLMClient.Failure)?.diagnostic ?? error.localizedDescription
                     self.lastProbeIsError = true
-                    self.appState.aiTestStatus = "连接失败：\(cleaned)"
+                    let stageHint = diag.map { "（\($0.stage)阶段）" } ?? ""
+                    self.appState.aiTestStatus = "连接失败\(stageHint)：\(cleaned)"
                     self.appState.aiTesting = false
                 }
             }

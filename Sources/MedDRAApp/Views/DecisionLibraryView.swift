@@ -3,7 +3,7 @@ import MedDRACore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// ⌘5 决策库: Persistent human-confirmed decisions (strictly separated from automatic match results).
+/// ⌘4 分层决策库: 当前项目专属决策 › 全局通用决策 › 本地词典规则 › AI 辨析
 struct DecisionLibraryView: View {
     @Environment(\.palette) private var palette
     @Bindable var appState: AppState
@@ -11,14 +11,34 @@ struct DecisionLibraryView: View {
     @State private var searchText = ""
     @State private var domainFilter: CodingType? = nil
     @State private var versionFilter: String? = nil
-    @State private var entries: [SavedDecision] = []
+    @State private var projectEntries: [SavedDecision] = []
+    @State private var globalEntries: [SavedDecision] = []
     @State private var selectedID: String? = nil
     @State private var editRationale = ""
     @State private var deletingEntry: SavedDecision? = nil
+    @State private var promotionConflict: (existing: SavedDecision, proposed: SavedDecision)? = nil
+    @State private var overrideTarget: RecodeTarget? = nil
     @FocusState private var rationaleFocused: Bool
 
+    private var activeScope: DecisionLibraryScope {
+        if appState.selectedProject == nil { return .global }
+        return appState.decisionLibraryScope
+    }
+
+    private var entries: [SavedDecision] {
+        activeScope == .project ? projectEntries : globalEntries
+    }
+
+    private var activeStore: DecisionStore {
+        if activeScope == .project, let pStore = appState.projectDecisionStore {
+            return pStore
+        }
+        return appState.globalDecisionStore
+    }
+
     private var availableVersions: [String] {
-        Array(Set(entries.map(\.dictionaryVersion))).sorted(by: { $0.compare($1, options: .numeric) == .orderedDescending })
+        Array(Set((projectEntries + globalEntries).map(\.dictionaryVersion)))
+            .sorted(by: { $0.compare($1, options: .numeric) == .orderedDescending })
     }
 
     private var selected: SavedDecision? {
@@ -26,20 +46,60 @@ struct DecisionLibraryView: View {
         return entries.first
     }
 
+    private func decisionKey(_ d: SavedDecision) -> String {
+        "\(d.normalizedRawTerm)|\(d.domain.rawValue)|\(d.dictionaryVersion)|\(d.sourceSignature ?? "")"
+    }
+
+    private var globalByKey: [String: SavedDecision] {
+        Dictionary(globalEntries.map { (decisionKey($0), $0) }, uniquingKeysWith: { _, latest in latest })
+    }
+
+    private var projectByKey: [String: SavedDecision] {
+        Dictionary(projectEntries.map { (decisionKey($0), $0) }, uniquingKeysWith: { _, latest in latest })
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             pageHeader
+
+            // Priority notice bar (26pt)
+            HStack(spacing: 6) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(palette.inkMuted)
+                Text("自动复用顺序：当前项目专属决策 › 全局通用决策 › 本地词典规则 › AI 辨析")
+                    .font(AppPalette.microFont(weight: .medium))
+                    .foregroundStyle(palette.inkMuted)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 26)
+            .background(palette.dataSubtle)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(palette.borderSubtle).frame(height: 0.75)
+            }
+            .padding(.horizontal, AppPalette.outerPadding)
+            .padding(.bottom, 8)
 
             HStack(spacing: 10) {
                 listPane
                     .frame(minWidth: 420, maxWidth: .infinity)
                 detailPane
-                    .frame(width: 340)
+                    .frame(width: 356)
             }
             .padding(.horizontal, AppPalette.outerPadding)
             .padding(.bottom, AppPalette.outerPadding)
         }
-        .task(id: "\(searchText)|\(domainFilter?.rawValue ?? "")|\(versionFilter ?? "")|\(appState.decisionRevision)") {
+        .onAppear {
+            if appState.selectedProject == nil {
+                appState.decisionLibraryScope = .global
+            }
+        }
+        .onChange(of: appState.projectID) { _, newID in
+            appState.decisionLibraryScope = newID == nil ? .global : .project
+            selectedID = nil
+        }
+        .task(id: "\(appState.projectID?.uuidString ?? "none")|\(searchText)|\(domainFilter?.rawValue ?? "")|\(versionFilter ?? "")|\(appState.decisionRevision)") {
             await reload()
         }
         .confirmationDialog(
@@ -48,11 +108,51 @@ struct DecisionLibraryView: View {
             titleVisibility: .visible
         ) {
             Button("删除", role: .destructive) {
-                if let entry = deletingEntry {
-                    deleteDecision(entry)
-                }
+                if let entry = deletingEntry { deleteDecision(entry) }
             }
             Button("取消", role: .cancel) { deletingEntry = nil }
+        }
+        .sheet(isPresented: Binding(
+            get: { promotionConflict != nil },
+            set: { if !$0 { promotionConflict = nil } }
+        )) {
+            if let conflict = promotionConflict {
+                DecisionPromotionConflictSheet(
+                    existing: conflict.existing,
+                    proposed: conflict.proposed,
+                    projectCode: appState.selectedProject?.studyCode ?? "当前项目",
+                    reader: appState.activeReader,
+                    language: appState.language,
+                    onCancel: { promotionConflict = nil },
+                    onConfirmOverwrite: {
+                        let existing = conflict.existing
+                        let proposed = conflict.proposed
+                        promotionConflict = nil
+                        Task {
+                            do {
+                                let res = try await appState.promoteDecisionToGlobal(proposed, replacing: existing)
+                                switch res {
+                                case .saved:
+                                    appState.showToast("已覆盖并更新全局通用决策库", severity: .ok)
+                                case .conflict(let newer, let prop):
+                                    promotionConflict = (newer, prop)
+                                    appState.showToast("全局记录刚被修改，请重新核对后确认", severity: .p2)
+                                }
+                            } catch {
+                                appState.showToast(error.localizedDescription, severity: .p0)
+                            }
+                        }
+                    }
+                )
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
+            }
+        }
+        .sheet(item: $overrideTarget) { target in
+            RecodeSheet(appState: appState, target: target)
+                .environment(\.palette, palette)
+                .preferredColorScheme(appState.preferredColorScheme)
+                .sheetToastOverlay(appState: appState)
         }
     }
 
@@ -64,12 +164,26 @@ struct DecisionLibraryView: View {
                     .foregroundStyle(palette.inkPrimary)
                     .fixedSize(horizontal: true, vertical: false)
 
-                Text("\(entries.count) 条")
-                    .font(AppPalette.codeFont(size: 11, weight: .semibold))
-                    .foregroundStyle(palette.inkMuted)
-                    .padding(.horizontal, 7)
-                    .frame(height: 22)
-                    .background(palette.dataSurface, in: Capsule())
+                let projectTitle = appState.selectedProject.map { "当前项目 · \($0.studyCode)" } ?? "当前项目"
+                RefinedSegmentedControl(
+                    items: [
+                        SegmentedItem(value: DecisionLibraryScope.project, title: projectTitle, count: appState.selectedProject != nil ? projectEntries.count : nil),
+                        SegmentedItem(value: DecisionLibraryScope.global, title: "全局通用", count: globalEntries.count)
+                    ],
+                    selection: Binding(
+                        get: { activeScope },
+                        set: { next in
+                            if next == .project && appState.selectedProject == nil {
+                                appState.showToast("请先在左侧栏切换或新建研究项目", severity: .p2)
+                                return
+                            }
+                            appState.decisionLibraryScope = next
+                            selectedID = nil
+                        }
+                    )
+                )
+                .help(appState.selectedProject == nil ? "请先在左侧栏切换或新建研究项目" : "切换查看当前项目专属决策或全局通用决策")
+                .accessibilityIdentifier("decisions.scopeToggle")
 
                 let shape = RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
                 HStack(spacing: 5) {
@@ -83,20 +197,20 @@ struct DecisionLibraryView: View {
                         .highContrastPlaceholder("搜索原话 / 代码 / 说明…", isEmpty: searchText.isEmpty, font: AppPalette.compactFont())
                 }
                 .padding(.horizontal, 8)
-                .frame(width: 220, height: AppPalette.toolbarControlHeight)
+                .frame(width: 196, height: AppPalette.toolbarControlHeight)
                 .background(palette.dataSurface, in: shape)
                 .overlay(shape.strokeBorder(palette.borderStrong, lineWidth: 0.85))
             }
         } trailing: {
             HStack(spacing: 8) {
                 CleanDropdownButton {
-                    Button("全部域") { domainFilter = nil }
+                    Button("全部分类") { domainFilter = nil }
                     Divider()
                     ForEach([CodingType.ae, .mh, .sh, .pr, .allergy, .ds, .other], id: \.self) { d in
                         Button(d.labelZh) { domainFilter = d }
                     }
                 } label: {
-                    ToolbarDropdownLabel(title: domainFilter?.shortBadge ?? "全部域", active: domainFilter != nil)
+                    ToolbarDropdownLabel(title: domainFilter?.chineseShortName ?? "全部分类", active: domainFilter != nil)
                 }
 
                 CleanDropdownButton {
@@ -110,17 +224,11 @@ struct DecisionLibraryView: View {
                 }
 
                 CleanDropdownButton {
-                    Button("导入决策库备份…") { importJSON() }
-                    Button("导出决策库备份…") { exportJSON() }
-                    Divider()
-                    Button("重置自动匹配结果（不影响人工决策库）") {
-                        Task {
-                            await appState.coding.session?.clearAutomaticCache()
-                            if let reader = appState.activeReader, !appState.isCodingLocked {
-                                await appState.coding.refreshFromSession(reader: reader, currentIdentity: { appState.activeIdentity })
-                            }
-                            appState.showToast("已重置自动匹配结果", severity: .ok)
-                        }
+                    Button("导入决策库备份…") { importJSON(into: activeStore) }
+                    Button("导出当前列表备份…") { exportJSON(store: activeStore, nameSuffix: activeScope == .project ? (appState.selectedProject?.studyCode ?? "项目") : "全局通用") }
+                    if appState.projectDecisionStore != nil {
+                        Divider()
+                        Button("导出全局通用备份…") { exportJSON(store: appState.globalDecisionStore, nameSuffix: "全局通用") }
                     }
                 } label: {
                     ToolbarDropdownLabel(title: "更多", icon: "ellipsis", showsChevron: false)
@@ -133,7 +241,7 @@ struct DecisionLibraryView: View {
         DataReadingSurface(cornerRadius: AppPalette.radiusLG) {
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
-                    Text("原话 / 域").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("原话 / 分类 / 来源").frame(maxWidth: .infinity, alignment: .leading)
                     Text("LLT 代码").frame(width: 90, alignment: .leading)
                     Text("版本").frame(width: 60, alignment: .center)
                 }
@@ -151,10 +259,10 @@ struct DecisionLibraryView: View {
                         Image(systemName: "bookmark.square")
                             .font(.system(size: 30))
                             .foregroundStyle(palette.inkMuted)
-                        Text("决策库为空")
+                        Text(activeScope == .project ? "当前项目暂无专属决策" : "全局决策库为空")
                             .font(AppPalette.sectionFont(weight: .semibold))
                             .foregroundStyle(palette.inkPrimary)
-                        Text("在批量编码、快捷编码或编码审核中保存人工决定后，后续同词自动复用。")
+                        Text("在项目工作台或快捷编码中保存人工决定后，后续同词自动复用。")
                             .font(AppPalette.compactFont())
                             .foregroundStyle(palette.inkMuted)
                             .multilineTextAlignment(.center)
@@ -167,15 +275,30 @@ struct DecisionLibraryView: View {
                         LazyVStack(spacing: 0) {
                             ForEach(entries) { entry in
                                 let active = selected?.id == entry.id
+                                let key = decisionKey(entry)
+                                let overridesGlobal = activeScope == .project && globalByKey[key].map { $0.lltCode != entry.lltCode } == true
+                                let customizedInProject = activeScope == .global && appState.selectedProject != nil && projectByKey[key] != nil
+
                                 HStack(spacing: 10) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(entry.normalizedRawTerm)
-                                            .font(AppPalette.bodyFont(weight: active ? .semibold : .medium))
-                                            .foregroundStyle(palette.inkPrimary)
-                                            .lineLimit(1)
-                                        Text(entry.domain.shortBadge)
-                                            .font(AppPalette.codeFont(size: 10, weight: .semibold))
-                                            .foregroundStyle(active ? (palette.isDark ? palette.inkBody : palette.inkMuted) : palette.inkMuted)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack(spacing: 6) {
+                                            Text(entry.normalizedRawTerm)
+                                                .font(AppPalette.bodyFont(weight: active ? .semibold : .medium))
+                                                .foregroundStyle(palette.inkPrimary)
+                                                .lineLimit(1)
+                                            if overridesGlobal {
+                                                SeverityBadge(severity: .p2, text: "已覆盖全局")
+                                                    .help(globalByKey[key].map { "全局通用编码为 LLT \($0.lltCode)" } ?? "")
+                                            } else if customizedInProject {
+                                                SeverityBadge(severity: .p3, text: "本项目已另行定制")
+                                            }
+                                        }
+                                        let scopeSource = activeScope == .project
+                                            ? "\(appState.selectedProject?.studyCode ?? "项目") 专属"
+                                            : "全局通用"
+                                        Text("\(entry.domain.chineseShortName) · \(scopeSource)")
+                                            .font(AppPalette.microFont())
+                                            .foregroundStyle(active ? palette.inkBody : palette.inkMuted)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -186,11 +309,11 @@ struct DecisionLibraryView: View {
 
                                     Text("v\(entry.dictionaryVersion)")
                                         .font(AppPalette.codeFont(size: 11))
-                                        .foregroundStyle(active ? (palette.isDark ? palette.inkBody : palette.inkMuted) : palette.inkMuted)
+                                        .foregroundStyle(active ? palette.inkBody : palette.inkMuted)
                                         .frame(width: 60, alignment: .center)
                                 }
                                 .padding(.horizontal, 14)
-                                .frame(height: 50)
+                                .frame(height: 54)
                                 .contentShape(Rectangle())
                                 .interactiveRowStyle(selected: active, cornerRadius: 0, baseBackground: palette.dataSurface)
                                 .onTapGesture {
@@ -204,19 +327,16 @@ struct DecisionLibraryView: View {
                                     Button("复制原话与编码（LLT · PT · SOC）") {
                                         copyDecisionSummary(entry)
                                     }
+                                    if activeScope == .project {
+                                        Button("提升为全局通用…") {
+                                            promoteEntry(entry)
+                                        }
+                                    }
                                     Divider()
                                     Button("在 5 级树中定位") {
                                         locateTerm(code: entry.lltCode, level: .llt)
                                     }
                                     .disabled(appState.activeReader?.term(code: entry.lltCode, level: .llt) == nil)
-                                    Button("在智能检索中查看") {
-                                        appState.switchWorkspace(to: .search)
-                                        appState.setLookupSubTab(.search)
-                                        appState.search.mode = .clinical
-                                        appState.search.query = String(entry.lltCode)
-                                        Task { await appState.performSearchImmediate(query: String(entry.lltCode), explicitSubmit: true) }
-                                    }
-                                    Divider()
                                     Button("编辑决策说明") {
                                         selectedID = entry.id
                                         editRationale = entry.rationale
@@ -241,11 +361,16 @@ struct DecisionLibraryView: View {
                 let llt = appState.activeReader?.term(code: entry.lltCode, level: .llt)
                 let pt = appState.activeReader?.term(code: entry.ptCode, level: .pt)
                 let soc = appState.activeReader?.term(code: entry.socCode, level: .soc)
+                let key = decisionKey(entry)
 
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        SeverityBadge(severity: .p3, text: entry.domain.shortBadge)
-                        Text("MedDRA \(entry.dictionaryVersion)")
+                    HStack(spacing: 6) {
+                        SeverityBadge(
+                            severity: activeScope == .project ? .p2 : .p3,
+                            text: activeScope == .project ? "\(appState.selectedProject?.studyCode ?? "项目") 专属" : "全局通用"
+                        )
+                        SeverityBadge(severity: .ok, text: entry.domain.chineseShortName)
+                        Text("v\(entry.dictionaryVersion)")
                             .font(AppPalette.codeFont(size: 11))
                             .foregroundStyle(palette.inkMuted)
                         Spacer()
@@ -257,6 +382,24 @@ struct DecisionLibraryView: View {
                     Text(entry.normalizedRawTerm)
                         .font(AppPalette.titleFont(weight: .semibold))
                         .foregroundStyle(palette.inkPrimary)
+
+                    if activeScope == .global, let study = appState.selectedProject {
+                        let custom = projectByKey[key]
+                        HStack(spacing: 6) {
+                            Image(systemName: custom == nil ? "checkmark.circle" : "pencil.circle")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(custom == nil ? palette.semantic(.ok).fg : palette.textAccentHover)
+                            Text(custom == nil
+                                 ? "当前项目 \(study.studyCode) 正沿用此全局决策"
+                                 : "当前项目 \(study.studyCode) 已另行定制（LLT \(String(custom!.lltCode))）")
+                                .font(AppPalette.microFont(weight: .medium))
+                                .foregroundStyle(palette.inkBody)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                    }
 
                     DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
                         VStack(alignment: .leading, spacing: 7) {
@@ -282,7 +425,54 @@ struct DecisionLibraryView: View {
                             .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
                     }
 
-                    HStack {
+                    HStack(spacing: 8) {
+                        if activeScope == .project {
+                            SecondaryActionButton(
+                                title: "提升为全局通用",
+                                icon: "arrow.up.circle",
+                                form: true,
+                                isEnabled: appState.activeReader != nil && !appState.projectDictionaryMismatch
+                            ) {
+                                promoteEntry(entry)
+                            }
+                            .accessibilityIdentifier("decisions.promoteGlobal")
+                        } else if let study = appState.selectedProject, let pStore = appState.projectDecisionStore, let reader = appState.activeReader {
+                            SecondaryActionButton(
+                                title: "在 \(study.studyCode) 中定制",
+                                icon: "square.and.pencil",
+                                form: true,
+                                isEnabled: !appState.projectDictionaryMismatch
+                            ) {
+                                overrideTarget = RecodeTarget(
+                                    termID: entry.id,
+                                    rawTerm: entry.normalizedRawTerm,
+                                    codingType: entry.domain,
+                                    decision: nil,
+                                    suggestion: nil,
+                                    initialLLTCode: entry.lltCode,
+                                    initialNote: entry.rationale,
+                                    titleOverride: "在 \(study.studyCode) 中单独覆盖",
+                                    onSaveOverride: { lltCode, _, note in
+                                        do {
+                                            _ = try await pStore.save(
+                                                domain: entry.domain,
+                                                rawTerm: entry.normalizedRawTerm,
+                                                lltCode: lltCode,
+                                                rationale: note,
+                                                reader: reader
+                                            )
+                                            appState.notifyDecisionStoreChanged()
+                                            appState.decisionLibraryScope = .project
+                                            appState.showToast("已存入 \(study.studyCode) 专属决策库", severity: .ok)
+                                            return true
+                                        } catch {
+                                            appState.showToast(error.localizedDescription, severity: .p0)
+                                            return false
+                                        }
+                                    }
+                                )
+                            }
+                        }
                         Spacer()
                         PrimaryActionButton(title: "保存修改", icon: "checkmark", form: true, isEnabled: appState.activeReader != nil) {
                             saveRationale(for: entry)
@@ -317,7 +507,7 @@ struct DecisionLibraryView: View {
             Button {
                 locateTerm(code: code, level: level)
             } label: {
-                Text("\(code) \(name)")
+                Text("\(String(code)) \(name)")
                     .font(AppPalette.codeFont(size: 11.5))
                     .foregroundStyle(canLocate ? palette.textAccent : palette.inkPrimary)
                     .multilineTextAlignment(.leading)
@@ -369,11 +559,19 @@ struct DecisionLibraryView: View {
 
     private func reload() async {
         do {
-            let list = try await appState.decisionStore.list(text: searchText, domain: domainFilter, version: versionFilter)
-            entries = list
-            if selectedID == nil || !list.contains(where: { $0.id == selectedID }) {
-                selectedID = list.first?.id
-                editRationale = list.first?.rationale ?? ""
+            let globals = try await appState.globalDecisionStore.list(text: searchText, domain: domainFilter, version: versionFilter)
+            let locals: [SavedDecision]
+            if let pStore = appState.projectDecisionStore {
+                locals = try await pStore.list(text: searchText, domain: domainFilter, version: versionFilter)
+            } else {
+                locals = []
+            }
+            globalEntries = globals
+            projectEntries = locals
+            let currentList = activeScope == .project ? locals : globals
+            if selectedID == nil || !currentList.contains(where: { $0.id == selectedID }) {
+                selectedID = currentList.first?.id
+                editRationale = currentList.first?.rationale ?? ""
             }
         } catch {
             appState.showToast(error.localizedDescription, severity: .p0)
@@ -382,9 +580,10 @@ struct DecisionLibraryView: View {
 
     private func saveRationale(for entry: SavedDecision) {
         guard let reader = appState.activeReader else { return }
+        let store = activeStore
         Task {
             do {
-                _ = try await appState.decisionStore.save(
+                _ = try await store.save(
                     domain: entry.domain,
                     rawTerm: entry.normalizedRawTerm,
                     lltCode: entry.lltCode,
@@ -401,10 +600,27 @@ struct DecisionLibraryView: View {
         }
     }
 
-    private func deleteDecision(_ entry: SavedDecision) {
+    private func promoteEntry(_ entry: SavedDecision) {
         Task {
             do {
-                try await appState.decisionStore.delete(id: entry.id)
+                let outcome = try await appState.promoteDecisionToGlobal(entry)
+                switch outcome {
+                case .saved:
+                    appState.showToast("已提升至全局通用决策库，其他项目亦可复用", severity: .ok)
+                case .conflict(let existing, let proposed):
+                    promotionConflict = (existing: existing, proposed: proposed)
+                }
+            } catch {
+                appState.showToast(error.localizedDescription, severity: .p0)
+            }
+        }
+    }
+
+    private func deleteDecision(_ entry: SavedDecision) {
+        let store = activeStore
+        Task {
+            do {
+                try await store.delete(id: entry.id)
                 deletingEntry = nil
                 await MainActor.run {
                     appState.notifyDecisionStoreChanged()
@@ -416,14 +632,14 @@ struct DecisionLibraryView: View {
         }
     }
 
-    private func exportJSON() {
+    private func exportJSON(store: DecisionStore, nameSuffix: String) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "MedDRA-决策库.json"
+        panel.nameFieldStringValue = "MedDRA-决策库-\(nameSuffix).json"
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
             do {
-                let data = try await appState.decisionStore.exportJSON()
+                let data = try await store.exportJSON()
                 try data.write(to: url, options: .atomic)
                 await MainActor.run { appState.showToast("已导出决策库备份", severity: .ok) }
             } catch {
@@ -432,7 +648,7 @@ struct DecisionLibraryView: View {
         }
     }
 
-    private func importJSON() {
+    private func importJSON(into store: DecisionStore) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.allowedContentTypes = [.json]
@@ -440,7 +656,7 @@ struct DecisionLibraryView: View {
         Task {
             do {
                 let data = try Data(contentsOf: url)
-                try await appState.decisionStore.importJSON(data)
+                try await store.importJSON(data)
                 await MainActor.run {
                     appState.notifyDecisionStoreChanged()
                     appState.showToast("已导入决策库备份", severity: .ok)
@@ -448,6 +664,79 @@ struct DecisionLibraryView: View {
             } catch {
                 await MainActor.run { appState.showToast(error.localizedDescription, severity: .p0) }
             }
+        }
+    }
+}
+
+/// Side-by-side conflict confirmation dialog when promoting a project decision to the global library.
+struct DecisionPromotionConflictSheet: View {
+    @Environment(\.palette) private var palette
+    let existing: SavedDecision
+    let proposed: SavedDecision
+    let projectCode: String
+    let reader: Mdx2Reader?
+    let language: TermLanguage
+    let onCancel: () -> Void
+    let onConfirmOverwrite: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                SeverityBadge(severity: .p2, text: "全局已有同词决策")
+                Text("确认覆盖全局通用决策？")
+                    .font(AppPalette.titleFont(weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                Spacer()
+                GhostActionButton(icon: "xmark", help: "取消", action: onCancel)
+            }
+
+            Text("原话「\(proposed.normalizedRawTerm)」（\(proposed.domain.chineseShortName)）在全局通用库中已存在不同编码，请核对以下对照后再决定是否覆盖。")
+                .font(AppPalette.bodyFont())
+                .foregroundStyle(palette.inkBody)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(alignment: .top, spacing: 10) {
+                comparisonCard(title: "当前全局通用决策", decision: existing, accent: palette.inkMuted)
+                comparisonCard(title: "\(projectCode) 拟提升决策", decision: proposed, accent: palette.textAccentHover)
+            }
+
+            HStack {
+                Spacer()
+                SecondaryActionButton(title: "取消", form: true, action: onCancel)
+                PrimaryActionButton(title: "确认覆盖全局通用决策", icon: "checkmark", form: true, action: onConfirmOverwrite)
+            }
+        }
+        .padding(20)
+        .frame(width: 600)
+        .background(palette.canvas)
+    }
+
+    private func comparisonCard(title: String, decision: SavedDecision, accent: Color) -> some View {
+        let name = reader?.term(code: decision.lltCode, level: .llt)?.displayPrimary(language: language) ?? ""
+        return DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(AppPalette.compactFont(weight: .semibold))
+                    .foregroundStyle(accent)
+                Text("LLT \(String(decision.lltCode))\(name.isEmpty ? "" : " · \(name)")")
+                    .font(AppPalette.codeFont(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.inkPrimary)
+                Text("PT \(String(decision.ptCode)) · SOC \(String(decision.socCode))")
+                    .font(AppPalette.codeFont(size: 11))
+                    .foregroundStyle(palette.inkMuted)
+                Text("词典：MedDRA \(decision.dictionaryVersion)")
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(palette.inkMuted)
+                Text("说明：\(decision.rationale.isEmpty ? "（无说明）" : decision.rationale)")
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(palette.inkBody)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("更新：\(decision.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(palette.inkMuted)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

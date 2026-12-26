@@ -29,17 +29,18 @@ struct MedDRAAppMain: App {
                 .keyboardShortcut(",", modifiers: .command)
             }
             CommandGroup(after: .newItem) {
+                Button("新建研究项目…") {
+                    appState.showNewProjectSheet = true
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(appState.activeReader == nil)
                 Button("选择 MedDRA 词典文件夹…") {
                     appState.chooseDictionaryFolders()
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-                Button("打开新清单…") {
-                    if appState.activeTab == .audit {
-                        appState.importAuditFile()
-                    } else {
-                        appState.switchWorkspace(to: .coding)
-                        appState.importListingFile()
-                    }
+                Button("导入新清单…") {
+                    appState.switchWorkspace(to: .coding)
+                    appState.importListingFile(openMapper: true)
                 }
                 .keyboardShortcut("i", modifiers: .command)
                 .disabled(appState.activeReader == nil)
@@ -107,29 +108,18 @@ struct MedDRAAppMain: App {
 
                 Divider()
 
-                Button("查阅") { appState.switchWorkspace(to: .search) }
+                Button("词典查阅") { appState.switchWorkspace(to: .search) }
                     .keyboardShortcut("1", modifiers: .command)
                     .disabled(appState.activeReader == nil)
                 Button("快捷编码") { appState.switchWorkspace(to: .quickCode) }
                     .keyboardShortcut("2", modifiers: .command)
                     .disabled(appState.activeReader == nil)
-                Button("批量编码") { appState.switchWorkspace(to: .coding) }
+                Button("项目工作台") { appState.switchWorkspace(to: .coding) }
                     .keyboardShortcut("3", modifiers: .command)
                     .disabled(appState.activeReader == nil)
-                Button("编码审核") { appState.switchWorkspace(to: .audit) }
+                Button("决策库") { appState.switchWorkspace(to: .decisions) }
                     .keyboardShortcut("4", modifiers: .command)
                     .disabled(appState.activeReader == nil)
-                Button("决策库") { appState.switchWorkspace(to: .decisions) }
-                    .keyboardShortcut("5", modifiers: .command)
-                    .disabled(appState.activeReader == nil)
-                Button("设置") {
-                    if appState.activeReader != nil {
-                        appState.switchWorkspace(to: .settings)
-                    } else {
-                        appState.openRootSheet(.settings)
-                    }
-                }
-                .keyboardShortcut("6", modifiers: .command)
 
                 Divider()
 

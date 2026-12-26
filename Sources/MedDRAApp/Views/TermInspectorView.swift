@@ -1034,7 +1034,7 @@ struct SMQDetailView: View {
                             if let onBack {
                                 GhostActionButton("返回", icon: "chevron.left", tint: palette.textAccent, action: onBack)
                             }
-                            SMQBadge(text: "SMQ · L\(smq.level)")
+                            SMQBadge(text: "SMQ \(smq.level) 级")
                             CodeChip(code: smq.code) {
                                 appState.copyToPasteboard(smq.codeText, toastMessage: "已复制 SMQ 代码 \(smq.codeText)")
                             }
@@ -1055,7 +1055,7 @@ struct SMQDetailView: View {
                                 if let onBack {
                                     GhostActionButton("返回", icon: "chevron.left", tint: palette.textAccent, action: onBack)
                                 }
-                                SMQBadge(text: "SMQ · L\(smq.level)")
+                                SMQBadge(text: "SMQ \(smq.level) 级")
                                 CodeChip(code: smq.code) {
                                     appState.copyToPasteboard(smq.codeText, toastMessage: "已复制 SMQ 代码 \(smq.codeText)")
                                 }
@@ -1178,9 +1178,11 @@ struct SMQDetailView: View {
                         Text("类别")
                             .lineLimit(1)
                             .frame(width: 42, alignment: .center)
+                            .help("官方 SMQ 成员类别标识（如 A、B、C 等）")
                         Text("权重")
                             .lineLimit(1)
                             .frame(width: 40, alignment: .trailing)
+                            .help("算法型 SMQ 的权重分值（按官方定义）")
                         Text("状态")
                             .lineLimit(1)
                             .frame(width: 44, alignment: .center)
@@ -1269,8 +1271,8 @@ struct SMQDetailView: View {
     private var smqFilterMenus: some View {
         CleanDropdownButton {
             Button("全部范围") { setScope(nil) }
-            Button("狭义 (Narrow)") { setScope(2) }
-            Button("广义 (Broad)") { setScope(1) }
+            Button("狭义范围") { setScope(2) }
+            Button("广义范围") { setScope(1) }
             Button("子 SMQ") { setScope(0) }
         } label: {
             filterPill(label: activeScopeFilter == nil ? "范围：全部" : (activeScopeFilter == 2 ? "范围：狭义" : activeScopeFilter == 1 ? "范围：广义" : "范围：子 SMQ"))

@@ -7,6 +7,7 @@ struct DraftMismatchSheet: View {
     @Bindable var appState: AppState
     let context: DraftMismatchContext
     @State private var isSwitching = false
+    @State private var showSignatureDetail = false
 
     private var mismatch: DraftMismatch { context.mismatch }
     private var isVersionMismatch: Bool { context.isVersionMismatch }
@@ -54,8 +55,25 @@ struct DraftMismatchSheet: View {
                 DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
                     VStack(alignment: .leading, spacing: 8) {
                         compareRow(label: "草稿源文件", value: mismatch.pack.sourceFilename)
-                        compareRow(label: "草稿绑定版本", value: "MedDRA \(mismatch.pack.dictionaryVersion)（\(String(mismatch.pack.sourceSignature.prefix(12)))…）")
-                        compareRow(label: "当前活动版本", value: "MedDRA \(mismatch.currentVersion)（\(String(mismatch.currentSignature.prefix(12)))…）")
+                        compareRow(label: "草稿绑定版本", value: "MedDRA \(mismatch.pack.dictionaryVersion)")
+                        compareRow(label: "当前活动版本", value: "MedDRA \(mismatch.currentVersion)")
+                        Button {
+                            withAnimation(.easeOut(duration: 0.14)) { showSignatureDetail.toggle() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: showSignatureDetail ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text("词典包文件已更新（点击\(showSignatureDetail ? "收起" : "查看")校验详情）")
+                                    .font(AppPalette.microFont(weight: .medium))
+                            }
+                            .foregroundStyle(palette.textAccent)
+                        }
+                        .buttonStyle(.plain)
+                        if showSignatureDetail {
+                            Text("草稿校验值：\(String(mismatch.pack.sourceSignature.prefix(12)))… · 当前校验值：\(String(mismatch.currentSignature.prefix(12)))…")
+                                .font(AppPalette.codeFont(size: 10.5))
+                                .foregroundStyle(palette.inkMuted)
+                        }
                         compareRow(label: "包含记录", value: "\(mismatch.pack.terms.count) 条唯一术语 · \(mismatch.decisionsPreview.filter { $0.state != .pending }.count) 条已有人工决定")
                     }
                     .padding(12)
@@ -73,7 +91,7 @@ struct DraftMismatchSheet: View {
                             ForEach(Array(previewItems.enumerated()), id: \.element.termID) { idx, decision in
                                 HStack(spacing: 8) {
                                     SeverityBadge(severity: decision.state.severity, text: decision.state.shortLabelZh)
-                                    Text(termMap[decision.termID]?.rawTerm ?? decision.termID)
+                                    Text(termMap[decision.termID]?.rawTerm ?? "（原话已缺失）")
                                         .font(AppPalette.compactFont(weight: .medium))
                                         .foregroundStyle(palette.inkPrimary)
                                         .lineLimit(1)

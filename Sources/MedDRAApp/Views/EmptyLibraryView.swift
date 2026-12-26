@@ -77,13 +77,27 @@ struct EmptyLibraryView: View {
                         .padding(.vertical, 8)
                     } else {
                         if let error = appState.buildError {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(palette.semantic(.p0).fg)
-                                Text(error)
-                                    .font(AppPalette.compactFont())
-                                    .foregroundStyle(palette.semantic(.p0).fg)
-                                    .fixedSize(horizontal: false, vertical: true)
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(palette.semantic(.p0).fg)
+                                    Text(error)
+                                        .font(AppPalette.compactFont())
+                                        .foregroundStyle(palette.semantic(.p0).fg)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer()
+                                }
+                                HStack(spacing: 8) {
+                                    SecondaryActionButton(title: "重新选择词典文件夹", icon: "folder.badge.plus", compact: true) {
+                                        appState.chooseDictionaryFolders()
+                                    }
+                                    if appState.selectedRelease != nil {
+                                        SecondaryActionButton(title: "重试建立索引", icon: "arrow.clockwise", compact: true) {
+                                            appState.rebuildCurrentIndex()
+                                        }
+                                    }
+                                    Spacer()
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(10)

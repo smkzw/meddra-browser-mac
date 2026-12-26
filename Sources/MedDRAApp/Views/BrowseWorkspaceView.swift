@@ -196,7 +196,7 @@ struct BrowseWorkspaceView: View {
                         .controlSize(.small)
                         Spacer()
                         if appState.browse.subMode == .tree {
-                            Text("官方序")
+                            Text("官方排序")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(palette.inkMuted)
                         } else {
@@ -417,7 +417,7 @@ struct BrowseWorkspaceView: View {
                                 } label: {
                                     VStack(alignment: .leading, spacing: 3) {
                                         HStack(spacing: 5) {
-                                            SMQBadge(text: "L\(smq.level)")
+                                            SMQBadge(text: "\(smq.level) 级")
                                             Text(smq.codeText)
                                                 .font(AppPalette.codeFont(size: 11))
                                                 .foregroundStyle(palette.inkMuted)
@@ -827,7 +827,7 @@ private struct DrillDownCardView: View {
                 if !term.current {
                     SeverityBadge(severity: .p1, text: "非现行")
                 } else if let count = childCount, let lbl = childLevelLabel {
-                    Text("\(count) \(lbl)")
+                    Text("\(count) 项 \(lbl)")
                         .font(AppPalette.codeFont(size: 10, weight: .semibold))
                         .foregroundStyle(palette.inkMuted)
                         .padding(.horizontal, 5.5)

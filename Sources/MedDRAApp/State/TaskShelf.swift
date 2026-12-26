@@ -294,6 +294,7 @@ extension AppState {
         coding.supplementTask = nil
       }
     }
+    let eligibleBefore = await session.aiEligibleIDs
     let task = Task { [weak self] in
       try await session.supplementAI(client, pipeline:self?.candidatePipeline, onBatch: { [weak self] deltas, progress in
         guard let self, self.coding.session === session,
@@ -309,6 +310,7 @@ extension AppState {
     else { throw CodingError.superseded }
     coding.lastAIBatchElapsedSeconds = coding.aiBatchProgress?.elapsedSeconds ?? Date().timeIntervalSince(startedAt)
     await coding.refreshTables()
+    coding.recordAIBatchOutcome(batch: result, eligibleBefore: eligibleBefore)
     lastAIBatch = result
     showToast(result.message, severity: result.failed == 0 ? .ok : .p2)
     return result

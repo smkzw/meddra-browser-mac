@@ -39,7 +39,7 @@ struct QuickCodeView: View {
                             }
                         }
                     } label: {
-                        ToolbarDropdownLabel(title: "默认域：\(appState.quickDomain.shortBadge)")
+                        ToolbarDropdownLabel(title: "默认分类：\(appState.quickDomain.labelZh)")
                     }
                     .accessibilityIdentifier("quick.domainPicker")
                 }
@@ -172,7 +172,7 @@ struct QuickCodeView: View {
                     )
                     .overlay(alignment: .topLeading) {
                         if appState.quickInputText.isEmpty {
-                            Text("每行一条原话\nTab 第二列可指定域，如：\n阑尾切除术\tSH\n高血压\tMH")
+                            Text("每行一条原话\n按 Tab 键分隔第二列可指定分类，如：\n阑尾切除术\tSH\n高血压\tMH")
                                 .font(AppPalette.compactFont())
                                 .lineSpacing(4)
                                 .foregroundStyle(palette.inkMuted)
@@ -184,10 +184,31 @@ struct QuickCodeView: View {
                     .focused($inputFocused)
 
                 if let err = appState.quickError {
-                    Text(err)
-                        .font(AppPalette.microFont())
+                    Button {
+                        inputFocused = true
+                    } label: {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 11))
+                                .padding(.top, 1)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(err)
+                                    .font(AppPalette.microFont(weight: .medium))
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text("点击回到输入框定位修正")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .opacity(0.85)
+                            }
+                            Spacer(minLength: 0)
+                        }
                         .foregroundStyle(palette.semantic(.p0).fg)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.semantic(.p0).bg, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous).strokeBorder(palette.semantic(.p0).border, lineWidth: 0.85))
+                    }
+                    .buttonStyle(.plain)
                 }
 
                 Text("支持按原序复制表格结果，直接粘贴至 Excel。")
@@ -342,11 +363,11 @@ struct QuickCodeView: View {
                 GhostActionButton("改码") {
                     openQuickRecode(for: row)
                 }
-                GhostActionButton("存决策", isEnabled: canSaveQuickDecision(row)) {
-                    saveQuickDecision(for: row)
+                GhostActionButton("存入决策库", isEnabled: canSaveQuickDecision(row)) {
+                    saveQuickDecision(for: row, toGlobal: false)
                 }
             }
-            .frame(width: 108, alignment: .trailing)
+            .frame(width: 118, alignment: .trailing)
         }
         .padding(.horizontal, 14)
         .frame(height: 54)
@@ -369,10 +390,16 @@ struct QuickCodeView: View {
                 requestQuickAI(for: row)
             }
             .disabled(!canRequestAI)
-            Button("存入决策库") {
-                saveQuickDecision(for: row)
+            Button(appState.selectedProject != nil ? "存入当前项目决策库" : "存入决策库") {
+                saveQuickDecision(for: row, toGlobal: false)
             }
             .disabled(!canSaveQuickDecision(row))
+            if appState.selectedProject != nil {
+                Button("同时存入全局通用决策库") {
+                    saveQuickDecision(for: row, toGlobal: true)
+                }
+                .disabled(!canSaveQuickDecision(row))
+            }
             Divider()
             Button("查看详情") {
                 inspectQuickRow(row)
@@ -542,11 +569,12 @@ struct QuickCodeView: View {
         return true
     }
 
-    private func saveQuickDecision(for row: CodingRowSummary) {
+    private func saveQuickDecision(for row: CodingRowSummary, toGlobal: Bool) {
         guard canSaveQuickDecision(row), let reader = appState.activeReader, let llt = row.llt else { return }
         Task {
             do {
-                _ = try await appState.decisionStore.save(
+                let targetStore = toGlobal ? appState.globalDecisionStore : appState.decisionStore
+                _ = try await targetStore.save(
                     domain: row.domain,
                     rawTerm: row.rawTerm,
                     lltCode: llt.code,
@@ -555,7 +583,8 @@ struct QuickCodeView: View {
                 )
                 await MainActor.run {
                     appState.notifyDecisionStoreChanged()
-                    appState.showToast("已存入决策库：\(row.rawTerm)", severity: .ok)
+                    let scopeLabel = toGlobal ? "全局通用决策库" : (appState.selectedProject.map { "项目 \($0.studyCode) 决策库" } ?? "决策库")
+                    appState.showToast("已存入\(scopeLabel)：\(row.rawTerm)", severity: .ok)
                 }
             } catch {
                 await MainActor.run {
