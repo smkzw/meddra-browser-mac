@@ -186,7 +186,7 @@ public final class SearchEngine:Sendable {
                     guard let t=term(id) else { return false }
                     return [t.zh,t.en].filter{!$0.isEmpty}.contains { name in
                         let normalized=ClinicalLinguistics.normalize(name)
-                        return Self.containsTerm(normalized,plan.core) || (normalized.count>=3 && Self.containsTerm(plan.core,normalized)) || (abs(normalized.count-plan.core.count)<=1 && ClinicalLinguistics.distance(normalized,plan.core)<=1)
+                        return Self.containsTerm(normalized,plan.core) || (normalized.count>=3 && Self.containsTerm(plan.core,normalized)) || (abs(normalized.count-plan.core.count)<=1 && Self.spellingDistance(normalized, plan.core) == 1)
                     }
                 }
                 offer(Array(covered),85,.c3,"已去除修饰语「\(plan.removedModifiers.joined(separator:"、"))」；近似术语匹配")
@@ -226,7 +226,7 @@ public final class SearchEngine:Sendable {
                 let overlap=qgrams.reduce(0.0) { sum,g in sum + (t.zh.contains(g) ? (weights[g] ?? 0):0) }
                 offer([id],min(84,78+Int(overlap/5)),.c5,"部分词义匹配")
             } else if !hasStrong && n.count<=64 {
-                let distances=names.filter{abs($0.count-n.count)<=2}.map{ClinicalLinguistics.distance($0,n)}
+                let distances=names.filter{abs($0.count-n.count)<=2}.compactMap{Self.spellingDistance($0, n)}
                 if let distance=distances.min(),distance<=max(1,min(3,n.count/5)) { offer([id],84-distance*3,.c6,"近似拼写匹配") }
             }
         }
@@ -289,6 +289,19 @@ public final class SearchEngine:Sendable {
         if ["升高","增高","上升","偏高","↑","increased"].contains(where:text.hasSuffix) { return 1 }
         if ["下降","降低","减低","偏低","↓","decreased"].contains(where:text.hasSuffix) { return -1 }
         return 0
+    }
+
+    // One changed Han character can identify a different site or condition.
+    // Require phonetic evidence even after stripping modifiers. A swap differs at two positions.
+    private static func spellingDistance(_ name: String, _ query: String) -> Int? {
+        let distance = ClinicalLinguistics.distance(name, query)
+        guard distance == 1, name.count == query.count else { return distance }
+        let changes = zip(name, query).filter { $0 != $1 }
+        guard changes.count == 1, let (a, b) = changes.first,
+              a.unicodeScalars.first?.properties.isIdeographic == true,
+              b.unicodeScalars.first?.properties.isIdeographic == true else { return distance }
+        let readings = Set(PinyinIndex.keys(String(a)).fuzzy)
+        return readings.isDisjoint(with: PinyinIndex.keys(String(b)).fuzzy) ? nil : distance
     }
 
     private static func coverage(_ query:String, in name:String) -> Int? {

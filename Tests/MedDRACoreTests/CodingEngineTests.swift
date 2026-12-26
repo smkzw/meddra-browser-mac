@@ -86,6 +86,35 @@ final class CodingEngineTests: XCTestCase {
         try await newSession.suggestBatch()
         let result = try await newSession.acceptExactMatches(); XCTAssertEqual(result.acceptedCount, 0)
     }
+    func testRealChineseSubstitutionRequiresPhoneticEvidence() async throws {
+        guard let path = ProcessInfo.processInfo.environment["MEDDRA_EXISTING_INDEX"] else { throw XCTSkip("Licensed dictionary index not configured") }
+        let reader = try Mdx2Reader(url: URL(fileURLWithPath: path))
+        let engine = SearchEngine(reader: reader)
+        let query = "干眼综合征"
+        let session = try CodingSession(listing: listing("AETERM\n干眼综合征\n"), reader: reader)
+        try await session.suggestBatch()
+        let snapshot = await session.snapshot()
+        let batch = try XCTUnwrap(snapshot.items.first?.suggestion)
+        for response in [engine.search(query), engine.search("轻度干眼综合征"), batch] {
+            XCTAssertFalse(response.hits.contains {
+                $0.term.zh == "突眼综合征" || $0.term.parentPT == 10078046 || $0.term.code == 10078046
+            })
+            XCTAssertTrue(response.hits.contains { $0.term.zh == "干眼" && $0.term.parentPT == 10013774 })
+            XCTAssertFalse(response.hits.contains { $0.isEligibleForExactBatchAccept })
+        }
+
+        for (raw, unrelated) in [("膝动脉压迫综合征", "肱动脉压迫综合征"), ("肱静脉压迫综合征", "肱动脉压迫综合征"),
+                                 ("胸动脉狭窄", "主动脉狭窄")] {
+            XCTAssertFalse(engine.search(raw).hits.contains { $0.term.zh == unrelated }, raw)
+        }
+        let controls: [(String, String, MatchChannel)] = [
+            ("突眼综合征", "突眼综合征", .c0), ("轻度寻麻疹", "荨麻疹", .c3), ("寻麻疹", "荨麻疹", .c4),
+            ("血小板升高", "血小板计数升高", .c5), ("荨疹麻", "荨麻疹", .c6), ("headachx", "头痛", .c6),
+        ]
+        for (raw, expected, channel) in controls {
+            XCTAssertTrue(engine.search(raw).hits.contains { $0.term.zh == expected && $0.matchChannel == channel }, raw)
+        }
+    }
     func testRealDictionaryCodingRoundTrip() async throws {
         guard let path = ProcessInfo.processInfo.environment["MEDDRA_EXISTING_INDEX"] else { throw XCTSkip("Licensed dictionary index not configured") }
         let reader = try Mdx2Reader(url: URL(fileURLWithPath: path))
