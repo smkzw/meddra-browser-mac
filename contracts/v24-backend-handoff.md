@@ -53,8 +53,8 @@ try await appState.startCodingAudit()
 
 - 设置页用 `aiClient.probeCatalog().status[id] ?? .unknown`。ModelStatus 为 resident、loaded、onDemandWake、onDemandSwitch、unknown。只读 /models，独立路由忽略 Spark 本地 unloaded。deepseek 仅本机 loaded 自动运行。别名追踪 modelID，缺失、重复、循环均不授权。
 - 自动运行要求 AI 开启、密钥可用、存在合格原话且目录确认常驻。其余模型手动调用 `try await appState.runAIBatchForAttention()`，捕获 LLMClient.Failure.confirmation 后用 `appState.handleColdLoadConfirmation { ... }` 重试。确认仅传入本次重试任务。单条使用 requestAI(termID:)。界面错误用 localizedDescription，诊断复制用 Failure.diagnostic 或 lastAIBatch?.diagnostic。
-- qwen 默认 3 路、每包 15，deepseek 2 路、每包 20。长原话缩至 10。两者批量显式 low，单条按设置，默认 high。应用共用最多 4 个在途许可。系统提示固定，候选按 id 校验。首轮 keyword 在本地检索后重新组包。缺失和无效项拆半，已通过的结果不重发。网关繁忙时退避并降低并发。
-- `await session.aiEligibleIDs` 是发包分母。AI 匹配要求现行 LLT、父 PT、主 SOC、置信度至少 0.90 且既有风险规则全部通过。词典验真不代表临床正确。批量统计见 lastAIBatch 的 matched、attention、skipped、failed、firstError 和 metrics，耗时为毫秒。首字按首个非空答案或推理片段计算。取消用 coding.cancelSuggestion()，已验真的会话结果保留。续跑调用 runAIBatchForAttention，避免重新生成本地建议清空 AI 结果。
+- qwen 默认 3 路、每包 15，deepseek 2 路、每包 20。长原话缩至 10。仅 DGX qwen 批量显式传顶层 reasoning_effort 为 none（节点解析为 off）。其他端点的 qwen 和 deepseek 批量仍用 low。单条复核按设置，默认 high。应用共用最多 4 个在途许可。系统提示固定，每条最多 12 个候选，每个只发 LLT 编码、名称、PT 名称。紧凑 JSON 按原 id 校验。批量不再要求理由，AIRecommendation.rationale 可能为空，此时隐藏理由区域。首轮 keyword 在本地检索后重新组包。缺失和无效项拆半，已通过的结果不重发。网关繁忙时退避并降低并发。
+- `await session.aiEligibleIDs` 是发包分母。AI 匹配要求现行 LLT、父 PT、主 SOC、置信度至少 0.90 且既有风险规则全部通过。词典验真不代表临床正确。批量统计见 lastAIBatch 的 matched、attention、skipped、failed、firstError 和 metrics，耗时为毫秒。metrics.packetMS 含每次返回的耗时，包括截断、错误和重试。firstTokenMS 只统计实际收到非空答案或推理片段的请求，无首字的请求不填零。truncations 为截断数，requestErrors 为其余请求错误数，validationSplits 为正常响应后因校验未通过触发的拆分次数，splits 为全部拆分次数。取消用 coding.cancelSuggestion()，已验真的会话结果保留。续跑调用 runAIBatchForAttention，避免重新生成本地建议清空 AI 结果。
 
 ## Excel 与副出口
 

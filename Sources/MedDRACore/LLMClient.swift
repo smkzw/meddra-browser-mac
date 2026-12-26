@@ -72,7 +72,14 @@ private final class Transfer: NSObject, URLSessionTaskDelegate, @unchecked Senda
     markConnected()
   }
   func markConnected() { lock.withLock { connected = true } }
-  func token() { lock.withLock { last = now() } }
+  private var first: Int?
+  var firstMS: Int? { lock.withLock { first } }
+  func token() {
+    lock.withLock {
+      if first == nil { first = elapsed(start) }
+      last = now()
+    }
+  }
   func monitor(_ limits: AITimeouts, deadline: Double) async throws -> StreamBody {
     while true {
       try Task.checkCancellation()
@@ -116,7 +123,7 @@ private struct StreamBody {
       !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }) {
       transfer.token()
-      if firstMS == nil { firstMS = elapsed(transfer.start) }
+      if firstMS == nil { firstMS = transfer.firstMS }
     }
     if choice.finish_reason == "stop" {
       stopped = true
@@ -154,7 +161,7 @@ private struct StreamBody {
 
 public actor LLMClient {
   public enum Failure: LocalizedError, Equatable {
-    case unavailable, permission, invalidURL, invalid, tooLarge, paused
+    case unavailable, permission, invalidURL, invalid, truncated, tooLarge, paused
     case http(Int)
     case network, tls, modelMissing
     case connectionTimeout, firstTimeout, idleTimeout, totalTimeout, verification, confirmation
@@ -165,7 +172,7 @@ public actor LLMClient {
       case .permission: return "无法读取钥匙串或密钥文件，请检查文件归属及权限（仅限 0600 或 0400）。"
       case .invalidURL: return "请填写有效的 HTTPS 接口地址和模型名称。"
       case .invalid: return "未收到完整、可解析的模型回复，请重试。"
-      case .tooLarge: return "模型回复过长，请重试。"
+      case .truncated, .tooLarge: return "模型回复过长，请重试。"
       case .paused: return "连续请求失败，已暂停一分钟。"
       case .network: return "网络不可达，请确认网络及 Tailscale 连接。"
       case .tls: return "无法验证服务器证书，请检查接口地址。"
@@ -250,7 +257,8 @@ public actor LLMClient {
     }
   }
 
-  private func read(_ path: String, body: Data? = nil, probe: Bool = false, deadline: Double)
+  private func read(_ path: String, body: Data? = nil, probe: Bool = false, deadline: Double,
+                    transfer: Transfer = Transfer())
     async throws -> StreamBody
   {
     try Task.checkCancellation()
@@ -263,7 +271,6 @@ public actor LLMClient {
       req.setValue("application/json", forHTTPHeaderField: "Content-Type")
       req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
     }
-    let transfer = Transfer()
     let limits = limits
     let session = URLSession(configuration: config, delegate: transfer, delegateQueue: nil)
     let id = UUID()
@@ -407,7 +414,8 @@ public actor LLMClient {
     return (preset.model, Double(ms) / 1000)
   }
 
-  private func chat(_ prompt: String, probe: Bool = false, batch: Bool = false) async throws -> StreamBody {
+  private func chat(_ prompt: String, probe: Bool = false, batchTransfer: Transfer? = nil) async throws -> StreamBody {
+    let batch = batchTransfer != nil
     let system = batch ? BatchScheduler.system :
       probe
       ? "Reply briefly."
@@ -419,7 +427,8 @@ public actor LLMClient {
     let deadline = now() + limits.total
     let ticket = epoch
     let level: String?
-    if batch && ["qwen", "deepseek"].contains(preset.model) { level = "low" }
+    if batch && preset.model == "qwen" && preset.baseURL == LLMPreset.dgx.baseURL { level = "none" }
+    else if batch && ["qwen", "deepseek"].contains(preset.model) { level = "low" }
     else if probe && preset.model == "qwen" { level = "low" }
     else if probe && preset.model == "deepseek" { level = "none" }
     else { level = effort }
@@ -442,9 +451,10 @@ public actor LLMClient {
       do {
         let result = try await read(
           "chat/completions", body: JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]), probe: probe,
-          deadline: deadline)
+          deadline: deadline, transfer: batchTransfer ?? Transfer())
         if result.truncated && !probe {
-          guard !batch, retries < 4 else { throw Failure.invalid }
+          if batch { throw Failure.truncated }
+          guard retries < 4 else { throw Failure.invalid }
           retries += 1
           continue
         }
@@ -472,13 +482,29 @@ public actor LLMClient {
     return ticket
   }
 
-  func packet(_ prompt: String, ticket: Int) async throws -> (Data, Int, Int) {
-    try await limited {
-      guard ticket == epoch else { throw CancellationError() }
-      let start = now()
-      let result = try await chat(prompt, batch: true)
-      guard result.stopped || result.done else { throw Failure.invalid }
-      return (try result.answer(), result.firstMS ?? 0, elapsed(start))
+  struct PacketResponse: Sendable {
+    let result: Result<Data, Error>
+    let firstMS: Int?
+    let durationMS: Int
+  }
+
+  func packet(_ prompt: String, ticket: Int) async -> PacketResponse {
+    let start = now()
+    var transfer: Transfer?
+    do {
+      let data = try await limited {
+        guard ticket == epoch else { throw CancellationError() }
+        let request = Transfer()
+        transfer = request
+        let result = try await chat(prompt, batchTransfer: request)
+        guard result.stopped || result.done else { throw Failure.invalid }
+        return try result.answer()
+      }
+      return PacketResponse(result: .success(data), firstMS: transfer?.firstMS,
+                            durationMS: elapsed(transfer?.start ?? start))
+    } catch {
+      return PacketResponse(result: .failure(error), firstMS: transfer?.firstMS,
+                            durationMS: elapsed(transfer?.start ?? start))
     }
   }
 

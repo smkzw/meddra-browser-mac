@@ -795,7 +795,7 @@ extension CodingSession {
             }
         }
         await flush(true)
-        typealias Response = (Packet,Result<(Data,Int,Int), Error>)
+        typealias Response = (Packet,LLMClient.PacketResponse)
         do {
             try await withThrowingTaskGroup(of:Response.self) { group in
                 var active = 0, stopped = false
@@ -816,9 +816,9 @@ extension CodingSession {
                         else { result.metrics.secondPackets += 1 }
                         active += 1
                         result.metrics.peak = max(result.metrics.peak,active)
+                        let prompt = try packet.prompt()
                         group.addTask { [packet] in
-                            do { return (packet,.success(try await client.packet(packet.prompt(),ticket:epoch))) }
-                            catch { return (packet,.failure(error)) }
+                            (packet, await client.packet(prompt,ticket:epoch))
                         }
                     }
                     if active == 0 { continue }
@@ -826,16 +826,17 @@ extension CodingSession {
                     active -= 1
                     try Task.checkCancellation()
                     guard ticket == generation else { throw CodingError.superseded }
-                    var answers = [String:BatchScheduler.Answer](), ttft = 0, ms = 0
-                    switch response {
-                    case .success(let (data,first,duration)):
-                        result.metrics.firstTokenMS.append(first)
-                        result.metrics.packetMS.append(duration)
-                        ttft = first; ms = duration
+                    var answers = [String:BatchScheduler.Answer]()
+                    if let first = response.firstMS { result.metrics.firstTokenMS.append(first) }
+                    result.metrics.packetMS.append(response.durationMS)
+                    switch response.result {
+                    case .success(let data):
                         answers = BatchScheduler.answers(data)
                         if !answers.isEmpty { scheduler.success() }
                     case .failure(let error):
                         guard let failure = error as? LLMClient.Failure else { throw error }
+                        if failure == .truncated { result.metrics.truncations += 1 }
+                        else { result.metrics.requestErrors += 1 }
                         if !stopped, case .http(let n) = failure, [503,504,429].contains(n),
                            let delay = scheduler.delay(retry:packet.retry) {
                             result.metrics.backoffs += 1
@@ -845,7 +846,7 @@ extension CodingSession {
                             queue.insert(retry,at:0)
                             continue
                         }
-                        if ![.invalid,.tooLarge,.verification].contains(failure) {
+                        if ![.invalid,.truncated,.tooLarge,.verification].contains(failure) {
                             result.failed += packet.items.count
                             result.firstError = failure.localizedDescription
                             result.diagnostic = failure.diagnostic
@@ -860,6 +861,7 @@ extension CodingSession {
                         let id = item.key, input = item.input, count = eligibleRows(id)
                         guard count > 0, decisions[id] == item.decision else { result.skipped += 1; continue }
                         guard let a = answers[input.id] else { bad.append(item); continue }
+                        if a.lltCode == nil && a.keyword == nil { result.skipped += 1; continue }
                         if let keyword = a.keyword {
                             guard !stopped, input.round == 1 else { result.skipped += 1; continue }
                             var options = SearchOptions()
@@ -880,7 +882,7 @@ extension CodingSession {
                         }
                         aiResults[id] = AIRecommendation(llt:term,confidence:a.confidence,
                             rationale:String(sanitizedVerbatim(a.rationale ?? "").prefix(240)),modelName:model,
-                            firstTokenMS:ttft,totalMS:ms,recallWarning:warning || input.term != termsByID[id]?.rawTerm)
+                            firstTokenMS:response.firstMS ?? 0,totalMS:response.durationMS,recallWarning:warning || input.term != termsByID[id]?.rawTerm)
                         let delta = updateRow(id)
                         deltas.append(delta)
                         filled += count
@@ -892,6 +894,7 @@ extension CodingSession {
                             result.failed += bad.count
                             result.firstError = result.firstError ?? LLMClient.Failure.verification.localizedDescription
                         } else {
+                            if case .success = response.result { result.metrics.validationSplits += 1 }
                             result.metrics.splits += 1
                             let mid = bad.count/2
                             for part in [bad.prefix(mid),bad.dropFirst(mid)] where !part.isEmpty {

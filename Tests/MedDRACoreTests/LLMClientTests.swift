@@ -531,11 +531,12 @@ extension LLMClientTests {
     StubHTTP.reset(catalog + [ordinary(first),ordinary("bad"),ordinary("bad")])
     let result = try await run.session.supplementAI(client())
     XCTAssertEqual(result.metrics.splits,1)
+    XCTAssertEqual(result.metrics.validationSplits,1)
     XCTAssertEqual(result.matched,1)
     XCTAssertEqual(result.failed,2)
     let packets = try StubHTTP.bodies.dropFirst().map { data -> [String] in
       let request = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
-      XCTAssertEqual(request["reasoning_effort"] as? String,"low")
+      XCTAssertEqual(request["reasoning_effort"] as? String,"none")
       XCTAssertEqual(request["max_tokens"] as? Int,8192)
       let messages = try XCTUnwrap(request["messages"] as? [[String:String]])
       XCTAssertEqual(messages.first?["content"],BatchScheduler.system)
@@ -576,6 +577,9 @@ extension LLMClientTests {
     let batch = try await run.session.supplementAI(client())
     XCTAssertEqual(batch.matched,1)
     XCTAssertEqual(batch.metrics.backoffs,2)
+    XCTAssertEqual(batch.metrics.requestErrors,2)
+    XCTAssertEqual(batch.metrics.packetMS.count,3)
+    XCTAssertEqual(batch.metrics.firstTokenMS.count,1)
     XCTAssertEqual(Set(StubHTTP.bodies.dropFirst()).count,1)
     StubHTTP.reset(Array(repeating:.hold,count:7))
     let clients = (0..<7).map { _ in client() }
@@ -609,5 +613,59 @@ extension LLMClientTests {
     XCTAssertEqual(body["reasoning_effort"] as? String,"low")
     XCTAssertEqual(body["max_tokens"] as? Int,8192)
     XCTAssertNil(body["chat_template_kwargs"])
+  }
+}
+
+extension LLMClientTests {
+  func testCompactAnswersValidateIndividualIDs() {
+    let data = #"{"3":null,"2":"关键词","1":["10051608",0.98],"4":["10000000",false],"5":["10000000",1.01],"6":["１２３４５６７８",1],"7":"10000000","8":[10000000,1],"9":["10000000",0.9,0]}"#
+    let answers = BatchScheduler.answers(Data(data.utf8))
+    XCTAssertEqual(answers.keys.sorted(), ["1", "2", "3"])
+    XCTAssertEqual(answers["1"]?.lltCode, "10051608")
+    XCTAssertEqual(answers["1"]?.confidence, 0.98)
+    XCTAssertEqual(answers["2"]?.keyword, "关键词")
+    XCTAssertNil(answers["3"]?.lltCode)
+    XCTAssertNil(answers["3"]?.keyword)
+    let duplicate = #"{"1":["10000000",1],"\u0031":null,"2":["10051608",1]}"#
+    XCTAssertEqual(Array(BatchScheduler.answers(Data(duplicate.utf8)).keys), ["2"])
+  }
+
+  func testTruncatedBatchCountsTimingAndRetriesWithCompactFencedJSON() async throws {
+    let run = try QuickCoding("血小板升高", reader: V22Tests().licensed())
+    _ = try await run.run()
+    let truncated = chunk(#"{"1":["10051608",1]}"#, finish: "length", sse: true)
+    StubHTTP.reset(catalog + [
+      .body(200, "text/event-stream", "data: \(truncated)\n\ndata: [DONE]\n\n"),
+      stream("```json\n" + #"{"1":["10051608",0.98]}"# + "\n```"),
+    ])
+    let result = try await run.session.supplementAI(client())
+    XCTAssertEqual(result.matched, 1)
+    XCTAssertEqual(result.metrics.truncations, 1)
+    XCTAssertEqual(result.metrics.splits, 1)
+    XCTAssertEqual(result.metrics.validationSplits, 0)
+    XCTAssertEqual(result.metrics.packetMS.count, 2)
+    XCTAssertEqual(result.metrics.firstTokenMS.count, 2)
+    let req = try XCTUnwrap(JSONSerialization.jsonObject(with: StubHTTP.bodies[1]) as? [String: Any])
+    let messages = try XCTUnwrap(req["messages"] as? [[String: String]])
+    let text = try XCTUnwrap(messages.last?["content"])
+    let data = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+    let rows = try XCTUnwrap(data["items"] as? [[String: Any]])
+    let candidates = try XCTUnwrap(rows.first?["candidates"] as? [[String]])
+    XCTAssertTrue((1...12).contains(candidates.count))
+    XCTAssertTrue(candidates.allSatisfy { $0.count == 3 })
+    XCTAssertEqual(req["reasoning_effort"] as? String, "none")
+  }
+
+  func testNonDGXQwenKeepsLowAndNullMeansManualReview() async throws {
+    let run = try QuickCoding("血小板升高", reader: V22Tests().licensed())
+    _ = try await run.run()
+    let ai = LLMClient(enabled: true, preset: LLMPreset.builtins[1], apiKey: "test",
+                       protocolClasses: [StubHTTP.self])
+    StubHTTP.reset(catalog + [ordinary(#"{"1":null}"#)])
+    let result = try await run.session.supplementAI(ai)
+    XCTAssertEqual(result.skipped, 1)
+    XCTAssertEqual(result.metrics.splits, 0)
+    let req = try XCTUnwrap(JSONSerialization.jsonObject(with: StubHTTP.bodies[1]) as? [String: Any])
+    XCTAssertEqual(req["reasoning_effort"] as? String, "low")
   }
 }
