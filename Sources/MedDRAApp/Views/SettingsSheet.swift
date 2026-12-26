@@ -672,6 +672,45 @@ struct SettingsView: View {
                             }
                         }
 
+                        if !TwoStageCodingOrchestrator.externalDistribution && appState.endpointID != .custom {
+                            Divider().overlay(palette.borderSubtle)
+
+                            HStack(alignment: .top, spacing: 12) {
+                                Text("快速初判")
+                                    .font(AppPalette.bodyFont(weight: .medium))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .frame(width: 84, alignment: .leading)
+                                    .padding(.top, 2)
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(spacing: 8) {
+                                        Toggle(isOn: $appState.enableFastTriage) {
+                                            Text("启用快速初判")
+                                                .font(AppPalette.bodyFont(weight: .medium))
+                                                .foregroundStyle(appState.aiEnabled && appState.fastTriageAvailable ? palette.inkPrimary : palette.inkMuted)
+                                        }
+                                        .toggleStyle(.switch)
+                                        .controlSize(.small)
+                                        .tint(palette.primary)
+                                        .disabled(!appState.aiEnabled || !appState.fastTriageAvailable)
+                                        .accessibilityIdentifier("settings.ai.fastTriageToggle")
+                                        Spacer()
+                                    }
+
+                                    Text("先核对本地首选术语，不能确定的继续交给所选模型；启用后向本机集群初判服务发送脱敏原话、分类与首选术语，服务不可用时自动静默跳过。")
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.inkMuted)
+                                        .fixedSize(horizontal: false, vertical: true)
+
+                                    if appState.aiEnabled && !appState.fastTriageAvailable {
+                                        Text("当前未检测到可用本机集群凭据，快速初判未启用。")
+                                            .font(AppPalette.microFont())
+                                            .foregroundStyle(palette.inkMuted)
+                                    }
+                                }
+                            }
+                        }
+
                         Divider().overlay(palette.borderSubtle)
 
                         // Credential source badge + empty override SecureField (never echoes auto-read key!)

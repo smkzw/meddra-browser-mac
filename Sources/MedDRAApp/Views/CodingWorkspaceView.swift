@@ -1894,7 +1894,8 @@ struct CodingWorkspaceView: View {
             Image(systemName: hasError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 11.5))
                 .foregroundStyle(st.fg)
-            Text("AI 辨析完成 · 自动确定 \(batch.matched) 条")
+            let fastText = batch.metrics.stage1FastPass > 0 ? "（含快速初判 \(batch.metrics.stage1FastPass) 条）" : ""
+            Text("AI 辨析完成 · 自动确定 \(batch.matched) 条\(fastText)")
                 .font(AppPalette.microFont(weight: .medium))
                 .foregroundStyle(st.fg)
             if batch.attention > 0 {
@@ -2178,7 +2179,7 @@ struct CodingWorkspaceView: View {
             }
             if fastPassCountInScope > 0 {
                 statusDot()
-                statusCountButton("快速初判 \(fastPassCountInScope)", active: appState.coding.triageFilter == .fastPass) {
+                statusCountButton("含快速初判 \(fastPassCountInScope)", active: appState.coding.triageFilter == .fastPass) {
                     appState.coding.triageFilter = .fastPass
                 }
             }

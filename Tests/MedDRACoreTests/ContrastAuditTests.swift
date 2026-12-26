@@ -2454,6 +2454,205 @@ final class ContrastAuditTests: XCTestCase {
         XCTAssertEqual(state.lastAIBatchFailedIDs, ["AE:term-fail-2", "AE:term-fail-5"])
         XCTAssertEqual(state.lastAIBatchSkippedIDs, ["AE:term-skip-3"])
     }
+
+    // MARK: - v2.5 Clef-2 Fast Triage & Structured Cell Location Regressions
+
+    @MainActor
+    func testV25Clef2HiddenRowSearchRevealDefersScrollUntilVisible() async throws {
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try makeBlindFixReader(in: dir)
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir.appending(path: "cache"))
+        let scanned = try DictionaryDiscovery.scan(roots: [dir])
+        app.releases = scanned.releases
+        if let rel = scanned.releases.first {
+            app.selectRelease(rel)
+            await app.buildTask?.value
+        }
+
+        let csvURL = dir.appending(path: "reveal-defer.csv")
+        try ["SUBJID,AETERM", "S001,头痛", "S002,发热"].joined(separator: "\n").write(to: csvURL, atomically: true, encoding: .utf8)
+        let doc = try ListingParser.parse(url: csvURL)
+        try await app.importWorkbench(doc, mode: .coding, label: "隐藏行定位")
+        let table = try XCTUnwrap(app.coding.selectedTable)
+        let row2ID = try XCTUnwrap(table.rows[1].coding?.id)
+        let row2Num = table.rows[1].originalRowNumber
+
+        // Filter out row 2 via search, then locate it (simulates clicking failed/skipped chip while search hides target)
+        app.coding.tableSearch = "头痛"
+        XCTAssertEqual(app.coding.visibleIndices(), [0])
+        app.locateTermIDInActiveTable(row2ID, severity: .p1)
+        XCTAssertEqual(app.coding.tableSearch, "")
+        XCTAssertEqual(app.coding.selectedTermID, row2ID)
+        XCTAssertEqual(app.coding.selectedOriginalRowBySheet[table.sheetName], row2Num)
+        let scrollNonce = try XCTUnwrap(app.coding.rowScrollRequest?.nonce)
+        let pulseNonce = try XCTUnwrap(app.coding.rowPulseRequest?.nonce)
+
+        var clearedScroll = false
+        var clearedPulse = false
+        let container = DualFrozenContainerView(frame: NSRect(x: 0, y: 0, width: 1148, height: 420))
+        func makeRep(visible: [Int]) -> DualFrozenCodingTableRepresentable {
+            DualFrozenCodingTableRepresentable(
+                table: table,
+                visibleRowIndices: visible,
+                tableRevision: app.coding.tableRevision,
+                filters: [],
+                sort: .original,
+                hiddenColumnIndices: [],
+                savedColumnWidths: [:],
+                occurrenceCountByTerm: [:],
+                freezeCodingColumns: true,
+                expandCodingColumns: false,
+                compactRowDensity: false,
+                frozenPaneWidth: 420,
+                selectedOriginalRow: app.coding.selectedOriginalRowBySheet[table.sheetName],
+                selectedOriginalRows: [],
+                scrollRequestNonce: scrollNonce,
+                scrollRequestRowNumber: row2Num,
+                pendingFilterPopoverColumnKey: nil,
+                language: .zh,
+                palette: AppPalette(scheme: .light),
+                isLocked: false,
+                workbenchMode: .coding,
+                pulseRequestNonce: pulseNonce,
+                pulseRequestRowNumber: row2Num,
+                pulseSeverity: .p1,
+                onClearPulseRequest: { clearedPulse = true },
+                onSelectRow: { _, _ in },
+                onMultiSelectRows: { _ in },
+                onClickLLT: { _, _ in },
+                onDoubleClickLLT: { _, _ in },
+                onCopyText: { _, _ in },
+                onCycleSort: { _ in },
+                onSetSort: { _, _ in },
+                onApplyFilter: { _, _ in },
+                onClearPendingFilterPopover: {},
+                onClearRowScrollRequest: { clearedScroll = true },
+                onFrozenWidthChange: { _ in },
+                onFreezeWidthReset: {},
+                onSaveColumnWidth: { _, _ in },
+                onFilterSameVerbatim: { _ in },
+                onLocateInUniqueView: { _ in },
+                onAcceptDisplayed: { _, _ in },
+                onRecodeRow: { _, _, _ in },
+                onRequestAI: { _ in },
+                onQueryRow: { _, _ in },
+                onIgnoreRow: { _, _ in },
+                onClearDecisionRow: { _, _ in },
+                onSaveDecision: { _ in },
+                onLocateInTree: { _ in }
+            )
+        }
+
+        let staleRep = makeRep(visible: [0])
+        let coord = staleRep.makeCoordinator()
+        coord.container = container
+        container.leftTableView.delegate = coord
+        container.leftTableView.dataSource = coord
+        container.leftTableView.coordinator = coord
+        container.rightTableView.delegate = coord
+        container.rightTableView.dataSource = coord
+        container.rightTableView.coordinator = coord
+        coord.applyAppearance(palette: staleRep.palette)
+
+        // First sync still has stale [0] list: must NOT consume scroll or pulse request!
+        coord.syncData(from: staleRep)
+        await Task.yield()
+        XCTAssertFalse(clearedScroll, "Scroll request must wait until target row enters visibleRowIndices")
+        XCTAssertFalse(clearedPulse, "Pulse request must wait until target row enters visibleRowIndices")
+
+        // Second sync receives refreshed [0, 1] list: now consumes and clears both requests!
+        coord.syncData(from: makeRep(visible: [0, 1]))
+        let exp = expectation(description: "wait main async clear")
+        DispatchQueue.main.async { exp.fulfill() }
+        await fulfillment(of: [exp], timeout: 1.0)
+        XCTAssertTrue(clearedScroll)
+        XCTAssertTrue(clearedPulse)
+        XCTAssertEqual(container.leftTableView.selectedRow, 1)
+    }
+
+    func testV25Clef2ListingCellErrorTargetsSecondPrefixSheetA3AndB3() throws {
+        func buildTwoSheetBook(errorCell: String) throws -> ListingDocument {
+            let s1 = "<row r=\"1\">\(XLSXFixture.inline("A1", "AETERM"))\(XLSXFixture.inline("B1", "MHTERM"))</row>"
+                + "<row r=\"2\">\(XLSXFixture.inline("A2", "头痛"))\(XLSXFixture.inline("B2", "发热"))</row>"
+            let a3 = errorCell == "A3"
+                ? "<c r=\"A3\" t=\"e\"><v>#N/A</v></c>"
+                : XLSXFixture.inline("A3", "咳嗽")
+            let b3 = errorCell == "B3"
+                ? "<c r=\"B3\" t=\"e\"><v>#N/A</v></c>"
+                : XLSXFixture.inline("B3", "皮疹")
+            let s2 = "<row r=\"1\">\(XLSXFixture.inline("A1", "AETERM"))\(XLSXFixture.inline("B1", "MHTERM"))</row>"
+                + "<row r=\"2\">\(XLSXFixture.inline("A2", "恶心"))\(XLSXFixture.inline("B2", "头晕"))</row>"
+                + "<row r=\"3\">\(a3)\(b3)</row>"
+            let bytes = try XLSXFixture.zip(XLSXFixture.files(sheets: [
+                ("SheetAlpha", XLSXFixture.sheet(s1)),
+                ("SheetBravo", XLSXFixture.sheet(s2))
+            ]))
+            return try ListingParser.parse(data: bytes, filename: "prefix-\(errorCell).xlsx")
+        }
+
+        for (cellRef, expectedCol) in [("A3", 0), ("B3", 1)] {
+            let doc = try buildTwoSheetBook(errorCell: cellRef)
+            let targets = doc.defaultCodingSelection()
+            let verified = try ListingParser.prepareSelection(doc, sheetNames: Set(targets.map(\.sheetName)))
+            do {
+                _ = try ListingParser.extract(verified, columnOverrides: targets, selectedMetaColumns: [])
+                XCTFail("Expected ListingCellError for SheetBravo \(cellRef)")
+            } catch let cell as ListingCellError {
+                XCTAssertEqual(cell.sheetName, "SheetBravo")
+                XCTAssertEqual(cell.originalRowNumber, 3)
+                XCTAssertEqual(cell.columnIndex, expectedCol)
+                let resolved = ColumnMapperSheet.resolveErrorTarget(from: cell, in: doc)
+                XCTAssertEqual(resolved?.sheet, "SheetBravo")
+                XCTAssertEqual(resolved?.column, expectedCol)
+                XCTAssertEqual(resolved?.row, 3)
+            }
+        }
+    }
+
+    @MainActor
+    func testV25Clef2SettingsFastTriageBindingAndZeroJEVCopy() throws {
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: CodingEngineTests().root())
+        app.settingsSection = .ai
+        app.endpointID = .cms
+        for scheme in [ColorScheme.light, .dark] {
+            let host = NSHostingView(
+                rootView: SettingsView(appState: app)
+                    .environment(\.palette, AppPalette(scheme: scheme))
+                    .environment(\.colorScheme, scheme)
+                    .frame(width: 960, height: 720)
+            )
+            host.frame = NSRect(x: 0, y: 0, width: 960, height: 720)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.bounds.width, 960, accuracy: 0.5)
+        }
+
+        // Verify preference preservation when AI master switch toggles off/on
+        let prefBefore = app.enableFastTriage
+        app.aiEnabled = false
+        XCTAssertEqual(app.enableFastTriage, prefBefore)
+        app.aiEnabled = true
+        XCTAssertEqual(app.enableFastTriage, prefBefore)
+
+        // Zero JEV strings anywhere in Sources/MedDRAApp
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let appDir = root.appending(path: "Sources/MedDRAApp")
+        let enumerator = FileManager.default.enumerator(at: appDir, includingPropertiesForKeys: nil)
+        while let url = enumerator?.nextObject() as? URL {
+            guard url.pathExtension == "swift" else { continue }
+            let text = try String(contentsOf: url, encoding: .utf8)
+            XCTAssertFalse(text.contains("JEV"), "Found banned JEV copy in \(url.lastPathComponent)")
+        }
+
+        // Verify aiCompletionStrip copy presents stage1FastPass as subset of matched (never additive)
+        let ws = try String(contentsOf: root.appending(path: "Sources/MedDRAApp/Views/CodingWorkspaceView.swift"), encoding: .utf8)
+        XCTAssertTrue(ws.contains("（含快速初判 \\(batch.metrics.stage1FastPass) 条）"))
+        XCTAssertTrue(ws.contains("含快速初判 \\(fastPassCountInScope)"))
+        let qv = try String(contentsOf: root.appending(path: "Sources/MedDRAApp/Views/QuickCodeView.swift"), encoding: .utf8)
+        XCTAssertTrue(qv.contains("（手术史）"))
+        XCTAssertTrue(qv.contains("（既往病史）"))
+    }
 }
 
 private enum coordSheetNameHolder {

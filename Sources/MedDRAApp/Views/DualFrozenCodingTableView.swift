@@ -1274,23 +1274,22 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         syncSelection(selectedRow: next.selectedOriginalRow, selectedRows: next.selectedOriginalRows)
 
         // Programmatic centered row scroll + optional 0.8s locate pulse (ERR-01)
-        if let nonce = next.scrollRequestNonce, nonce != lastScrollNonce {
+        // Only consume the request once the refreshed visible row list contains the target row.
+        if let nonce = next.scrollRequestNonce, nonce != lastScrollNonce,
+           let rNum = next.scrollRequestRowNumber, let vIdx = rawRowToVisible[rNum] {
             lastScrollNonce = nonce
-            if let rNum = next.scrollRequestRowNumber, let vIdx = rawRowToVisible[rNum] {
-                scrollRowCentered(vIdx, in: container)
-            }
+            scrollRowCentered(vIdx, in: container)
             DispatchQueue.main.async { next.onClearRowScrollRequest() }
         }
-        if let pNonce = next.pulseRequestNonce, pNonce != lastPulseNonce {
+        if let pNonce = next.pulseRequestNonce, pNonce != lastPulseNonce,
+           let rNum = next.pulseRequestRowNumber, let vIdx = rawRowToVisible[rNum] {
             lastPulseNonce = pNonce
-            if let rNum = next.pulseRequestRowNumber, let vIdx = rawRowToVisible[rNum] {
-                scrollRowCentered(vIdx, in: container)
-                if let lv = container.leftTableView.rowView(atRow: vIdx, makeIfNecessary: false) as? DualCodingRowView {
-                    lv.triggerLocatePulse(severity: next.pulseSeverity)
-                }
-                if let rv = container.rightTableView.rowView(atRow: vIdx, makeIfNecessary: false) as? DualCodingRowView {
-                    rv.triggerLocatePulse(severity: next.pulseSeverity)
-                }
+            scrollRowCentered(vIdx, in: container)
+            if let lv = container.leftTableView.rowView(atRow: vIdx, makeIfNecessary: false) as? DualCodingRowView {
+                lv.triggerLocatePulse(severity: next.pulseSeverity)
+            }
+            if let rv = container.rightTableView.rowView(atRow: vIdx, makeIfNecessary: false) as? DualCodingRowView {
+                rv.triggerLocatePulse(severity: next.pulseSeverity)
             }
             DispatchQueue.main.async { next.onClearPulseRequest?() }
         }

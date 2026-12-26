@@ -214,7 +214,7 @@ struct QuickCodeView: View {
                 )
                 .overlay(alignment: .topLeading) {
                     if appState.quickInputText.isEmpty {
-                        Text("每行一条原话\n按 Tab 键分隔第二列可指定分类，如：\n阑尾切除术\tSH\n高血压\tMH")
+                        Text("每行一条原话\n按 Tab 键分隔第 2 列可填英文分类代码，如：\n阑尾切除术\tSH  （手术史）\n高血压\tMH  （既往病史）")
                             .font(AppPalette.compactFont())
                             .lineSpacing(4)
                             .foregroundStyle(palette.inkMuted)

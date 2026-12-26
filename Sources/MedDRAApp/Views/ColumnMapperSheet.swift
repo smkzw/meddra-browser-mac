@@ -571,6 +571,7 @@ struct ColumnMapperSheet: View {
                         let baseDomains: [CodingType] = [.ae, .mh, .sh, .pr, .allergy, .ds, .other]
                         let domainChoices = baseDomains.contains(displayDomain) ? baseDomains : baseDomains + [displayDomain]
 
+                        let isColHighlighted = highlightedColumnRef == ref
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 8) {
                                 Toggle(isOn: Binding(
@@ -586,7 +587,7 @@ struct ColumnMapperSheet: View {
                                 )) {
                                     Text(columnLabel(col, in: sheet))
                                         .font(AppPalette.compactFont(weight: .medium))
-                                        .foregroundStyle(isEnabled && isColChecked ? palette.inkPrimary : palette.inkMuted)
+                                        .foregroundStyle(isColHighlighted ? palette.semantic(.p0).fg : (isEnabled && isColChecked ? palette.inkPrimary : palette.inkMuted))
                                         .lineLimit(1)
                                 }
                                 .toggleStyle(.checkbox)
@@ -622,6 +623,13 @@ struct ColumnMapperSheet: View {
                                 }
                                 Spacer(minLength: 0)
                             }
+                            .padding(.horizontal, isColHighlighted ? 6 : 0)
+                            .padding(.vertical, isColHighlighted ? 3 : 0)
+                            .background(isColHighlighted ? palette.semantic(.p0).bg : Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(isColHighlighted ? palette.semantic(.p0).fg : .clear, lineWidth: isColHighlighted ? 1.2 : 0)
+                            )
 
                             if let hint = col.selectionHint {
                                 HStack(spacing: 5) {
@@ -856,6 +864,25 @@ struct ColumnMapperSheet: View {
         recommendedBaselineLabel = candidate?.label
     }
 
+    static func resolveErrorTarget(from error: Error, in doc: ListingDocument) -> (sheet: String, column: Int?, row: Int?)? {
+        if let cell = error as? ListingCellError {
+            return (cell.sheetName, cell.columnIndex, cell.originalRowNumber)
+        }
+        let message = error.localizedDescription
+        let ordered = doc.summaries.sorted { $0.name.count > $1.name.count }
+        guard let sheetMatch = ordered.first(where: { message.contains($0.name) }) else {
+            return nil
+        }
+        let colMatch: Int? = {
+            guard let regex = try? NSRegularExpression(pattern: #"第\s*(\d+)\s*列"#),
+                  let m = regex.firstMatch(in: message, range: NSRange(message.startIndex..., in: message)),
+                  let r = Range(m.range(at: 1), in: message),
+                  let num = Int(message[r]), num >= 1 else { return nil }
+            return num - 1
+        }()
+        return (sheetMatch.name, colMatch, nil)
+    }
+
     private func submitMapping() {
         guard let doc = appState.coding.document else { return }
         let overrides = activeOverrides(in: doc)
@@ -893,19 +920,14 @@ struct ColumnMapperSheet: View {
                 isSubmitting = false
                 dismiss()
             } catch {
-                let message = error.localizedDescription
-                errorMessage = message
+                errorMessage = error.localizedDescription
                 isSubmitting = false
-                if let sheetMatch = doc.summaries.first(where: { message.contains($0.name) }) {
-                    let colMatch: Int? = {
-                        guard let regex = try? NSRegularExpression(pattern: #"第\s*(\d+)\s*列"#),
-                              let m = regex.firstMatch(in: message, range: NSRange(message.startIndex..., in: message)),
-                              let r = Range(m.range(at: 1), in: message),
-                              let num = Int(message[r]), num >= 1 else { return nil }
-                        return num - 1
-                    }()
-                    errorSheetTarget = (sheetMatch.name, colMatch)
-                    focusSheet(sheetMatch.name, columnIndex: colMatch)
+                if let cell = error as? ListingCellError {
+                    errorSheetTarget = (cell.sheetName, cell.columnIndex)
+                    focusSheet(cell.sheetName, columnIndex: cell.columnIndex)
+                } else if let target = Self.resolveErrorTarget(from: error, in: doc) {
+                    errorSheetTarget = (target.sheet, target.column)
+                    focusSheet(target.sheet, columnIndex: target.column)
                 } else {
                     errorSheetTarget = nil
                 }
