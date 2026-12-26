@@ -64,7 +64,7 @@ public struct TwoStageCodingOrchestrator: Sendable {
     }
 
     func select(_ items:[JudgeItem], dictionary:DictionaryIdentity) async throws -> [String:UInt32] {
-        try await selectPacket(items, dictionary: dictionary)?.mapValues(\.code) ?? [:]
+        try await selectPacket(items, dictionary: dictionary)?.accepted.mapValues(\.code) ?? [:]
     }
 
     struct Choice: Sendable {
@@ -74,8 +74,13 @@ public struct TwoStageCodingOrchestrator: Sendable {
         var split: Double? = nil
     }
 
+    struct Selection: Sendable {
+        var accepted = [String:Choice]()
+        var reconsider = Set<String>()
+    }
+
     // nil signals an unavailable judge. Stop probing it for the rest of this batch.
-    func selectPacket(_ items: [JudgeItem], dictionary: DictionaryIdentity) async throws -> [String:Choice]? {
+    func selectPacket(_ items: [JudgeItem], dictionary: DictionaryIdentity) async throws -> Selection? {
         try Task.checkCancellation()
         guard let stage1, !items.isEmpty else { return nil }
         if !usesClef {
@@ -99,14 +104,20 @@ public struct TwoStageCodingOrchestrator: Sendable {
         try Task.checkCancellation()
         guard !answers.isEmpty else { return nil }
         if usesClef {
-            var accepted = [String:Choice]()
-            for (item, answer) in zip(items, answers) where answer.advice == .accept {
-                guard item.id == answer.id, let selected = answer.scores.first(where: { $0.value == answer.confidence }),
+            guard items.count == answers.count else { return nil }
+            var result = Selection()
+            for (item, answer) in zip(items, answers) {
+                guard item.id == answer.id, let split = answer.split else { return nil }
+                if item.candidates.count == 1 && answer.confidence < 0.90 && split <= 0.10 {
+                    result.reconsider.insert(item.id)
+                }
+                guard answer.advice == .accept else { continue }
+                guard let selected = answer.scores.first(where: { $0.value == answer.confidence }),
                       item.candidates.prefix(5).contains(where: { $0.code == selected.key }) else { return nil }
-                accepted[item.id] = Choice(code:selected.key, confidence:answer.confidence,
+                result.accepted[item.id] = Choice(code:selected.key, confidence:answer.confidence,
                                            margin:item.candidates.count > 1 ? answer.margin : nil, split:answer.split)
             }
-            return accepted
+            return result
         }
         guard let calibration else { return nil }
         let grouped = Dictionary(grouping:answers,by:\.id)
@@ -122,6 +133,6 @@ public struct TwoStageCodingOrchestrator: Sendable {
                   abs(answer.confidence-score) < 1e-9, abs(answer.margin-gap) < 1e-9 else { continue }
             accepted[item.id] = Choice(code:sorted[0].key, confidence:score)
         }
-        return accepted
+        return Selection(accepted:accepted)
     }
 }

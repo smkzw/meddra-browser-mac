@@ -1146,8 +1146,8 @@ extension LLMClientTests {
   func testClefOfflineTimeoutMalformedGrayAndAccepted() async throws {
     let reader = try V22Tests().licensed()
     let replies: [StubHTTP.Reply] = [.network(-1009),.network(-1001),.hold,.body(503,"application/json","{}"),
-      .body(200,"application/json","{}"),.body(200,"application/json",choiceAnswer("A",0.899,0)),
-      .body(200,"application/json",choiceAnswer("A",0.900,0.100))]
+      .body(200,"application/json","{}"),.body(200,"application/json",clefAnswer(0.899,0.101)),
+      .body(200,"application/json",clefAnswer(0.900,0.100))]
     for (index, reply) in replies.enumerated() {
       let run = try QuickCoding("血小板升高",reader:reader)
       _ = try await run.run()
@@ -1260,7 +1260,7 @@ extension LLMClientTests {
     let ai = client()
     let pipeline = TwoStageCodingOrchestrator(stage2:ai,endpointID:.dgx,
       stage1:Clef2Stage1Judge(key:"test",protocolClasses:[StubHTTP.self]),internalOptIn:true)
-    StubHTTP.reset(catalog+[.body(200,"application/json",choiceAnswer())])
+    StubHTTP.reset(catalog+[.body(200,"application/json",clefAnswer(0.90,0.10))])
     let result = try await run.session.supplementAI(ai,pipeline:pipeline)
     XCTAssertEqual(result.metrics.narrativeRecovered,1)
     XCTAssertEqual(result.metrics.firstPackets,0)
@@ -1279,7 +1279,7 @@ extension LLMClientTests {
       let pipeline = TwoStageCodingOrchestrator(stage2:ai,endpointID:.dgx,
         stage1:Clef2Stage1Judge(key:"test",protocolClasses:[StubHTTP.self]),internalOptIn:true)
       let json = flag.isEmpty ? #"{"1":"头痛"}"# : #"{"1":{"keyword":"头痛","\#(flag)":true}}"#
-      StubHTTP.reset(catalog+[ordinary(json),.body(200,"application/json",choiceAnswer())])
+      StubHTTP.reset(catalog+[ordinary(json),.body(200,"application/json",clefAnswer(0.90,0.10))])
       let result = try await run.session.supplementAI(ai,pipeline:pipeline)
       XCTAssertEqual(result.metrics.secondPackets,0)
       XCTAssertEqual(result.metrics.keywordItems,flag.isEmpty ? 1:0)
@@ -1326,7 +1326,7 @@ extension LLMClientTests {
     let ai = client()
     let pipeline = TwoStageCodingOrchestrator(stage2:ai,endpointID:.dgx,
       stage1:Clef2Stage1Judge(key:"test",protocolClasses:[StubHTTP.self]),internalOptIn:true)
-    StubHTTP.reset(catalog+[ordinary(#"{"1":"头痛"}"#),.body(200,"application/json",choiceAnswer()),ordinary(#"{"1":null}"#)])
+    StubHTTP.reset(catalog+[ordinary(#"{"1":"头痛"}"#),.body(200,"application/json",clefAnswer(0.90,0.10)),ordinary(#"{"1":null}"#)])
     let result = try await risk.session.supplementAI(ai,pipeline:pipeline)
     XCTAssertEqual(result.metrics.stage1FastPass,0)
     XCTAssertEqual(result.matched,0)
@@ -1348,7 +1348,7 @@ extension LLMClientTests {
 
   func testClefKeywordGrayOrUnavailableOnlyThenUsesCMSRoundTwo() async throws {
     let reader = try V22Tests().licensed()
-    for reply in [StubHTTP.Reply.network(-1009),.body(200,"application/json",choiceAnswer("NONE",0.99,0.01))] {
+    for reply in [StubHTTP.Reply.network(-1009),.body(200,"application/json",clefAnswer(0.89,0.11))] {
       let run = try QuickCoding("XX甲乙丙丁",reader:reader)
       _ = try await run.run()
       let ai = LLMClient(enabled:true,preset:.cms,apiKey:"test",protocolClasses:[StubHTTP.self])
@@ -1362,6 +1362,149 @@ extension LLMClientTests {
       XCTAssertEqual(result.metrics.secondPackets,1)
       XCTAssertEqual(result.matched,1)
       XCTAssertNil(result.firstError)
+    }
+  }
+}
+
+extension LLMClientTests {
+  func testHybridTopOnePassSplitOrDistinctPTChoice() async throws {
+    let reader = try V22Tests().licensed()
+    for (valid,split,winner,accepted) in [
+      (0.90,0.10,"",true), (0.899,0.101,"",false), (0.95,0.11,"",false),
+      (0.899,0.10,"A",true), (0.899,0.10,"NONE",false)
+    ] {
+      let run = try QuickCoding("血小板升高",reader:reader)
+      _ = try await run.run()
+      let ai = client()
+      let pipeline = TwoStageCodingOrchestrator(stage2:ai,endpointID:.dgx,
+        stage1:Clef2Stage1Judge(key:"test",protocolClasses:[StubHTTP.self]),internalOptIn:true)
+      var replies = catalog + [.body(200,"application/json",clefAnswer(valid,split))]
+      if !winner.isEmpty { replies.append(.body(200,"application/json",choiceAnswer(winner))) }
+      if !accepted { replies.append(ordinary(#"{"1":null}"#)) }
+      StubHTTP.reset(replies)
+      let result = try await run.session.supplementAI(ai,pipeline:pipeline)
+      let m = result.metrics
+      XCTAssertFalse(m.stage1Fallback)
+      XCTAssertEqual(m.initialTop.items,1)
+      XCTAssertEqual(m.initialTop.passed,accepted && winner.isEmpty ? 1:0)
+      XCTAssertEqual(m.initialChoice.packets,winner.isEmpty ? 0:1)
+      XCTAssertEqual(m.initialChoice.passed,winner == "A" ? 1:0)
+      XCTAssertEqual(m.firstItems,accepted ? 0:1)
+      XCTAssertEqual(result.matched,accepted ? 1:0)
+      let bodies = StubHTTP.bodies.map { String(decoding:$0,as:UTF8.self) }
+      XCTAssertTrue(bodies[1].contains("M1_valid"))
+      XCTAssertFalse(bodies[1].contains("NONE"))
+      XCTAssertEqual(bodies.filter { $0.contains("M1_choice") }.count,winner.isEmpty ? 0:1)
+      if !winner.isEmpty {
+        let snap = await run.session.snapshot()
+        let terms = try XCTUnwrap(snap.items[0].suggestion).hits.map(\.term).filter(\.current)
+        let candidates = terms.map { Candidate(code:$0.code,name:$0.zh,pt:"same label") }
+        let reps = Clef2Stage1Judge.representatives(candidates,reader:reader)
+        XCTAssertEqual(reps.map(\.code),[10051608,10035518,10035515,10060219,10055052])
+        for rep in reps { XCTAssertTrue(bodies[2].contains("LLT "+rep.name+"（")) }
+        // Distinct LLT codes can have identical Chinese names. Send that PT exactly once.
+        XCTAssertEqual(terms[0].parentPT,terms[1].parentPT)
+        XCTAssertEqual(bodies[2].components(separatedBy:"LLT "+terms[0].zh+"（").count-1,1)
+      }
+    }
+  }
+
+  func testHybridKeywordSingleSynonymAndDistinctConcepts() async throws {
+    let reader = try V22Tests().licensed()
+    for (keyword,distinct) in [("一度阴道脱垂",1),("食欲减退",1),("头痛",4)] {
+      let run = try QuickCoding("XX甲乙丙丁",domain:.mh,reader:reader)
+      _ = try await run.run()
+      let ai = client()
+      let pipeline = TwoStageCodingOrchestrator(stage2:ai,endpointID:.dgx,
+        stage1:Clef2Stage1Judge(key:"test",protocolClasses:[StubHTTP.self]),internalOptIn:true)
+      let last = distinct == 1 ? ordinary(#"{"1":null}"#)
+        : .body(200,"application/json",choiceAnswer(count:distinct))
+      StubHTTP.reset(catalog+[ordinary(#"{"1":"\#(keyword)"}"#),.body(200,"application/json",clefAnswer(0.89,0.10)),last])
+      let r = try await run.session.supplementAI(ai,pipeline:pipeline)
+      XCTAssertFalse(r.metrics.stage1Fallback)
+      XCTAssertEqual(r.metrics.recalledTop.items,1)
+      XCTAssertEqual(r.metrics.recalledTop.samePTSkipped,keyword == "一度阴道脱垂" ? 1:0)
+      XCTAssertEqual(r.metrics.recalledTop.singleSkipped,keyword == "食欲减退" ? 1:0)
+      XCTAssertEqual(r.metrics.recalledChoice.passed,distinct == 1 ? 0:1)
+      XCTAssertEqual(r.metrics.secondItems,distinct == 1 ? 1:0)
+      let bodies = StubHTTP.bodies.map { String(decoding:$0,as:UTF8.self) }
+      XCTAssertEqual(bodies.filter { $0.contains("M1_choice") }.count,distinct == 1 ? 0:1)
+      for body in bodies where body.contains("clef-2") {
+        XCTAssertTrue(body.contains(#""verbatim":"XX甲乙丙丁""#))
+        XCTAssertTrue(body.contains(#""domain":"MH""#))
+      }
+    }
+  }
+
+  func testTemporalSiteAndRateGuards() {
+    func passes(_ raw:String,_ name:String,_ domain:CodingType = .ae,_ english:String = "") -> Bool {
+      ClinicalLinguistics.preservesQualifiers(raw,llt:name,pt:name,english:[english],domain:domain)
+    }
+    XCTAssertFalse(passes("带状疱疹性神经痛","带状疱疹后神经痛"))
+    for tag in ["术后","产后","餐后","用药后","感染后","创伤后"] {
+      XCTAssertFalse(passes("疼痛",tag+"疼痛"))
+      XCTAssertTrue(passes(tag+"疼痛",tag+"疼痛"))
+    }
+    for tag in ["post-herpetic","postherpetic","postoperative","postpartum"] {
+      XCTAssertFalse(passes("疼痛","疼痛",.mh,tag+" pain"))
+      XCTAssertTrue(passes(tag+" pain","疼痛",.mh,tag+" pain"))
+    }
+    XCTAssertTrue(passes("后背疼痛","后背疼痛"))
+    XCTAssertFalse(passes("液氮冷冻","皮肤冷冻治疗",.pr))
+    XCTAssertFalse(passes("液氮冷冻","皮肤冷冻治疗"))
+    XCTAssertFalse(passes("清创","眼部清创",.pr))
+    XCTAssertTrue(passes("皮肤液氮冷冻","皮肤冷冻治疗",.pr))
+    for unit in ["千分率","‰","比例","比率","比值","百分比","%"] {
+      XCTAssertFalse(passes("网织红细胞"+unit+"下降","网织红细胞计数降低"))
+      XCTAssertTrue(passes("网织红细胞"+unit+"下降","网织红细胞"+unit+"降低"))
+    }
+    XCTAssertTrue(passes("网织红细胞计数下降","网织红细胞计数降低"))
+  }
+}
+
+extension LLMClientTests {
+  func testInitialSamePTBypassAndChoiceFailureDrain() async throws {
+    let reader = try V22Tests().licensed()
+    for same in [true,false] {
+      let run = try QuickCoding(same ? "一度阴道脱垂症":"血小板升高",reader:reader)
+      _ = try await run.run()
+      let ai = client()
+      let pipeline = TwoStageCodingOrchestrator(stage2:ai,endpointID:.dgx,
+        stage1:Clef2Stage1Judge(key:"test",protocolClasses:[StubHTTP.self]),internalOptIn:true)
+      var replies = catalog + [.body(200,"application/json",clefAnswer(0.899,0.10))]
+      if !same { replies.append(.network(-1009)) }
+      StubHTTP.reset(replies + [ordinary(#"{"1":null}"#)])
+      let r = try await run.session.supplementAI(ai,pipeline:pipeline)
+      XCTAssertEqual(r.metrics.initialTop.samePTSkipped,same ? 1:0)
+      XCTAssertEqual(r.metrics.initialChoice.items,same ? 0:1)
+      XCTAssertEqual(r.metrics.stage1Fallback,!same)
+      XCTAssertEqual(r.metrics.firstItems,1)
+      XCTAssertEqual(r.metrics.firstPackets,1)
+      XCTAssertEqual(r.failed,0)
+      XCTAssertEqual(r.skipped,1)
+      XCTAssertEqual(StubHTTP.bodies.filter { String(decoding:$0,as:UTF8.self).contains("M1_choice") }.count,same ? 0:1)
+    }
+  }
+
+  func testHighConfidenceCannotOverrideSiteOrRateOnKeywordRecall() async throws {
+    let reader = try V22Tests().licensed()
+    for (raw,domain,keyword,code) in [("液氮冷冻",CodingType.pr,"皮肤冷冻治疗","10070473"),
+                                      ("网织红细胞千分率下降",.ae,"网织红细胞计数降低","10038790")] {
+      let run = try QuickCoding(raw,domain:domain,reader:reader)
+      _ = try await run.run()
+      let ai = client()
+      let pipeline = TwoStageCodingOrchestrator(stage2:ai,endpointID:.dgx,
+        stage1:Clef2Stage1Judge(key:"test",protocolClasses:[StubHTTP.self]),internalOptIn:true)
+      StubHTTP.reset(catalog + [ordinary(#"{"1":"\#(keyword)"}"#),.body(200,"application/json",clefAnswer(1,0)),
+                                ordinary(#"{"1":["\#(code)",1]}"#)])
+      let r = try await run.session.supplementAI(ai,pipeline:pipeline)
+      XCTAssertEqual(r.metrics.recalledTop.items,1)
+      XCTAssertEqual(r.metrics.recalledChoice.items,0)
+      XCTAssertEqual(r.metrics.stage1FastPass,0)
+      XCTAssertEqual(r.metrics.secondItems,1)
+      XCTAssertEqual(r.matched,0)
+      XCTAssertEqual(r.attention,1)
+      XCTAssertFalse(r.metrics.stage1Fallback)
     }
   }
 }

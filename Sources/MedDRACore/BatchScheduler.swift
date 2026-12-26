@@ -28,6 +28,13 @@ public struct AIBatchProgress: Sendable {
   }
 }
 public struct BatchMetrics: Sendable {
+  public struct JudgeStep: Sendable {
+    public internal(set) var items = 0, packets = 0, milliseconds = 0, passed = 0
+    public internal(set) var singleSkipped = 0, samePTSkipped = 0
+  }
+  public internal(set) var initialTop = JudgeStep(), initialChoice = JudgeStep()
+  public internal(set) var recalledTop = JudgeStep(), recalledChoice = JudgeStep()
+  public internal(set) var firstManualHolds = 0
   public internal(set) var stage1Packets = 0, stage1Items = 0, stage1FastPass = 0, stage1Fallback = false
   public internal(set) var narrativeRecovered = 0, singleItems = 0, keywordItems = 0, keywordPackets = 0
   public internal(set) var firstItems = 0, secondItems = 0, manualHolds = 0
@@ -78,6 +85,7 @@ struct BatchScheduler {
     let items: [Item]
     var retry = 0
     var fallback = false
+    var splitRetry = false
     func prompt() throws -> String {
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -222,6 +230,20 @@ struct BatchScheduler {
     let range = flash || deepseek ? 6...8 : 12...15
     size = long ? longLimit : min(range.upperBound, max(range.lowerBound, policy.batchSize ?? (flash ? 6 : range.upperBound)))
   }
+  // Fill an unsent partial packet without delaying dispatch or recombining failed splits.
+  func enqueue(_ items: [Item], round: Int, into queue: inout [Packet]) {
+    guard !items.isEmpty else { return }
+    var pending = items
+    if let i = queue.lastIndex(where: {
+      $0.items.first?.input.round == round && $0.items.count < size &&
+        !$0.splitRetry && !$0.fallback && $0.retry == 0
+    }) {
+      pending = queue.remove(at:i).items + items
+    }
+    if round == 2 { queue.insert(contentsOf:pack(pending),at:0) }
+    else { queue.append(contentsOf:pack(pending)) }
+  }
+
   func pack(_ items: [Item]) -> [Packet] {
     var remaining = items[...], packets = [Packet]()
     if lightStart && items.count > 6 && items.first?.input.round == 1 {

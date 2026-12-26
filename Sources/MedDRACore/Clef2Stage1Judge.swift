@@ -26,6 +26,18 @@ public struct Clef2Stage1Judge: Stage1CandidateJudge {
         let answers: [String: Answer]
     }
 
+    /// Search order is stable. Use current PT codes across the whole recall pool, not name equality.
+    static func representatives(_ pool: [Candidate], reader: Mdx2Reader) -> [Candidate] {
+        var seen = Set<UInt32>(), options = [Candidate]()
+        for candidate in pool {
+            guard let (_,pt,_) = try? CodingSession.validatedCodes(llt:candidate.code, pt:nil, reader:reader),
+                  seen.insert(pt.code).inserted else { continue }
+            options.append(candidate)
+            if options.count == 5 { break }
+        }
+        return options
+    }
+
     static func body(_ items: [JudgeItem]) throws -> Data {
         guard (1...16).contains(items.count) else { throw LLMClient.Failure.invalid }
         var records = [[String:String]](), questions = [String:Any]()

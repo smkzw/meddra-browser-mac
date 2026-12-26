@@ -151,8 +151,23 @@ public enum ClinicalLinguistics {
 
 extension ClinicalLinguistics {
     /// A valid dictionary path alone cannot establish an abnormal result or a more specific finding.
-    static func preservesQualifiers(_ raw: String, llt: String, pt: String, english: [String]) -> Bool {
+    static func preservesQualifiers(_ raw: String, llt: String, pt: String, english: [String],
+                                    domain: CodingType = .other) -> Bool {
         let text = normalize(raw), names = ([llt,pt] + english).map { normalize($0) }
+        // Match temporal qualifiers separately from anatomical posterior / direction words.
+        let candidate = names.joined(separator: " ")
+        func matches(_ string: String, _ pattern: String) -> Bool {
+            string.range(of:pattern, options:.regularExpression) != nil
+        }
+        let post = #"术后|产后|餐后|用药后|感染后|创伤后|[\p{Han}]后(?!部|方|壁|侧|段|叶|路|缘|区|背|肢|颅|腹膜|移|倾|屈|退|果|遗|续|牙|角|门|根|庭|囊|鼻|咽|颈|枕|正中|静脉|动脉)[\p{Han}]|\bpost(?:[-‐‑ ]|herpetic|operative|partum|prandial|infect|trauma|procedur|surg|vaccin)"#
+        if matches(candidate,post) && !matches(text,post + #"|后(?:$|[，。 、])|之后|以后|\bafter\b|\bfollowing\b"#) { return false }
+        let ratio = #"千分率|‰|比值|比率|比例|百分比|百分率|%|\b(?:ratio|percentage|percent|fraction)\b"#
+        if matches(text,ratio) && matches(candidate,#"计数|\bcounts?\b"#) && !matches(candidate,ratio) { return false }
+        if domain == .pr || domain == .procedure ||
+            matches(text,#"术|治疗|操作|冷冻|切除|修复|置入|消融|穿刺|注射|放疗|化疗|理疗|照射|移植|活检|引流|缝合|\b(?:therapy|treatment|surgery|procedure|cryotherapy)\b"#) {
+            let anatomy = #"皮肤|皮下|表皮|真皮|眼|耳|鼻|喉|口腔|牙|舌|咽|肺|气管|心|肝|胆|脾|肾|胃|肠|食管|胰|子宫|宫颈|卵巢|阴道|前列腺|膀胱|尿道|甲状腺|乳房|乳腺|骨|关节|脊柱|血管|动脉|静脉|脑|神经|淋巴|头部|面部|颈部|胸|腹|四肢|手部|足部|\b(?:skin|cutaneous|dermal|eye|ocular|ear|nasal|throat|oral|lung|heart|cardiac|liver|kidney|renal|gastric|intestinal|uterine|prostate|bone|joint|vascular|brain)\b"#
+            if !matches(text,anatomy) && matches(candidate,anatomy) { return false }
+        }
         let direction = SearchEngine.direction(text)
         if direction != 0 {
             let directions = names.map(SearchEngine.direction)
