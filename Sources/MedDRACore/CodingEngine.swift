@@ -901,7 +901,9 @@ extension CodingSession {
                             queue.insert(retry,at:0)
                             continue
                         }
-                        if ![.invalid,.truncated,.tooLarge,.verification].contains(failure) {
+                        let retryTimeout = client.preset.usesFlash &&
+                            [.connectionTimeout, .firstTimeout, .idleTimeout, .totalTimeout].contains(failure)
+                        if !retryTimeout && ![.invalid,.truncated,.tooLarge,.verification].contains(failure) {
                             result.failed += packet.items.count
                             result.firstError = failure.localizedDescription
                             result.diagnostic = failure.diagnostic

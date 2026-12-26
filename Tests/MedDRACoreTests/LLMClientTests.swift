@@ -60,9 +60,14 @@ private final class StubHTTP: URLProtocol {
 }
 
 final class LLMClientTests: XCTestCase {
+  private var qwen: LLMPreset {
+    var preset = LLMPreset.dgx
+    preset.model = "qwen"
+    return preset
+  }
   private func client(_ enabled: Bool = true, key: String = "test-only") -> LLMClient {
     LLMClient(
-      enabled: enabled, preset: .dgx, apiKey: key, protocolClasses: [StubHTTP.self],
+      enabled: enabled, preset: qwen, apiKey: key, protocolClasses: [StubHTTP.self],
       backoffNanoseconds: 1)
   }
   private func chunk(_ value: String, finish: String = "stop", sse: Bool = false) -> String {
@@ -156,7 +161,7 @@ final class LLMClientTests: XCTestCase {
     let budgets = try StubHTTP.bodies.dropFirst().map {
       (try JSONSerialization.jsonObject(with: $0) as? [String: Any])?["max_tokens"] as? Int
     }
-    XCTAssertEqual(budgets, Array(repeating: 65_536, count: 5))
+    XCTAssertEqual(budgets, Array(repeating: 32_768, count: 5))
     StubHTTP.reset(catalog + Array(repeating: .body(429, "application/json", ""), count: 5) + catalog)
     for _ in 0..<2 {
       do {
@@ -272,13 +277,14 @@ extension LLMClientTests {
   @MainActor func testKeysIsolatedByEndpoint() throws {
     let root = CodingEngineTests().root()
     defer { try? FileManager.default.removeItem(at: root) }
-    let resolver = CredentialResolver(file: root, environment: "synthetic", lookup: { _ in nil })
+    let resolver = CredentialResolver(file: root, environment: ["CMS_SMK_API_KEY": "synthetic"], lookup: { _ in nil })
     let app = AppState(
       prefsStore: .init(ephemeral: true), cache: root, credentialResolver: resolver)
     XCTAssertTrue(app.aiEnabled && app.aiClient.enabled)
-    XCTAssertEqual(app.currentAIPreset, .dgx)
+    XCTAssertEqual(app.currentAIPreset, .cms)
     XCTAssertNil(app.aiEnabledExplicit)
-    app.endpointID = .publicCN
+    app.endpointID = .dgx
+    XCTAssertEqual(app.currentAIPreset, .dgx)
     XCTAssertFalse(app.aiClient.enabled)
     app.aiApiKey = "synthetic"
     app.endpointID = .custom
@@ -291,7 +297,7 @@ extension LLMClientTests {
     XCTAssertFalse(app.aiClient.enabled)
     XCTAssertEqual(app.aiEnabledExplicit, false)
     var prefs = try JSONDecoder().decode(StoredPreferences.self, from: Data("{}".utf8))
-    XCTAssertEqual(prefs.modelID, "qwen")
+    XCTAssertEqual(prefs.modelID, LLMPreset.cmsModel)
     prefs.aiEnabledExplicit = false
     prefs.effortByModel = ["qwen": "xhigh"]
     let data = try JSONEncoder().encode(prefs)
@@ -339,7 +345,7 @@ extension LLMClientTests {
       let req = try XCTUnwrap(
         try JSONSerialization.jsonObject(with: StubHTTP.bodies.last!) as? [String: Any])
       XCTAssertEqual(req["model"] as? String, model.id)
-      XCTAssertEqual(req["max_tokens"] as? Int, 32)
+      XCTAssertEqual(req["max_tokens"] as? Int, ["glm", "inkling"].contains(model.id) ? 65_536 : 32_768)
       XCTAssertEqual(req["stream"] as? Bool, true)
       XCTAssertEqual((req["messages"] as? [[String: String]])?.first?["role"], "system")
       XCTAssertNil(req["store"])
@@ -351,7 +357,7 @@ extension LLMClientTests {
         XCTAssertEqual(req["top_k"] as? Int, 20)
         XCTAssertEqual(req["reasoning_effort"] as? String, "low")
       } else if model.id == "deepseek" {
-        XCTAssertEqual(req["reasoning_effort"] as? String, "none")
+        XCTAssertEqual(req["reasoning_effort"] as? String, "low")
       } else if model.id == "glm:fast" {
         XCTAssertNil(req["reasoning_effort"])
       }
@@ -375,7 +381,7 @@ extension LLMClientTests {
       default: limits.total = 0.15
       }
       let ai = LLMClient(
-        enabled: true, apiKey: "test", protocolClasses: [StubHTTP.self], timeouts: limits)
+        enabled: true, preset: qwen, apiKey: "test", protocolClasses: [StubHTTP.self], timeouts: limits)
       StubHTTP.reset(catalog + [reply])
       do {
         _ = try await ai.recommend(rawTerm: "头痛", domain: .ae, hits: [], reader: reader)
@@ -420,7 +426,7 @@ extension LLMClientTests {
     XCTAssertEqual(detail.ai?.modelName, "qwen")
     let body = try XCTUnwrap(
       try JSONSerialization.jsonObject(with: StubHTTP.bodies[1]) as? [String: Any])
-    XCTAssertEqual(body["reasoning_effort"] as? String, "high")
+    XCTAssertEqual(body["reasoning_effort"] as? String, "low")
     do {
       try await run.session.acceptDisplayed(id: id, expectedLLT: 10_019_211)
       XCTFail()
@@ -540,7 +546,7 @@ extension LLMClientTests {
     XCTAssertEqual(result.failed,2)
     let packets = try StubHTTP.bodies.dropFirst().map { data -> [String] in
       let request = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
-      XCTAssertEqual(request["reasoning_effort"] as? String,"none")
+      XCTAssertEqual(request["reasoning_effort"] as? String,"low")
       XCTAssertEqual(request["max_tokens"] as? Int,32_768)
       let messages = try XCTUnwrap(request["messages"] as? [[String:String]])
       XCTAssertEqual(messages.first?["content"],BatchScheduler.system)
@@ -657,13 +663,13 @@ extension LLMClientTests {
     let candidates = try XCTUnwrap(rows.first?["candidates"] as? [[String]])
     XCTAssertTrue((1...12).contains(candidates.count))
     XCTAssertTrue(candidates.allSatisfy { $0.count == 3 })
-    XCTAssertEqual(req["reasoning_effort"] as? String, "none")
+    XCTAssertEqual(req["reasoning_effort"] as? String, "low")
   }
 
   func testNonDGXQwenKeepsLowAndNullMeansManualReview() async throws {
     let run = try QuickCoding("血小板升高", reader: V22Tests().licensed())
     _ = try await run.run()
-    let ai = LLMClient(enabled: true, preset: LLMPreset.builtins[1], apiKey: "test",
+    let ai = LLMClient(enabled: true, preset: .init(name: "custom", baseURL: URL(string: "https://other.invalid/v1")!, model: "qwen"), apiKey: "test",
                        protocolClasses: [StubHTTP.self])
     StubHTTP.reset(catalog + [ordinary(#"{"1":null}"#)])
     let result = try await run.session.supplementAI(ai)
@@ -677,7 +683,7 @@ extension LLMClientTests {
 extension LLMClientTests {
   func testBatchPolicyOverridesAndUserEffortBudgets() async throws {
     let cases: [(String, String?, AIBatchPolicy.Effort, String, Int)] = [
-      ("qwen", nil, .automatic, "none", 32_768),
+      ("qwen", nil, .automatic, "low", 32_768),
       ("qwen", "off", .automatic, "none", 32_768),
       ("qwen", "low", .automatic, "low", 32_768),
       ("qwen", "high", .automatic, "high", 65_536),
@@ -711,7 +717,7 @@ extension LLMClientTests {
     options.levels = [.llt]
     let hits = SearchEngine(reader: reader).search("头痛", options: options).hits
     for (level, tokens) in [("none", 32_768), ("low", 32_768), ("high", 65_536), ("xhigh", 65_536)] {
-      let ai = LLMClient(enabled: true, apiKey: "test", effort: level,
+      let ai = LLMClient(enabled: true, preset: qwen, apiKey: "test", effort: level,
                          batchPolicy: .init(effort: .low), protocolClasses: [StubHTTP.self])
       StubHTTP.reset(catalog + [ordinary(#"{"lltCode":"10019211","confidence":0.97}"#)])
       _ = try await ai.recommend(rawTerm: "头痛", domain: .ae, hits: hits, reader: reader)
@@ -809,5 +815,104 @@ extension LLMClientTests {
     for label in ["护照号码","受试者首字母","电子信箱","INITIALS","TEL","EMAIL","PHONE"] {
       XCTAssertFalse(sanitizedVerbatim("主诉，\(label):\(mark)").contains(mark))
     }
+  }
+}
+
+extension LLMClientTests {
+  private var cmsCatalog: StubHTTP.Reply {
+    .body(200, "application/json",
+      #"{"data":[{"id":"deepseek"},{"id":"glm-5.3-flash","status":"available"},{"id":"qwen"}]}"#)
+  }
+
+  private func checkFlashRequest(_ data: Data, effort: String) throws {
+    let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    XCTAssertEqual(body["model"] as? String, "glm-5.3-flash")
+    XCTAssertEqual(body["stream"] as? Bool, true)
+    XCTAssertEqual(body["reasoning_effort"] as? String, effort)
+    XCTAssertEqual(body["max_tokens"] as? Int, effort == "high" ? 65_536 : 32_768)
+    for key in ["enable_thinking", "thinking", "chat_template_kwargs"] { XCTAssertNil(body[key]) }
+  }
+
+  func testCMSCatalogLockedEvenForConfirmedRequests() async throws {
+    let key = UUID().uuidString
+    for url in [LLMPreset.cms.baseURL, URL(string: "https://NEW-API.MEDIPORTAL.COM.CN./v1/")!] {
+      var forbidden = LLMPreset.cms
+      forbidden.baseURL = url
+      forbidden.model = "deepseek"
+      let ai = LLMClient(enabled: true, preset: forbidden, apiKey: key, protocolClasses: [StubHTTP.self])
+      StubHTTP.reset([cmsCatalog])
+      do { _ = try await ai.probeFirstToken(confirmedEviction: true); XCTFail() }
+      catch LLMClient.Failure.modelMissing {}
+      do { _ = try await ai.authorizeBatch(confirmed: true); XCTFail() }
+      catch LLMClient.Failure.modelMissing {}
+      XCTAssertTrue(StubHTTP.bodies.isEmpty)
+    }
+    let ai = LLMClient(enabled: true, apiKey: key, effort: "high", protocolClasses: [StubHTTP.self])
+    StubHTTP.reset(catalog)
+    do { _ = try await ai.probeFirstToken(); XCTFail() } catch LLMClient.Failure.modelMissing {}
+    XCTAssertEqual(StubHTTP.bodies.count, 1)
+    StubHTTP.reset([cmsCatalog, cmsCatalog, stream("OK")])
+    let visible = try await ai.probeCatalog()
+    XCTAssertEqual(visible.models, [LLMPreset.cmsModel])
+    XCTAssertEqual(visible.status, [LLMPreset.cmsModel: .resident])
+    guard case .success = try await ai.probeFirstToken() else { return XCTFail() }
+    try checkFlashRequest(XCTUnwrap(StubHTTP.bodies.last), effort: "low")
+  }
+
+  func testCMSFlashWireEffortsSingleAndBatch() async throws {
+    let reader = try V22Tests().licensed()
+    var options = SearchOptions()
+    options.levels = [.llt]
+    let hits = SearchEngine(reader: reader).search("头痛", options: options).hits
+    let cases: [(String?, AIBatchPolicy.Effort, String, String)] = [
+      (nil, .automatic, "low", "low"), ("none", .none, "low", "low"),
+      ("off", .automatic, "low", "low"), ("low", .high, "low", "high"),
+      ("medium", .automatic, "medium", "medium"), ("high", .none, "high", "low"),
+      ("xhigh", .medium, "high", "medium"), ("max", .xhigh, "high", "high"),
+      ("minimal", .automatic, "low", "low")
+    ]
+    for (input, override, single, batch) in cases {
+      let ai = LLMClient(enabled: true, apiKey: UUID().uuidString, effort: input,
+                         batchPolicy: .init(effort: override), protocolClasses: [StubHTTP.self])
+      StubHTTP.reset([cmsCatalog, ordinary(#"{"lltCode":"10019211","confidence":0.97}"#),
+                      cmsCatalog, stream(#"{"1":null}"#)])
+      _ = try await ai.recommend(rawTerm: "头痛", domain: .ae, hits: hits, reader: reader)
+      try checkFlashRequest(XCTUnwrap(StubHTTP.bodies.last), effort: single)
+      let ticket = try await ai.authorizeBatch(confirmed: false)
+      _ = try await ai.packet("{}", ticket: ticket).result.get()
+      try checkFlashRequest(XCTUnwrap(StubHTTP.bodies.last), effort: batch)
+    }
+  }
+
+  func testCMSBatchTimeoutAndInvalidJSONBisectToSingletons() async throws {
+    let policy = BatchScheduler(model: LLMPreset.cmsModel)
+    XCTAssertEqual(policy.size, 8)
+    XCTAssertEqual(policy.width, 4)
+    XCTAssertEqual(BatchScheduler(model: LLMPreset.cmsModel, policy: .init(concurrency: 6)).width, 4)
+    XCTAssertEqual(LLMClient().limits.total, 90)
+    XCTAssertEqual(LLMClient().limits.idle, 45)
+    XCTAssertGreaterThanOrEqual(LLMClient(preset: .dgx).limits.firstToken, 240)
+    XCTAssertEqual(LLMClient(preset: .dgx).limits.idle, 60)
+    let text = (1...8).map { "合成待核词\($0)" }.joined(separator: "\n")
+    let run = try QuickCoding(text, reader: V22Tests().licensed())
+    _ = try await run.run()
+    let ids = await run.session.aiEligibleIDs
+    guard ids.count == 8 else { return XCTFail("Expected 8 eligible items, got \(ids.count)") }
+    var limits = AITimeouts()
+    limits.total = 0.25
+    let ai = LLMClient(enabled: true, apiKey: UUID().uuidString, protocolClasses: [StubHTTP.self], timeouts: limits)
+    StubHTTP.reset([cmsCatalog, .hold] + Array(repeating: ordinary("invalid"), count: 14))
+    let result = try await run.session.supplementAI(ai)
+    XCTAssertEqual(result.metrics.splits, 7)
+    XCTAssertEqual(result.metrics.requestErrors, 1)
+    XCTAssertEqual(result.failed, 8)
+    let sizes = try StubHTTP.bodies.dropFirst().map { data -> Int in
+      let request = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+      let messages = try XCTUnwrap(request["messages"] as? [[String:String]])
+      let content = Data(try XCTUnwrap(messages.last?["content"]).utf8)
+      let packet = try XCTUnwrap(JSONSerialization.jsonObject(with: content) as? [String: Any])
+      return try XCTUnwrap(packet["items"] as? [[String:Any]]).count
+    }
+    XCTAssertEqual(sizes.sorted(), [1,1,1,1,1,1,1,1,2,2,2,2,4,4,8])
   }
 }

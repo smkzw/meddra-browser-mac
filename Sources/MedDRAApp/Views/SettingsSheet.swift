@@ -95,7 +95,7 @@ struct SettingsView: View {
             refreshCatalogOnly()
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MedDRAVerifySeedCatalogProbe"))) { note in
-            if let probe = note.object as? DisplayModelCatalog {
+            if appState.endpointID == .dgx, let probe = note.object as? DisplayModelCatalog {
                 catalogProbe = probe
                 appState.aiAvailableModels = probe.models
                 appState.aiTestStatus = "测通成功 · 目录 \(probe.elapsedMS) ms · 首字 456 ms"
@@ -273,17 +273,16 @@ struct SettingsView: View {
 
     private func endpointTitle(_ id: EndpointID) -> String {
         switch id {
-        case .dgx: return "DGX 集群（推荐 · 跨机直连）"
-        case .publicCN: return "国内公网回落（api.btml.online）"
-        case .publicGlobal: return "境外公网备用（gerymk.uk）"
+        case .dgx: return "DGX 集群（内网）"
+        case .cms: return "CMS 网关（默认）"
         case .custom: return "自定义"
         }
     }
 
     private func endpointSubtitle(_ id: EndpointID) -> String? {
         switch id {
-        case .dgx: return "跨机直连默认首选，自动识别本机环境密钥"
-        case .publicCN, .publicGlobal: return "离网备用端点，需独立配置钥匙串密钥"
+        case .dgx: return "内网直连，自动识别本机环境密钥"
+        case .cms: return "仅使用 glm-5.3-flash，自动识别本机环境密钥"
         case .custom: return "仅接受 HTTPS 地址，按地址隔离钥匙串密钥"
         }
     }
@@ -299,8 +298,8 @@ struct SettingsView: View {
     private func modelDisplayTitle(_ model: DGXModel) -> String {
         let base: String
         switch model.id {
-        case "qwen": base = "qwen · 常驻在线（批量编码推荐）"
-        case "deepseek": base = "deepseek · 常驻在线（疑难深度推理）"
+        case "qwen": base = "qwen · 常驻在线"
+        case "deepseek": base = "deepseek · 常驻主力（默认）"
         case "lingsante": base = "lingsante · 按需唤醒（约 5 秒，不影响主力）"
         case "deepseek-x": base = "deepseek-x · 按需切模"
         case "glm": base = "glm · 按需切模"
@@ -327,7 +326,7 @@ struct SettingsView: View {
         case "off", "none": return "关闭"
         case "minimal": return "极简"
         case "low": return "轻度"
-        case "medium": return "中等"
+        case "medium": return "标准"
         case "high": return "深度"
         case "xhigh": return "超深"
         case "max": return "极限"
@@ -338,7 +337,7 @@ struct SettingsView: View {
     private var credentialBadgeSeverity: SeverityLevel {
         if !appState.aiApiKey.isEmpty { return .p3 }
         switch appState.credentialSource {
-        case .envFile, .environment: return .ok
+        case .envFile, .sharedEnvFile, .environment: return .ok
         case .keychainOverride: return .p3
         case .missing: return .p2
         case .permissionError: return .p0
@@ -437,6 +436,19 @@ struct SettingsView: View {
                                     .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
                             }
+                        } else if appState.endpointID == .cms {
+                            Text(LLMPreset.cms.baseURL.absoluteString).textSelection(.enabled)
+                            Text("对话模型  " + LLMPreset.cmsModel)
+                            RefinedSegmentedControl(
+                                items: LLMPreset.cmsEfforts.map { SegmentedItem(value: $0, title: effortLabel($0)) },
+                                selection: Binding(
+                                    get: { LLMPreset.cmsEffort(appState.effortByModel[LLMPreset.cmsModel]) },
+                                    set: { appState.effortByModel[LLMPreset.cmsModel] = $0 }
+                                ),
+                                height: AppPalette.formControlHeight,
+                                outerRadius: AppPalette.formControlRadius
+                            )
+                            .accessibilityIdentifier("settings.ai.effortPicker")
                         } else {
                             HStack(spacing: 12) {
                                 Text("接口地址")
@@ -676,7 +688,7 @@ struct SettingsView: View {
                             .accessibilityIdentifier("settings.ai.probeStatus")
                         }
 
-                        if let probe = catalogProbe, !probe.models.isEmpty {
+                        if let probe = catalogProbe, !probe.models.isEmpty, appState.endpointID != .cms || probe.models == [LLMPreset.cmsModel] {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("实时模型状态（目录响应 \(probe.elapsedMS) ms · 密钥有效）")
                                     .font(AppPalette.microFont(weight: .semibold))

@@ -28,6 +28,26 @@ public struct DiscoveryResult: Sendable {
 public enum DictionaryDiscovery {
     public static let sourceNames = ["soc", "hlgt", "hlt", "pt", "llt", "soc_hlgt", "hlgt_hlt", "hlt_pt", "mdhier", "intl_ord", "smq_list", "smq_content", "meddra_release"]
 
+    public static let sharedRoots: [URL] = {
+        let root = URL(fileURLWithPath: "/Users/Shared/PersonalAppData/MedDRA", isDirectory: true)
+        return [root.appending(path: "dictionaries"), root.appending(path: "data"), root]
+    }()
+
+    /// Keep explicit sources authoritative. Never persist a fallback as a user-selected root.
+    public static func scanWithFallback(roots: [URL], fallback: [URL] = sharedRoots) throws -> DiscoveryResult {
+        let primary = try scan(roots: roots)
+        guard primary.releases.isEmpty else { return primary }
+        for root in fallback where FileManager.default.isReadableFile(atPath: root.path) {
+            let result = try scan(roots: [root])
+            if !result.releases.isEmpty {
+                return DiscoveryResult(releases: result.releases, warnings: primary.warnings + result.warnings,
+                    visitedDirectories: primary.visitedDirectories + result.visitedDirectories,
+                    limitReached: primary.limitReached || result.limitReached)
+            }
+        }
+        return primary
+    }
+
     /// Bounded, deterministic, read-only BFS. Symlink directories are not traversed.
     /// Duplicate language/version sources are reported and the first sorted path wins.
     public static func scan(roots: [URL], maxDirectories: Int = 4_000, maxDepth: Int = 6) throws -> DiscoveryResult {

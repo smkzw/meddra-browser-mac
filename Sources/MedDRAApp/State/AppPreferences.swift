@@ -496,8 +496,8 @@ struct ToastMessage: Identifiable, Equatable {
 
 struct StoredPreferences: Codable {
     var aiEnabledExplicit: Bool?
-    var endpointID: EndpointID = .dgx
-    var modelID = "qwen"
+    var endpointID: EndpointID = .cms
+    var modelID = LLMPreset.cmsModel
     var effortByModel = [String:String]()
     var customBaseURL = "", customModel = ""
     var rootPaths: [String] = []
@@ -558,9 +558,13 @@ struct StoredPreferences: Codable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         aiEnabledExplicit = try c.decodeIfPresent(Bool.self, forKey:.aiEnabledExplicit)
-        endpointID = (try? c.decode(EndpointID.self,forKey:.endpointID)) ?? .dgx
-        modelID = try c.decodeIfPresent(String.self,forKey:.modelID) ?? "qwen"
+        endpointID = (try? c.decode(EndpointID.self,forKey:.endpointID)) ?? .cms
+        let savedModel = try? c.decode(String.self,forKey:.modelID)
+        modelID = endpointID == .cms ? LLMPreset.cmsModel : DGXModel.find(savedModel ?? "")?.id ?? LLMPreset.dgx.model
         effortByModel = try c.decodeIfPresent([String:String].self,forKey:.effortByModel) ?? [:]
+        if let old = effortByModel[LLMPreset.cmsModel] { effortByModel[LLMPreset.cmsModel] = LLMPreset.cmsEffort(old) }
+        if effortByModel["qwen"] == "off" { effortByModel["qwen"] = "none" }
+        for id in ["deepseek", "deepseek-x"] where effortByModel[id] == "max" { effortByModel[id] = "xhigh" }
         customBaseURL = try c.decodeIfPresent(String.self,forKey:.customBaseURL) ?? ""
         customModel = try c.decodeIfPresent(String.self,forKey:.customModel) ?? ""
         rootPaths = try c.decodeIfPresent([String].self, forKey: .rootPaths) ?? []

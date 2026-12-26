@@ -3,13 +3,12 @@ import Foundation
 import Security
 
 public enum EndpointID: String, CaseIterable, Codable, Sendable {
-  case dgx, publicCN, publicGlobal, custom
+  case cms, dgx, custom
 
   public func url(custom: String = "") -> URL? {
     switch self {
     case .dgx: return URL(string: "https://spark-a321.tail623d86.ts.net/v1")
-    case .publicCN: return URL(string: "https://api.btml.online/v1")
-    case .publicGlobal: return URL(string: "https://gerymk.uk/v1")
+    case .cms: return URL(string: "https://new-api.mediportal.com.cn/v1")
     case .custom:
       guard var c = URLComponents(string: custom.trimmingCharacters(in: .whitespacesAndNewlines)),
         c.scheme?.lowercased() == "https", let host = c.host, !host.isEmpty,
@@ -43,10 +42,10 @@ public struct DGXModel: Identifiable, Sendable {
     defaultEffort = initial
   }
   public static let all = [
-    DGXModel("qwen", .resident, ["off", "low", "high", "xhigh"]),
-    DGXModel("deepseek", .resident, ["none", "low", "high", "max"]),
+    DGXModel("qwen", .resident, ["none", "low", "medium", "high", "xhigh"], "low"),
+    DGXModel("deepseek", .resident, ["none", "low", "medium", "high", "xhigh"], "low"),
     DGXModel("lingsante", .medical, ["low", "medium", "high"], "medium"),
-    DGXModel("deepseek-x", .alternate, ["none", "low", "high", "max"]),
+    DGXModel("deepseek-x", .alternate, ["none", "low", "medium", "high", "xhigh"], "low"),
     DGXModel("glm", .alternate, ["low", "high", "max"]),
     DGXModel("glm:fast", .alternate, [], nil),
     DGXModel("inkling", .alternate, ["minimal", "low", "medium", "high", "xhigh"]),
@@ -61,18 +60,30 @@ public struct LLMPreset: Sendable, Equatable {
     self.baseURL = baseURL
     self.model = model
   }
-  public static let dgx = Self(name: "DGX 集群", baseURL: EndpointID.dgx.url()!, model: "qwen")
-  public static let builtins = [
-    dgx,
-    Self(name: "国内公网备用", baseURL: EndpointID.publicCN.url()!, model: "qwen"),
-    Self(name: "境外公网备用", baseURL: EndpointID.publicGlobal.url()!, model: "qwen"),
-  ]
+  public static let cmsModel = "glm-5.3-flash"
+  public static let cmsEfforts = ["low", "medium", "high"]
+  public static let cms = Self(name: "CMS 网关", baseURL: EndpointID.cms.url()!, model: cmsModel)
+  public static let dgx = Self(name: "DGX 集群", baseURL: EndpointID.dgx.url()!, model: "deepseek")
+  public static let builtins = [cms, dgx]
+
+  // Match the host too, so a custom URL cannot bypass the gateway's allowlist.
+  var isCMS: Bool {
+    baseURL.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")) == Self.cms.baseURL.host
+  }
+  var usesFlash: Bool { model == Self.cmsModel }
+  public static func cmsEffort(_ value: String?) -> String {
+    switch value {
+    case "high", "max", "xhigh": return "high"
+    case "medium": return "medium"
+    default: return "low"
+    }
+  }
 }
 
 /// A client carries one immutable policy through both rounds and all retries.
 /// Explicit policy > user effort for this model > endpoint default.
 public struct AIBatchPolicy: Sendable {
-  public enum Effort: String, Sendable { case automatic, none, low, high, xhigh }
+  public enum Effort: String, Sendable { case automatic, none, low, medium, high, xhigh }
   public let effort: Effort
   public let concurrency: Int?
   public let batchSize: Int?
@@ -84,18 +95,17 @@ public struct AIBatchPolicy: Sendable {
   }
 
   func resolvedEffort(for preset: LLMPreset, user: String?) -> String? {
-    guard ["qwen", "deepseek"].contains(preset.model) else { return user }
-    let fallback = preset.model == "qwen" && preset.baseURL == LLMPreset.dgx.baseURL
-      ? "none" : "low"
-    let level = effort == .automatic ? user ?? fallback : effort.rawValue
+    let level = effort == .automatic ? user ?? "low" : effort.rawValue
+    if preset.usesFlash { return LLMPreset.cmsEffort(level) }
+    guard ["qwen", "deepseek", "deepseek-x"].contains(preset.model) else { return user }
     if level == "off" { return "none" }
-    if preset.model == "deepseek", level == "xhigh" { return "max" }
+    if preset.model.hasPrefix("deepseek"), level == "xhigh" { return "max" }
     return level
   }
 }
 
 public enum CredentialSource: Sendable {
-  case keychainOverride, environment, envFile, missing, permissionError
+  case keychainOverride, environment, envFile, sharedEnvFile, missing, permissionError
 }
 public struct Credential: Sendable, CustomStringConvertible {
   public let source: CredentialSource
@@ -106,15 +116,18 @@ public struct Credential: Sendable, CustomStringConvertible {
 public struct CredentialResolver: Sendable {
   private static let service = "com.meddrabrowser.ai"
   private let file: URL
-  private let environment: String?
+  private let sharedFile: URL?
+  private let environment: [String: String]
   private let lookup: @Sendable (String) throws -> String?
   public init() {
     file = URL.homeDirectory.appending(path: ".omp/agent/.env")
-    environment = ProcessInfo.processInfo.environment["DGX_HOME_API_KEY"]
+    sharedFile = URL(fileURLWithPath: "/Users/Shared/PersonalAppData/ai.env")
+    environment = ProcessInfo.processInfo.environment.filter { ["DGX_HOME_API_KEY", "CMS_SMK_API_KEY"].contains($0.key) }
     lookup = { try Self.readKey($0) }
   }
-  init(file: URL, environment: String?, lookup: @escaping @Sendable (String) throws -> String?) {
+  init(file: URL, sharedFile: URL? = nil, environment: [String: String], lookup: @escaping @Sendable (String) throws -> String?) {
     self.file = file
+    self.sharedFile = sharedFile
     self.environment = environment
     self.lookup = lookup
   }
@@ -161,55 +174,65 @@ public struct CredentialResolver: Sendable {
     guard v.utf8.allSatisfy({ (33...126).contains($0) }) else { throw LLMClient.Failure.permission }
     return v
   }
-  public func resolve(_ endpoint: EndpointID = .dgx, custom: String = "") -> Credential {
+  public func resolve(_ endpoint: EndpointID = .cms, custom: String = "") -> Credential {
     let missing = Credential(source: .missing, key: "")
     guard let account = endpoint.account(custom: custom) else { return missing }
     do {
-      if let value = try lookup(account) {
+      if let value = try lookup(account), !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         return Credential(source: .keychainOverride, key: try Self.clean(value))
       }
-      guard endpoint == .dgx else { return missing }
-      let value = try Self.clean(environment ?? "")
+      guard endpoint != .custom else { return missing }
+      let variable = endpoint == .cms ? "CMS_SMK_API_KEY" : "DGX_HOME_API_KEY"
+      let value = try Self.clean(environment[variable] ?? "")
       if !value.isEmpty { return Credential(source: .environment, key: value) }
-      let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
-      if fd < 0 && errno == ENOENT { return missing }
-      guard fd >= 0 else { throw LLMClient.Failure.permission }
-      let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-      defer { try? handle.close() }
-      var s = stat()
-      guard fstat(fd, &s) == 0, s.st_mode & S_IFMT == S_IFREG, s.st_uid == getuid(),
-        [0o400, 0o600].contains(s.st_mode & 0o7777), s.st_size <= 65536
-      else { throw LLMClient.Failure.permission }
-      let data = try handle.read(upToCount: 65537) ?? Data()
-      guard data.count <= 65536,
-        let text = String(data: data, encoding: .utf8)
-      else { throw LLMClient.Failure.permission }
-      var found = Set<String>()
-      for line in text.trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}")).split(
-        whereSeparator: \.isNewline)
-      {
-        let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-        let lhs = parts[0].split(whereSeparator: \.isWhitespace)
-        guard parts.count == 2,
-          lhs == ["DGX_HOME_API_KEY"] || lhs == ["export", "DGX_HOME_API_KEY"]
-        else { continue }
-        var raw = parts[1].trimmingCharacters(in: .whitespaces)
-        if let quote = raw.first, quote == "'" || quote == "\"" {
-          guard let end = raw.dropFirst().firstIndex(of: quote) else {
-            throw LLMClient.Failure.permission
-          }
-          let tail = raw[raw.index(after: end)...].trimmingCharacters(in: .whitespaces)
-          guard tail.isEmpty || tail.hasPrefix("#") else { throw LLMClient.Failure.permission }
-          raw = String(raw[..<end].dropFirst())
-        } else {
-          raw = raw.replacingOccurrences(of: #"\s+#.*$"#, with: "", options: .regularExpression)
-          guard !raw.contains("'"), !raw.contains("\"") else { throw LLMClient.Failure.permission }
-        }
-        found.insert(try Self.clean(raw))
+      if let key = try Self.readEnv(file, variable: variable, shared: false) {
+        return Credential(source: .envFile, key: key)
       }
-      guard found.count <= 1 else { throw LLMClient.Failure.permission }
-      guard let key = found.first, !key.isEmpty else { return missing }
-      return Credential(source: .envFile, key: key)
+      if let sharedFile, let key = try Self.readEnv(sharedFile, variable: variable, shared: true) {
+        return Credential(source: .sharedEnvFile, key: key)
+      }
+      return missing
     } catch { return Credential(source: .permissionError, key: "") }
+  }
+
+  private static func readEnv(_ file: URL, variable: String, shared: Bool) throws -> String? {
+    let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    if fd < 0 && errno == ENOENT { return nil }
+    guard fd >= 0 else { throw LLMClient.Failure.permission }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? handle.close() }
+    var s = stat()
+    guard fstat(fd, &s) == 0, s.st_mode & S_IFMT == S_IFREG, shared || s.st_uid == getuid(),
+      (shared ? [0o400, 0o600, 0o440, 0o640] : [0o400, 0o600]).contains(s.st_mode & 0o7777), s.st_size <= 65536
+    else { throw LLMClient.Failure.permission }
+    let data = try handle.read(upToCount: 65537) ?? Data()
+    guard data.count <= 65536,
+      let text = String(data: data, encoding: .utf8)
+    else { throw LLMClient.Failure.permission }
+    var found = Set<String>()
+    for line in text.trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}")).split(
+      whereSeparator: \.isNewline)
+    {
+      let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+      let lhs = parts[0].split(whereSeparator: \.isWhitespace)
+      guard parts.count == 2,
+        lhs == [Substring(variable)] || lhs == ["export", Substring(variable)]
+      else { continue }
+      var raw = parts[1].trimmingCharacters(in: .whitespaces)
+      if let quote = raw.first, quote == "'" || quote == "\"" {
+        guard let end = raw.dropFirst().firstIndex(of: quote) else {
+          throw LLMClient.Failure.permission
+        }
+        let tail = raw[raw.index(after: end)...].trimmingCharacters(in: .whitespaces)
+        guard tail.isEmpty || tail.hasPrefix("#") else { throw LLMClient.Failure.permission }
+        raw = String(raw[..<end].dropFirst())
+      } else {
+        raw = raw.replacingOccurrences(of: #"\s+#.*$"#, with: "", options: .regularExpression)
+        guard !raw.contains("'"), !raw.contains("\"") else { throw LLMClient.Failure.permission }
+      }
+      found.insert(try Self.clean(raw))
+    }
+    guard found.count <= 1 else { throw LLMClient.Failure.permission }
+    return found.first.flatMap { $0.isEmpty ? nil : $0 }
   }
 }

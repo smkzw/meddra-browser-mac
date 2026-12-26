@@ -174,11 +174,11 @@ struct BatchScheduler {
   let width: Int, size: Int
   var limit: Int, successes = 0
   init(model: String, policy: AIBatchPolicy = .init(), long: Bool = false) {
-    let deepseek = model == "deepseek"
-    width = min(4, max(2, policy.concurrency ?? (deepseek ? 2 : 3)))
+    let deepseek = model == "deepseek", flash = model == LLMPreset.cmsModel
+    width = min(4, max(2, policy.concurrency ?? (flash ? 4 : deepseek ? 2 : 3)))
     limit = width
-    let range = deepseek ? 15...20 : 12...15
-    size = long ? 10 : min(range.upperBound, max(range.lowerBound, policy.batchSize ?? range.upperBound))
+    let range = flash ? 6...8 : deepseek ? 15...20 : 12...15
+    size = long ? (flash ? 6 : 10) : min(range.upperBound, max(range.lowerBound, policy.batchSize ?? range.upperBound))
   }
   func pack(_ items: [Item]) -> [Packet] {
     stride(from: 0, to: items.count, by: size).map {

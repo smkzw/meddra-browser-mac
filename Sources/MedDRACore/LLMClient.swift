@@ -170,12 +170,12 @@ public actor LLMClient {
     public var errorDescription: String? {
       switch self {
       case .unavailable: return "未检测到密钥或 AI 已关闭，请检查 AI 设置。"
-      case .permission: return "无法读取钥匙串或密钥文件，请检查文件归属及权限（仅限 0600 或 0400）。"
+      case .permission: return "无法读取钥匙串或密钥文件，请检查文件归属与读取权限。"
       case .invalidURL: return "请填写有效的 HTTPS 接口地址和模型名称。"
       case .invalid: return "未收到完整、可解析的模型回复，请重试。"
       case .truncated, .tooLarge: return "模型回复过长，请重试。"
       case .paused: return "连续请求失败，已暂停一分钟。"
-      case .network: return "网络不可达，请确认网络及 Tailscale 连接。"
+      case .network: return "网络不可达，请检查网络连接和接口地址。"
       case .tls: return "无法验证服务器证书，请检查接口地址。"
       case .http(401): return "密钥无效或已过期。"
       case .http(403): return "此密钥没有访问权限。"
@@ -185,7 +185,7 @@ public actor LLMClient {
       case .http(let n) where (502...504).contains(n): return "模型网关暂不可用，请稍后重试。"
       case .http: return "模型服务异常，请检查接口。"
       case .modelMissing: return "当前服务未提供所选对话模型。"
-      case .connectionTimeout: return "连接超时，请检查 Tailscale 连接。"
+      case .connectionTimeout: return "连接超时，请检查网络连接。"
       case .firstTimeout: return "等待模型首字超时，请稍后重试。"
       case .idleTimeout: return "模型回复中断，等待后续内容超时。"
       case .totalTimeout: return "已超过本次请求的总时限。"
@@ -197,7 +197,8 @@ public actor LLMClient {
   public nonisolated let enabled: Bool, preset: LLMPreset
   public nonisolated let batchPolicy: AIBatchPolicy
   private let batchEffort: String?
-  private let key: String, effort: String?, config: URLSessionConfiguration, limits: AITimeouts,
+  nonisolated let limits: AITimeouts
+  private let key: String, effort: String?, config: URLSessionConfiguration,
     backoff: UInt64
   private let owner = UUID(), permissionError: Bool
   private final class LoadApproval: @unchecked Sendable {
@@ -219,7 +220,7 @@ public actor LLMClient {
   private var epoch = 0, active = [UUID:URLSession](), pausedUntil = 0.0
 
   public init(
-    enabled: Bool = false, preset: LLMPreset = .dgx, apiKey: String = "", effort: String? = nil,
+    enabled: Bool = false, preset: LLMPreset = .cms, apiKey: String = "", effort: String? = nil,
     batchPolicy: AIBatchPolicy = .init(), permissionError: Bool = false, protocolClasses: [AnyClass]? = nil,
     backoffNanoseconds: UInt64 = 500_000_000,
     timeouts: AITimeouts = AITimeouts()
@@ -230,20 +231,25 @@ public actor LLMClient {
     self.permissionError = permissionError
     let model = DGXModel.find(preset.model)
     self.batchPolicy = batchPolicy
-    let selected = model?.efforts.contains(effort ?? "") == true || (preset.model == "qwen" && effort == "none")
-      ? effort : nil
-    self.effort = selected ?? model?.defaultEffort
-    self.batchEffort = batchPolicy.resolvedEffort(for: preset, user: selected) ?? self.effort
+    let legacy = effort == "off" ? "none" : (effort == "max" && preset.model.hasPrefix("deepseek") ? "xhigh" : effort)
+    let selected = model?.efforts.contains(legacy ?? "") == true ? legacy : model?.defaultEffort
+    self.effort = AIBatchPolicy().resolvedEffort(for: preset, user: preset.usesFlash ? effort : selected)
+    self.batchEffort = batchPolicy.resolvedEffort(for: preset, user: self.effort)
     var adjusted = timeouts
-    if preset.model == "deepseek" && adjusted.firstToken == 150 { adjusted.firstToken = 240 }
+    if preset.usesFlash {
+      adjusted.total = min(90, adjusted.total)
+      adjusted.firstToken = min(adjusted.total, adjusted.firstToken)
+      adjusted.idle = min(45, adjusted.idle)
+    }
+    if preset.model == "deepseek" { adjusted.firstToken = max(240, adjusted.firstToken) }
     limits = adjusted
     backoff = min(2_000_000_000, backoffNanoseconds)
     let c = URLSessionConfiguration.ephemeral
     c.urlCache = nil
     c.httpCookieStorage = nil
     c.urlCredentialStorage = nil
-    c.timeoutIntervalForRequest = timeouts.total + 5
-    c.timeoutIntervalForResource = timeouts.total + 5
+    c.timeoutIntervalForRequest = adjusted.total + 5
+    c.timeoutIntervalForResource = adjusted.total + 5
     if let protocolClasses { c.protocolClasses = protocolClasses }
     config = c
   }
@@ -252,14 +258,18 @@ public actor LLMClient {
     active.values.forEach { $0.invalidateAndCancel() }
     await InferencePermits.shared.cancel(owner: owner)
   }
-  private func limited<T>(_ work: () async throws -> T) async throws -> T {
+  private func validateConfiguration() throws {
     if permissionError { throw Failure.permission }
     guard enabled else { throw Failure.unavailable }
-    guard preset.model != "qwen-image",
+    guard !preset.isCMS || preset.usesFlash, preset.model != "qwen-image",
       preset.baseURL != LLMPreset.dgx.baseURL || DGXModel.find(preset.model) != nil
     else { throw Failure.modelMissing }
     guard EndpointID.custom.url(custom: preset.baseURL.absoluteString) != nil, !preset.model.isEmpty
     else { throw Failure.invalidURL }
+  }
+
+  private func limited<T>(_ work: () async throws -> T) async throws -> T {
+    try validateConfiguration()
     let ticket = epoch
     try await InferencePermits.shared.acquire(owner: owner)
     defer { Task { await InferencePermits.shared.release() } }
@@ -350,6 +360,7 @@ public actor LLMClient {
     } catch let error as URLError {
       switch error.code {
       case .cancelled: throw CancellationError()
+      case .timedOut: throw Failure.totalTimeout
       case .secureConnectionFailed, .serverCertificateUntrusted, .serverCertificateHasBadDate,
         .serverCertificateHasUnknownRoot:
         throw Failure.tls
@@ -378,6 +389,16 @@ public actor LLMClient {
     struct List: Decodable { let data: [Entry] }
     let start = now()
     let a = try await read("models", deadline: start + limits.total)
+    if preset.isCMS {
+      struct CMSList: Decodable {
+        struct Model: Decodable { let id: String }
+        let data: [Model]
+      }
+      guard let list = try? JSONDecoder().decode(CMSList.self, from: a.line) else { throw Failure.invalid }
+      guard list.data.contains(where: { $0.id == LLMPreset.cmsModel }) else { throw Failure.modelMissing }
+      return CatalogProbe(models: [LLMPreset.cmsModel], status: [LLMPreset.cmsModel: .resident],
+                          elapsedMS: elapsed(start), authenticated: true)
+    }
     guard let list = try? JSONDecoder().decode(List.self, from: a.line) else { throw Failure.invalid }
     var ids = DGXModel.all.map(\.id)
     if preset.baseURL != LLMPreset.dgx.baseURL && !ids.contains(preset.model)
@@ -448,11 +469,12 @@ public actor LLMClient {
     let deadline = now() + limits.total
     let ticket = epoch
     let level: String?
-    if batch { level = batchEffort }
-    else if probe && preset.model == "qwen" { level = "low" }
-    else if probe && preset.model == "deepseek" { level = "none" }
+    if preset.usesFlash {
+      level = probe ? "low" : LLMPreset.cmsEffort(batch ? batchEffort : effort)
+    } else if batch { level = batchEffort }
+    else if probe && ["qwen", "deepseek"].contains(preset.model) { level = "low" }
     else { level = effort }
-    let budget = probe ? 32 : (["high", "xhigh", "max"].contains(level ?? "") ? 65_536 : 32_768)
+    let budget = ["high", "xhigh", "max"].contains(level ?? "") ? 65_536 : 32_768
     var retries = 0
     while true {
       try Task.checkCancellation()
@@ -493,9 +515,10 @@ public actor LLMClient {
   }
 
   func authorizeBatch(confirmed: Bool) async throws -> Int {
+    try validateConfiguration()
     let ticket = epoch
     if !confirmed && Self.approval?.consume(for:owner) != true {
-      guard ["qwen","deepseek"].contains(preset.model),
+      guard preset.isCMS || ["qwen","deepseek"].contains(preset.model),
             try await probeCatalog().status[preset.model] == .resident else { throw Failure.confirmation }
     }
     guard ticket == epoch else { throw CancellationError() }

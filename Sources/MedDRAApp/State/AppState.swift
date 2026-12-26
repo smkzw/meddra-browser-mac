@@ -2177,8 +2177,16 @@ final class AppState {
             rebuildAIClient()
         }
     }
-    var endpointID:EndpointID = .dgx { didSet { if endpointID != oldValue { resetAICredential() } } }
-    var modelID = "qwen" { didSet { rebuildAIClient() } }
+    var endpointID:EndpointID = .cms { didSet { if endpointID != oldValue { resetAICredential() } } }
+    private var dgxModelID = LLMPreset.dgx.model
+    var modelID: String {
+        get { currentAIPreset.model }
+        set {
+            guard endpointID == .dgx, let model = DGXModel.find(newValue), model.id != dgxModelID else { return }
+            dgxModelID = model.id
+            rebuildAIClient()
+        }
+    }
     var effortByModel = [String:String]() { didSet { rebuildAIClient() } }
     var aiCustomURL = "" { didSet { resetAICredential() } }
     var aiCustomModel = "" { didSet { rebuildAIClient() } }
@@ -2197,15 +2205,16 @@ final class AppState {
         if endpointID == .custom {
             return LLMPreset(name:"自定义接口",baseURL:endpointID.url(custom:aiCustomURL) ?? URL(fileURLWithPath:"/"),model:aiCustomModel.trimmingCharacters(in:.whitespacesAndNewlines))
         }
-        var preset = LLMPreset.builtins[aiPresetIndex]
-        preset.model = DGXModel.find(modelID)?.id ?? "qwen"
+        if endpointID == .cms { return .cms }
+        var preset = LLMPreset.dgx
+        preset.model = dgxModelID
         return preset
     }
     var credentialStatus:String {
         if !aiApiKey.isEmpty { return "使用临时密钥" }
         switch credentialSource {
         case .keychainOverride: return "使用钥匙串密钥"
-        case .envFile,.environment: return "已从本机环境自动识别密钥（可覆盖）"
+        case .envFile,.sharedEnvFile,.environment: return "已从本机环境自动识别密钥（可覆盖）"
         case .missing: return "未配置密钥"
         case .permissionError: return LLMClient.Failure.permission.localizedDescription
         }
@@ -2215,8 +2224,7 @@ final class AppState {
         guard aiClient.enabled else { return credentialStatus }
         switch endpointID {
         case .dgx: return "DGX · \(currentAIPreset.model)"
-        case .publicCN: return "国内备用 · \(currentAIPreset.model)"
-        case .publicGlobal: return "境外备用 · \(currentAIPreset.model)"
+        case .cms: return "CMS · \(LLMPreset.cmsModel)"
         case .custom: return "自定义 · \(currentAIPreset.model)"
         }
     }
@@ -2259,7 +2267,7 @@ final class AppState {
         guard !restoringAI else { return }
         aiConfigRevision &+= 1
         aiTesting = false; aiTestStatus = nil; aiAvailableModels = []; lastAIBatch = nil
-        let credential = resolver?.resolve(endpointID,custom:aiCustomURL)
+        let credential = aiApiKey.isEmpty ? resolver?.resolve(endpointID,custom:aiCustomURL) : nil
         credentialSource = credential?.source ?? .missing
         let key = aiApiKey.isEmpty ? credential?.key ?? "" : aiApiKey
         let preset = currentAIPreset
@@ -2363,7 +2371,7 @@ final class AppState {
         let allowRealInEphemeral = ProcessInfo.processInfo.environment["MEDDRA_ALLOW_REAL_CREDENTIAL_IN_EPHEMERAL"] == "1"
         resolver = credentialResolver ?? ((prefsStore.ephemeral && !allowRealInEphemeral) ? nil : CredentialResolver())
         endpointID = stored.endpointID
-        modelID = DGXModel.find(stored.modelID)?.id ?? "qwen"
+        dgxModelID = DGXModel.find(stored.modelID)?.id ?? LLMPreset.dgx.model
         effortByModel = stored.effortByModel
         aiCustomURL = stored.customBaseURL
         aiCustomModel = stored.customModel
@@ -2680,8 +2688,11 @@ final class AppState {
         )
         prefs.aiEnabledExplicit = aiEnabledExplicit
         prefs.endpointID = endpointID
-        prefs.modelID = DGXModel.find(modelID)?.id ?? "qwen"
-        prefs.effortByModel = effortByModel.filter { DGXModel.find($0.key)?.efforts.contains($0.value) == true }
+        prefs.modelID = endpointID == .cms ? LLMPreset.cmsModel : dgxModelID
+        prefs.effortByModel = effortByModel.filter {
+            $0.key == LLMPreset.cmsModel ? LLMPreset.cmsEfforts.contains($0.value)
+                : DGXModel.find($0.key)?.efforts.contains($0.value) == true
+        }
         prefs.customBaseURL = EndpointID.custom.url(custom:aiCustomURL)?.absoluteString ?? ""
         prefs.customModel = aiCustomModel
         prefsStore.save(prefs)
@@ -3133,7 +3144,7 @@ final class AppState {
             return
         }
 
-        if !roots.isEmpty {
+        if !roots.isEmpty || !prefsStore.ephemeral {
             let preferred = prefsStore.load().lastSelectedVersion
             Task {
                 await scan(.startup(preferred))
@@ -3295,16 +3306,11 @@ final class AppState {
         let ticket = scanGeneration
         let old = releases
         defer { if ticket == scanGeneration { isScanning = false } }
-        guard !roots.isEmpty else {
-            releases = []
-            discoveryWarnings = []
-            deactivateActiveDictionary()
-            return
-        }
+        let shared = prefsStore.ephemeral ? [] : DictionaryDiscovery.sharedRoots
         isScanning = true
         let rootsCopy = roots
         let result = await Task.detached(priority: .userInitiated) {
-            try? DictionaryDiscovery.scan(roots: rootsCopy)
+            try? DictionaryDiscovery.scanWithFallback(roots: rootsCopy, fallback: shared)
         }.value
         guard ticket == scanGeneration, !Task.isCancelled else { return }
         isScanning = false
