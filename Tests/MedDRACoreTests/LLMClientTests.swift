@@ -1101,3 +1101,100 @@ extension LLMClientTests {
     XCTAssertEqual(StubHTTP.bodies.count,2)
   }
 }
+
+extension LLMClientTests {
+  private func clefAnswer(_ valid: Double, _ split: Double) -> String {
+    #"{"answers":{"M1_valid":{"type":"noul","noul":\#(valid)},"M1_split":{"type":"noul","noul":\#(split)}}}"#
+  }
+
+  func testClefCalibratedBoundariesAndPacketPrivacy() throws {
+    let first = Candidate(code:10019211,name:"头痛",pt:"头痛")
+    let item = JudgeItem(id:"private-id",term:"头疼",domain:.ae,
+                         candidates:[first, Candidate(code:10028813,name:"恶心",pt:"恶心")])
+    for (valid, split, accepted) in [(0.899,0.100,false),(0.900,0.100,true),(0.900,0.101,false),(1,0,true)] {
+      let result = try Clef2Stage1Judge.decode(Data(clefAnswer(valid,split).utf8),items:[item])
+      XCTAssertEqual(result.first?.advice == .accept,accepted)
+    }
+    for malformed in [clefAnswer(1.1,0),clefAnswer(1,-0.01),clefAnswer(1,0).replacingOccurrences(of:"1.0",with:"true"),
+                      clefAnswer(1,0).replacingOccurrences(of:"M1_split",with:"M2_split"),"{}"] {
+      XCTAssertThrowsError(try Clef2Stage1Judge.decode(Data(malformed.utf8),items:[item]))
+    }
+    let body = try Clef2Stage1Judge.body(Array(repeating:item,count:16))
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with:body) as? [String:Any])
+    XCTAssertEqual(object["model"] as? String,"clef-2")
+    XCTAssertEqual((object["questions"] as? [String:Any])?.count,32)
+    XCTAssertLessThan(body.count,16_384)
+    let text = String(decoding:body,as:UTF8.self)
+    XCTAssertFalse(text.contains(item.id))
+    XCTAssertFalse(text.contains("恶心"))
+    XCTAssertThrowsError(try Clef2Stage1Judge.body(Array(repeating:item,count:17)))
+    XCTAssertThrowsError(try Clef2Stage1Judge.body([.init(id:"1",term:"姓名：测试",domain:.ae,candidates:[first])]))
+    XCTAssertThrowsError(try Clef2Stage1Judge.body([.init(id:"1",term:String(repeating:"长",count:6000),domain:.ae,candidates:[first])]))
+  }
+
+  func testClefOfflineTimeoutMalformedGrayAndAccepted() async throws {
+    let reader = try V22Tests().licensed()
+    let replies: [StubHTTP.Reply] = [.network(-1009),.network(-1001),.hold,.body(503,"application/json","{}"),
+      .body(200,"application/json","{}"),.body(200,"application/json",clefAnswer(0.899,0)),
+      .body(200,"application/json",clefAnswer(0.900,0.100))]
+    for (index, reply) in replies.enumerated() {
+      let run = try QuickCoding("血小板升高",reader:reader)
+      _ = try await run.run()
+      let ai = client()
+      let judge = Clef2Stage1Judge(key:"test",protocolClasses:[StubHTTP.self])
+      let pipeline = TwoStageCodingOrchestrator(stage2:ai,endpointID:.dgx,stage1:judge,
+        internalOptIn:true,timeout:index == 2 ? .milliseconds(100) : .seconds(2))
+      StubHTTP.reset(catalog+[reply,ordinary(#"{"1":["10051608",0.98]}"#)])
+      let result = try await run.session.supplementAI(ai,pipeline:pipeline)
+      XCTAssertEqual(result.metrics.stage1Packets,1)
+      XCTAssertEqual(result.metrics.stage1Fallback,index < 5)
+      XCTAssertEqual(result.metrics.stage1FastPass,index == 6 ? 1 : 0)
+      if index == 6 {
+        let id = await run.session.snapshot().items[0].term.id
+        let detail = try await run.session.detail(id:id)
+        XCTAssertEqual(detail.ai?.confidence,0.900)
+        XCTAssertEqual(detail.ai?.modelName,"快速初判")
+        XCTAssertEqual(detail.summary.source,"快速匹配")
+      }
+      XCTAssertEqual(result.metrics.firstPackets,index == 6 ? 0 : 1)
+      XCTAssertNil(result.firstError)
+      XCTAssertEqual(result.failed,0)
+      XCTAssertEqual(result.matched,1)
+    }
+  }
+
+  @MainActor func testFastTriagePreferenceAndNoProbeOnCustomOrExternal() async throws {
+    let root = CodingEngineTests().root()
+    defer { try? FileManager.default.removeItem(at:root) }
+    StubHTTP.reset([])
+    let resolver = CredentialResolver(file:root,environment:["CMS_SMK_API_KEY":"test","DGX_HOME_API_KEY":"test"],lookup:{_ in nil})
+    let app = AppState(prefsStore:.init(ephemeral:true),cache:root,credentialResolver:resolver)
+    XCTAssertTrue(app.enableFastTriage)
+    XCTAssertNotNil(app.candidatePipeline)
+    app.enableFastTriage = false
+    XCTAssertNil(app.candidatePipeline)
+    app.endpointID = .dgx
+    XCTAssertFalse(app.enableFastTriage)
+    app.enableFastTriage = true
+    app.endpointID = .custom
+    app.aiCustomURL = LLMPreset.cms.baseURL.absoluteString
+    app.aiApiKey = "test"
+    XCTAssertFalse(app.enableFastTriage)
+    XCTAssertNil(app.candidatePipeline)
+    app.endpointID = .cms
+    XCTAssertTrue(app.enableFastTriage)
+    app.aiEnabled = false
+    XCTAssertNil(app.candidatePipeline)
+    let dgx = resolver.resolve(.dgx)
+    XCTAssertNil(TwoStageCodingOrchestrator.fastTriage(stage2:client(),endpointID:.dgx,credential:dgx,enabled:true,external:true))
+    XCTAssertNil(TwoStageCodingOrchestrator.fastTriage(stage2:client(),endpointID:.custom,credential:dgx,enabled:true))
+    let missing = CredentialResolver(file:root,environment:[:],lookup:{_ in nil}).resolve(.dgx)
+    XCTAssertNil(TwoStageCodingOrchestrator.fastTriage(stage2:client(),endpointID:.dgx,credential:missing,enabled:true))
+    XCTAssertTrue(StubHTTP.bodies.isEmpty)
+    var prefs = try JSONDecoder().decode(StoredPreferences.self,from:Data("{}".utf8))
+    XCTAssertNil(prefs.enableFastTriage)
+    prefs.enableFastTriage = false
+    let data = try JSONEncoder().encode(prefs)
+    XCTAssertEqual(try JSONDecoder().decode(StoredPreferences.self,from:data).enableFastTriage,false)
+  }
+}

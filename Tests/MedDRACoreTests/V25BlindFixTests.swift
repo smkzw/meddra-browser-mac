@@ -222,3 +222,65 @@ private extension Promotion {
         if case .conflict = self { XCTFail("unexpected conflict") }
     }
 }
+
+extension V25BlindFixTests {
+    func testFailedAndSkippedRevealThroughSearchColumnAndReviewFilters() async throws {
+        let (app,_,_) = try workspace()
+        try await app.importWorkbench(document("AETERM,AELLTCD\n头痛,10019211\n恶心,10028813"))
+        let c = app.coding, sheet = try XCTUnwrap(c.selectedTable)
+        let ids = try sheet.rows.map { try XCTUnwrap($0.coding?.id) }
+        var batch = AIBatchResult()
+        batch.failedIDs = [ids[1]]
+        batch.skippedIDs = [ids[0]]
+        c.recordAIBatchOutcome(batch:batch,eligibleBefore:ids)
+        for id in c.lastAIBatchFailedIDs + c.lastAIBatchSkippedIDs {
+            let index = try XCTUnwrap(ids.firstIndex(of:id)), n = index + 2
+            c.tableSearch = index == 0 ? "恶心" : "头痛"
+            c.tableFilters[sheet.sheetName] = [.init(columnKey:"raw.0",selectedValues:["无匹配"])]
+            c.reviewFilter = .query
+            c.consistencyFilterGroup = ("另一行",[])
+            XCTAssertTrue(c.visibleIndices().isEmpty)
+            app.locateTermIDInActiveTable(id,severity:.p1)
+            XCTAssertTrue(c.visibleIndices().contains(index))
+            XCTAssertEqual(c.focusedKey(for:id),OccurrenceKey(sheet:sheet.sheetName,column:0,row:n))
+            XCTAssertEqual(c.selectedTermID,id)
+            XCTAssertEqual(c.selectedOriginalRowsBySheet[sheet.sheetName],[n])
+            XCTAssertEqual(c.rowScrollRequest?.originalRowNumber,n)
+            XCTAssertEqual(c.rowPulseRequest?.originalRowNumber,n)
+            XCTAssertTrue(c.isVisible(id))
+        }
+        c.tableSearch = "头痛"
+        app.locateTermIDInActiveTable(ids[0])
+        XCTAssertEqual(c.tableSearch,"头痛")
+        c.showUniqueTerms = true
+        app.locateTermIDInActiveTable(ids[1])
+        XCTAssertTrue(c.isVisible(ids[1]))
+        XCTAssertEqual(c.pendingScrollRowID,ids[1])
+    }
+
+    func testReviewErrorSecondWorksheetCoordinatesAndQuickClassification() async throws {
+        let (app,reader,_) = try workspace()
+        let header = "<row r=\"1\">" + XLSXFixture.inline("A1","AETERM") + XLSXFixture.inline("B1","AELLTCD") + "</row>"
+        let data = "<row r=\"2\">" + XLSXFixture.inline("A2","头痛") + XLSXFixture.inline("B2","10019211") + "</row>"
+        for (index,cell) in ["A3","B3"].enumerated() {
+            let faulty = "<row r=\"3\"><c r=\"\(cell)\" t=\"e\"><v>#N/A</v></c></row>"
+            let book = try XLSXFixture.zip(XLSXFixture.files(sheets:[
+                ("SheetAlpha", XLSXFixture.sheet(header+data)), ("SheetBravo",XLSXFixture.sheet(header+data+faulty))]))
+            let doc = try ListingParser.parse(data:book,filename:"review.xlsx")
+            XCTAssertEqual(doc.defaultWorkbenchMode,.review)
+            do {
+                try await app.importWorkbench(doc,mode:.review)
+                XCTFail("应阻止错误单元格导入")
+            } catch let error as ListingCellError {
+                XCTAssertEqual(error.sheetName,"SheetBravo")
+                XCTAssertEqual(error.originalRowNumber,3)
+                XCTAssertEqual(error.columnIndex,index)
+                XCTAssertTrue(error.localizedDescription.contains("第 \(index + 1) 列"))
+                XCTAssertFalse(error.localizedDescription.contains("#N/A"))
+            }
+        }
+        XCTAssertThrowsError(try QuickCoding("头痛\n\n胃痛\tINVALID",reader:reader)) {
+            XCTAssertEqual($0.localizedDescription,"第 3 行请按原话、分类两列粘贴")
+        }
+    }
+}

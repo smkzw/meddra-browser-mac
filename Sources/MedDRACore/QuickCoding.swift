@@ -22,7 +22,7 @@ public struct QuickCoding: Sendable {
             {
                 type = d
             } else {
-                throw ListingError.invalidColumn("第 \(i+1) 行请按原话、域两列粘贴")
+                throw ListingError.invalidColumn("第 \(i+1) 行请按原话、分类两列粘贴")
             }
             if domains[type] == nil { domains[type] = domains.count }
             let id = ListingTerm.key(raw, type)
@@ -43,8 +43,9 @@ public struct QuickCoding: Sendable {
         session = try CodingSession(listing: extraction, reader: reader)
     }
 
-    public func run(store: DecisionStore? = nil, client: LLMClient? = nil) async throws -> [CodingRowSummary] {
-        try await session.suggestBatch(store: store, client: client)
+    public func run(store: DecisionStore? = nil, client: LLMClient? = nil,
+                    pipeline: TwoStageCodingOrchestrator? = nil) async throws -> [CodingRowSummary] {
+        try await session.suggestBatch(store: store, client: client, pipeline: pipeline)
         return await rows()
     }
     public func rows() async -> [CodingRowSummary] {

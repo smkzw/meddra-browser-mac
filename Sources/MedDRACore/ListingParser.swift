@@ -2,6 +2,14 @@ import Foundation
 import CoreFoundation
 import CryptoKit
 
+/// Coordinates match SheetRowHandle (one-based original row, zero-based column).
+public struct ListingCellError: LocalizedError, Equatable, Sendable {
+    public let sheetName: String, originalRowNumber: Int, columnIndex: Int
+    public var errorDescription: String? {
+        "工作表「\(sheetName)」第 \(originalRowNumber) 行第 \(columnIndex + 1) 列存在 Excel 错误单元格，请修正后导入。"
+    }
+}
+
 public enum ListingError: Error, LocalizedError, Equatable {
     case invalidFile(String), unsafeContent(String), limitExceeded(String), invalidColumn(String)
     public var errorDescription: String? {
@@ -361,10 +369,12 @@ public enum ListingParser {
             for row in sheet.rows {
                 try Task.checkCancellation()
                 for target in selected {
+                    let raw = row.cells[target.columnIndex] ?? ""
+                    if raw.hasPrefix("[ExcelError] ") {
+                        throw ListingCellError(sheetName: sheet.summary.name, originalRowNumber: row.number, columnIndex: target.columnIndex)
+                    }
                     // A code-only review uses its first coded column as a coordinate, never as verbatim.
                     if let col = allColumns[target.reference], AuditField.parse(col.oid ?? col.name) != nil { continue }
-                    let raw = row.cells[target.columnIndex] ?? ""
-                    if raw.hasPrefix("[ExcelError] ") { throw ListingError.invalidFile("所选编码列存在 Excel 错误单元格，请修正后导入") }
                     if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
                     let id = ListingTerm.key(raw, target.codingType)
                     if raws[id] == nil {

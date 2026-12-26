@@ -28,6 +28,8 @@ public struct AIBatchProgress: Sendable {
   }
 }
 public struct BatchMetrics: Sendable {
+  public internal(set) var stage1Packets = 0, stage1Items = 0, stage1FastPass = 0, stage1Fallback = false
+  public internal(set) var stage1StartMS: Int?, stage1EndMS: Int?, stage2StartMS: Int?
   public internal(set) var firstTokenMS = [Int](), packetMS = [Int]()
   public internal(set) var truncations = 0, requestErrors = 0, validationSplits = 0
   public internal(set) var firstPackets = 0, secondPackets = 0, splits = 0, backoffs = 0, peak = 0

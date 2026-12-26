@@ -1042,6 +1042,7 @@ final class CodingState {
         let q = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         let buckets = triageFilter.buckets
         let filtered = base.filter { row in
+            if triageFilter == .fastPass && row.source != "快速匹配" { return false }
             if !buckets.isEmpty && !buckets.contains(row.triage) { return false }
             if !q.isEmpty {
                 let hitRaw = row.rawTerm.localizedCaseInsensitiveContains(q)
@@ -2136,7 +2137,7 @@ final class AppState {
     private(set) var pendingLocation: StudyQueryRecord?
     private var batchOwners = [UUID:UUID]()
     private var projectGeneration = 0
-    var candidatePipeline: TwoStageCodingOrchestrator?
+    private(set) var candidatePipeline: TwoStageCodingOrchestrator?
     var pendingGlobalConflict: Promotion?
     var showingProjectOverview: Bool = true
     var showNewProjectSheet: Bool = false
@@ -2147,7 +2148,7 @@ final class AppState {
     @ObservationIgnored var pendingBindForLocation: Bool = false
 
     var aiClient = LLMClient() {
-        didSet { coding.cancelSuggestion(); Task { await oldValue.cancelAll() } }
+        didSet { coding.cancelSuggestion(); quickTask?.cancel(); Task { await oldValue.cancelAll() } }
     }
     var taskShelf = TaskShelf()
     var auditSuggestions:[ReviewRowID:AIRecommendation] = [:]
@@ -2161,7 +2162,9 @@ final class AppState {
         quickTask?.cancel()
         let run = try QuickCoding(text,domain:domain,reader:reader)
         quick = run
-        let task = Task { [decisionStore,aiClient] in try await run.run(store:decisionStore,client:aiClient) }
+        let task = Task { [decisionStore,aiClient,candidatePipeline] in
+            try await run.run(store:decisionStore,client:aiClient,pipeline:candidatePipeline)
+        }
         quickTask = task
         let result = try await task.value
         guard !task.isCancelled, activeReader === reader, quick?.session === run.session else { throw CodingError.superseded }
@@ -2294,6 +2297,16 @@ final class AppState {
     @ObservationIgnored private var restoringAI = true
     private(set) var credentialSource: CredentialSource = .missing
     private(set) var aiEnabledExplicit: Bool?
+    private var fastTriagePreference: Bool?
+    private(set) var fastTriageAvailable = false
+    var enableFastTriage: Bool {
+        get { fastTriageAvailable && (fastTriagePreference ?? true) }
+        set {
+            guard fastTriageAvailable, newValue != enableFastTriage else { return }
+            fastTriagePreference = newValue
+            rebuildAIClient()
+        }
+    }
     var aiEnabled = false {
         didSet {
             guard !restoringAI else { return }
@@ -2397,6 +2410,12 @@ final class AppState {
         let preset = currentAIPreset
         aiClient = LLMClient(enabled:aiEnabled,preset:preset,apiKey:key,effort:effortByModel[preset.model],
             permissionError:aiApiKey.isEmpty && credentialSource == .permissionError)
+        let dgx = endpointID == .custom || TwoStageCodingOrchestrator.externalDistribution ? nil : resolver?.resolve(.dgx)
+        fastTriageAvailable = dgx?.available == true
+        candidatePipeline = dgx.flatMap {
+            TwoStageCodingOrchestrator.fastTriage(stage2: aiClient, endpointID: endpointID,
+                                                   credential: $0, enabled: enableFastTriage)
+        }
         if persist { savePreferences() }
     }
 
@@ -2502,6 +2521,7 @@ final class AppState {
         effortByModel = stored.effortByModel
         aiCustomURL = stored.customBaseURL
         aiCustomModel = stored.customModel
+        fastTriagePreference = stored.enableFastTriage
         aiEnabledExplicit = stored.aiEnabledExplicit
         aiEnabled = aiEnabledExplicit ?? (resolver?.resolve(endpointID,custom:aiCustomURL).available == true)
         restoringAI = false
@@ -2813,6 +2833,7 @@ final class AppState {
             pinnedItems: pinnedItems,
             historyItems: [] // Never persist free-text search history.
         )
+        prefs.enableFastTriage = fastTriagePreference
         prefs.aiEnabledExplicit = aiEnabledExplicit
         prefs.endpointID = endpointID
         prefs.modelID = endpointID == .cms ? LLMPreset.cmsModel : dgxModelID
@@ -6022,11 +6043,15 @@ extension AppState {
             }
         }
         do {
-            let batch = try await session.supplementAI(client, onlyIDs: failedSet, pipeline: candidatePipeline, onBatch: { [weak self] deltas, progress in
-                guard let self, self.coding.session === session,
-                      generation == self.coding.suggestionGeneration, self.activeReader === reader else { return }
-                self.coding.applyBatch(deltas, progress, reader: reader)
-            })
+            let retry = Task { [weak self, candidatePipeline] in
+                try await session.supplementAI(client, onlyIDs: failedSet, pipeline: candidatePipeline, onBatch: { [weak self] deltas, progress in
+                    guard let self, self.coding.session === session,
+                          generation == self.coding.suggestionGeneration, self.activeReader === reader else { return }
+                    self.coding.applyBatch(deltas, progress, reader: reader)
+                })
+            }
+            coding.supplementTask = retry
+            let batch = try await withTaskCancellationHandler(operation: { try await retry.value }, onCancel: { retry.cancel() })
             guard coding.session === session, generation == coding.suggestionGeneration else { return }
             coding.lastAIBatchElapsedSeconds = coding.aiBatchProgress?.elapsedSeconds ?? Date().timeIntervalSince(startedAt)
             await coding.refreshTables()
@@ -6041,32 +6066,74 @@ extension AppState {
     }
 
     func locateTermIDInActiveTable(_ termID: String, severity: SeverityLevel = .p2) {
-        if coding.rowMode {
-            if let table = coding.selectedTable,
-               let match = table.rows.first(where: { $0.coding?.id == termID }) {
-                coding.selectedOriginalRowBySheet[table.sheetName] = match.originalRowNumber
-                coding.selectedTermID = termID
-                coding.rowScrollRequest = (table.sheetName, match.originalRowNumber, UUID())
-                coding.rowPulseRequest = (table.sheetName, match.originalRowNumber, severity, UUID())
-                return
-            }
-            for table in coding.sheetTables {
-                if let match = table.rows.first(where: { $0.coding?.id == termID }) {
-                    coding.selectedSheetName = table.sheetName
-                    coding.selectedOriginalRowBySheet[table.sheetName] = match.originalRowNumber
-                    coding.selectedTermID = termID
-                    coding.rowScrollRequest = (table.sheetName, match.originalRowNumber, UUID())
-                    coding.rowPulseRequest = (table.sheetName, match.originalRowNumber, severity, UUID())
-                    return
-                }
-            }
-        }
-        coding.selectedTermID = termID
-        coding.pendingScrollRowID = termID
+        coding.revealTerm(termID, severity: severity)
     }
 }
 
 extension CodingState {
+    /// Prefer a visible occurrence. Hidden positions may only be selected after the table query admits them.
+    func revealTerm(_ id: String, severity: SeverityLevel) {
+        guard let session, rowSummaries.contains(where: { $0.id == id }) else { return }
+        if !rowMode {
+            if !activeUniqueRows().contains(where: { $0.id == id }) { uniqueSheetScope = nil }
+            if !isVisible(id) || !filteredUniqueRows().contains(where: { $0.id == id }) {
+                clearExtraFilters()
+                codingTypeFilter = nil
+                triageFilter = .all
+            }
+            guard isVisible(id) else { return }
+            selectedTermID = id
+            selectedRowIDs = [id]
+            pendingScrollRowID = id
+            return
+        }
+        let target = selectedTable.flatMap { table in
+            table.rows.contains { $0.coding?.id == id } ? table : nil
+        } ?? sheetTables.first { $0.rows.contains { $0.coding?.id == id } }
+        guard let target else {
+            // The term may belong to another verbatim column in the same sheet.
+            guard let occurrence = effectiveRows.first(where: { $0.row.id == id })?.occurrence else { return }
+            selectedSheetName = occurrence.sheet
+            targetColumns[occurrence.sheet] = occurrence.column
+            tableRefresh?.cancel()
+            tableRefresh = Task { [weak self] in
+                await self?.refreshTables()
+                guard let self, !Task.isCancelled, self.session === session, self.rowMode,
+                      self.selectedSheetName == occurrence.sheet, self.targetColumnIndex == occurrence.column,
+                      self.selectedTable?.rows.contains(where: { $0.coding?.id == id }) == true else { return }
+                self.revealTerm(id, severity: severity)
+            }
+            return
+        }
+        let name = target.sheetName
+        selectedSheetName = name
+        guard let table = selectedTable else { return }
+        func visibleMatch() -> SheetRowHandle? {
+            visibleIndices().first(where: { table.rows[$0].coding?.id == id }).map { table.rows[$0] }
+        }
+        if visibleMatch() == nil || !isVisible(id) {
+            if drillTermID != nil && drillTermID != id { drillTermID = nil; drilldownReturnState = nil }
+            clearExtraFilters()
+            codingTypeFilter = nil
+            tableFilters[name] = nil
+            if visibleMatch() == nil {
+                triageFilter = .all
+                consistencyFilterGroup = nil
+                reviewFilter = .all
+                reviewSeveritySubFilter = .all
+            }
+            tableRevision &+= 1
+        }
+        guard let row = visibleMatch(), isVisible(id) else { return }
+        let number = row.originalRowNumber
+        selectedOriginalRowBySheet[name] = number
+        selectedOriginalRowsBySheet[name] = [number]
+        selectedTermID = id
+        selectedRowIDs = [id]
+        rowScrollRequest = (name, number, UUID())
+        rowPulseRequest = (name, number, severity, UUID())
+    }
+
     func recordAIBatchOutcome(batch: AIBatchResult, eligibleBefore: [String]) {
         let suggestions = Set(uniqueRows.filter { $0.sourceKind == .aiSuggestion }.map(\.id))
         lastAIBatchAttentionIDs = eligibleBefore.filter(suggestions.contains)

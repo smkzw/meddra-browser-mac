@@ -205,8 +205,11 @@ enum AuditCheck {
                 }) else { continue }
                 for row in sheet.rows {
                     try Task.checkCancellation()
-                    let values = fields.compactMap { col, field -> (String,AuditField,String)? in
+                    let values = try fields.compactMap { col, field -> (String,AuditField,String)? in
                         let value = row.cells[col.index]
+                        if value.hasPrefix("[ExcelError] ") {
+                            throw ListingCellError(sheetName: sheet.sheetName, originalRowNumber: row.originalRowNumber, columnIndex: col.index)
+                        }
                         guard !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return nil }
                         return ("\(col.title)[\(col.index+1)]",field,value)
                     }

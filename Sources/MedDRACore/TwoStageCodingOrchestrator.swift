@@ -30,6 +30,24 @@ public struct TwoStageCodingOrchestrator: Sendable {
             self.margin = margin
         }
     }
+    public static var externalDistribution: Bool {
+        #if MEDDRA_EXTERNAL
+        return true
+        #else
+        return Bundle.main.object(forInfoDictionaryKey: "MedDRAExternalDistribution") as? Bool == true
+        #endif
+    }
+
+    public static func fastTriage(stage2: LLMClient, endpointID: EndpointID, credential: Credential,
+                                 enabled: Bool, external: Bool = false) -> Self? {
+        guard enabled, !external, !externalDistribution, stage2.enabled, endpointID != .custom,
+              endpointID.url() == stage2.preset.baseURL, credential.available else { return nil }
+        return Self(stage2: stage2, endpointID: endpointID, stage1: Clef2Stage1Judge(key: credential.key),
+                    internalOptIn: true, timeout: .seconds(80))
+    }
+
+    var usesClef: Bool { stage1 is Clef2Stage1Judge }
+    var hasJudge: Bool { stage1 != nil }
     public let stage2: LLMClient
     private let stage1: (any Stage1CandidateJudge)?, calibration: Calibration?, timeout: Duration
 
@@ -37,18 +55,30 @@ public struct TwoStageCodingOrchestrator: Sendable {
                 internalOptIn:Bool = false, timeout:Duration = .seconds(2)) {
         self.stage2 = stage2
         let endpoint = stage2.preset.baseURL
-        self.stage1 = internalOptIn && stage2.enabled &&
+        self.stage1 = !Self.externalDistribution && internalOptIn && stage2.enabled &&
             endpointID != .custom && endpointID.url() == endpoint ? stage1 : nil
         self.calibration = calibration
         self.timeout = timeout
     }
 
     func select(_ items:[JudgeItem], dictionary:DictionaryIdentity) async throws -> [String:UInt32] {
-        try Task.checkCancellation()
-        guard let stage1, let calibration, calibration.dictionary == dictionary,
-              calibration.confidence > 0, calibration.confidence <= 1,
-              calibration.margin > 0, calibration.margin <= 1, !items.isEmpty else { return [:] }
+        try await selectPacket(items, dictionary: dictionary)?.mapValues(\.code) ?? [:]
+    }
 
+    struct Choice: Sendable {
+        let code: UInt32
+        let confidence: Double
+    }
+
+    // nil signals an unavailable judge. Stop probing it for the rest of this batch.
+    func selectPacket(_ items: [JudgeItem], dictionary: DictionaryIdentity) async throws -> [String:Choice]? {
+        try Task.checkCancellation()
+        guard let stage1, !items.isEmpty else { return nil }
+        if !usesClef {
+            guard let calibration, calibration.dictionary == dictionary,
+                  calibration.confidence > 0, calibration.confidence <= 1,
+                  calibration.margin > 0, calibration.margin <= 1 else { return nil }
+        }
         // A transport which ignores cancellation must not hold up the fallback.
         let (stream, continuation) = AsyncStream<[Judgement]>.makeStream()
         let call = Task {
@@ -63,8 +93,18 @@ public struct TwoStageCodingOrchestrator: Sendable {
         var iterator = stream.makeAsyncIterator()
         let answers = await iterator.next() ?? []
         try Task.checkCancellation()
+        guard !answers.isEmpty else { return nil }
+        if usesClef {
+            var accepted = [String:Choice]()
+            for (item, answer) in zip(items, answers) where answer.advice == .accept {
+                guard let candidate = item.candidates.first, item.id == answer.id else { return nil }
+                accepted[item.id] = Choice(code:candidate.code, confidence:answer.confidence)
+            }
+            return accepted
+        }
+        guard let calibration else { return nil }
         let grouped = Dictionary(grouping:answers,by:\.id)
-        var accepted = [String:UInt32]()
+        var accepted = [String:Choice]()
         for item in items {
             guard let group = grouped[item.id], group.count == 1, let answer = group.first,
                   answer.advice == .accept, answer.scores.count >= 2,
@@ -74,7 +114,7 @@ public struct TwoStageCodingOrchestrator: Sendable {
             let score = sorted[0].value, gap = score - sorted[1].value
             guard score >= calibration.confidence, gap >= calibration.margin,
                   abs(answer.confidence-score) < 1e-9, abs(answer.margin-gap) < 1e-9 else { continue }
-            accepted[item.id] = sorted[0].key
+            accepted[item.id] = Choice(code:sorted[0].key, confidence:score)
         }
         return accepted
     }

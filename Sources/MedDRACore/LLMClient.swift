@@ -32,13 +32,15 @@ public struct ProbeDiagnostic: Sendable {
 private func now() -> Double { ProcessInfo.processInfo.systemUptime }
 private func elapsed(_ start: Double) -> Int { Int((now() - start) * 1000) }
 
-private actor InferencePermits {
+actor InferencePermits {
+  private let limit: Int
+  init(limit: Int = 4) { self.limit = limit }
   static let shared = InferencePermits()
   private var inFlight = 0
   private var waiting = [(UUID, UUID, CheckedContinuation<Void, Error>)]()
   func acquire(owner: UUID) async throws {
     try Task.checkCancellation()
-    if inFlight < 4 {
+    if inFlight < limit {
       inFlight += 1
       return
     }

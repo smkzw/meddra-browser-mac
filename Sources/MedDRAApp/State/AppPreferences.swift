@@ -542,6 +542,7 @@ struct ToastMessage: Identifiable, Equatable {
 
 struct StoredPreferences: Codable {
     var aiEnabledExplicit: Bool?
+    var enableFastTriage: Bool?
     var endpointID: EndpointID = .cms
     var modelID = LLMPreset.cmsModel
     var effortByModel = [String:String]()
@@ -566,7 +567,7 @@ struct StoredPreferences: Codable {
         case inspectorWidth, codingInspectorWidth, browseSidebarWidth, browseGridViewMode
         case showBrowseSidebar, showInspector, codingColumnWidths
         case pinnedItems, historyItems
-        case aiEnabledExplicit, endpointID, modelID, effortByModel, customBaseURL, customModel
+        case aiEnabledExplicit, enableFastTriage, endpointID, modelID, effortByModel, customBaseURL, customModel
     }
 
     init() {}
@@ -603,6 +604,7 @@ struct StoredPreferences: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        enableFastTriage = try c.decodeIfPresent(Bool.self, forKey:.enableFastTriage)
         aiEnabledExplicit = try c.decodeIfPresent(Bool.self, forKey:.aiEnabledExplicit)
         endpointID = (try? c.decode(EndpointID.self,forKey:.endpointID)) ?? .cms
         let savedModel = try? c.decode(String.self,forKey:.modelID)
