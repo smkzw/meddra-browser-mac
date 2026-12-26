@@ -43,6 +43,7 @@ struct SidebarView: View {
                         badgeSeverity: tab == .audit ? .p1 : .p2,
                         onBadgeTap: tab == .coding ? {
                             appState.switchWorkspace(to: .coding, animated: true)
+                            appState.coding.triageFilter = .manualAttention
                             appState.coding.statusGroupFilter = .attention
                         } : (tab == .audit ? {
                             appState.switchWorkspace(to: .audit, animated: true)

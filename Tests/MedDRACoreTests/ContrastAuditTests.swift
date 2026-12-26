@@ -850,4 +850,307 @@ final class ContrastAuditTests: XCTestCase {
         XCTAssertEqual(app.search.mode, .clinical)
         XCTAssertEqual(app.search.query, "血小板升高")
     }
+
+    func testV24ModelStatusFourStateContrastAndWrapping() {
+        for scheme in [ColorScheme.light, .dark] {
+            let p = AppPalette(scheme: scheme)
+            let name = scheme == .dark ? "Dark" : "Light"
+            let subtle = NSColor(p.dataSubtle)
+            let primaryTint = composite(p.nsPrimaryTint, over: NSColor(p.dataSurface))
+
+            for status in [ModelStatus.resident, .onDemandWake, .loaded, .onDemandSwitch] {
+                for isCurrent in [false, true] {
+                    let fg = NSColor(SettingsView.modelStatusColor(for: status, isCurrent: isCurrent, palette: p))
+                    let bg = isCurrent ? primaryTint : subtle
+                    let ratio = contrastRatio(fg, over: bg)
+                    XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(name) modelStatus.\(status) current=\(isCurrent) ratio=\(String(format: "%.2f", ratio))")
+                }
+            }
+        }
+
+        let modelChips: [(String, String)] = [
+            ("qwen", "常驻在线"),
+            ("deepseek", "常驻在线"),
+            ("lingsante", "按需唤醒"),
+            ("deepseek-x", "按需切模"),
+            ("glm", "按需切模"),
+            ("glm:fast", "按需切模"),
+            ("inkling", "按需切模")
+        ]
+        func wrappedHeight(for width: CGFloat) -> CGFloat {
+            let content = ModelStatusFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
+                ForEach(modelChips, id: \.0) { model, status in
+                    HStack(spacing: 5) {
+                        Text(model).font(AppPalette.codeFont(size: 11, weight: .medium)).lineLimit(1)
+                        Text(status).font(AppPalette.microFont(weight: .medium)).lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 9)
+                    .frame(height: 26)
+                }
+            }
+            .frame(width: width, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            let host = NSHostingView(rootView: content)
+            host.frame = NSRect(x: 0, y: 0, width: width, height: 220)
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+
+        XCTAssertEqual(wrappedHeight(for: 1100), 26, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(wrappedHeight(for: 768), 58)
+        XCTAssertGreaterThanOrEqual(wrappedHeight(for: 520), 58)
+    }
+
+    @MainActor
+    func testV24FilterHeaderFreezeDividerAndSplitCTAContrast() {
+        for scheme in [ColorScheme.light, .dark] {
+            let p = AppPalette(scheme: scheme)
+            let name = scheme == .dark ? "Dark" : "Light"
+            let subtle = NSColor(p.dataSubtle)
+            let activeHeaderBg = composite(p.nsPrimaryTint, over: subtle)
+
+            XCTAssertGreaterThanOrEqual(contrastRatio(p.nsTextAccentHover, over: activeHeaderBg), 4.5, "\(name) active header title/funnel")
+            XCTAssertGreaterThanOrEqual(contrastRatio(p.nsInkBody, over: subtle), 4.5, "\(name) inactive header title")
+            XCTAssertGreaterThanOrEqual(contrastRatio(p.nsInkMuted, over: subtle), 4.5, "\(name) hover funnel icon")
+
+            XCTAssertGreaterThanOrEqual(contrastRatio(NSColor(p.onPrimary), over: NSColor(p.primaryGradientStart)), 8.0, "\(name) SplitCTA start")
+            XCTAssertGreaterThanOrEqual(contrastRatio(NSColor(p.onPrimary), over: NSColor(p.primaryGradientEnd)), 8.0, "\(name) SplitCTA end")
+            XCTAssertGreaterThanOrEqual(contrastRatio(NSColor(p.onPrimary), over: NSColor(p.primaryHover)), 6.0, "\(name) SplitCTA hover")
+
+            let splitView = SplitPrimaryActionButton(
+                title: "导出编码 Excel (.xlsx)",
+                icon: "tablecells.badge.ellipsis",
+                action: {}
+            ) {
+                Button("导出编码总表 (.csv)…") {}
+            }
+            .environment(\.palette, p)
+            .environment(\.colorScheme, scheme)
+            let host = NSHostingView(rootView: splitView)
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.fittingSize.height, 30, accuracy: 1, "\(name) SplitPrimaryActionButton height must be 30pt (GEOM-01)")
+        }
+    }
+
+    @MainActor
+    func testV24DualFrozenTableAlignmentSelectedPixelsAndContextMenu() throws {
+        _ = NSApplication.shared
+        let aqua = NSAppearance(named: .aqua)!
+        let pal = AppPalette(scheme: .light)
+
+        let cols = (0..<20).map { i in
+            SheetColumnSpec(index: i, title: i == 0 ? "受试者号" : "临床列\(i)", tooltip: "列\(i)", oid: "COL\(i)", isSensitive: false)
+        }
+        let rows = (0..<30).map { r in
+            let summary = CodingRowSummary(
+                id: "ae:\(r % 5)",
+                domain: .ae,
+                rawTerm: r % 5 == 0 ? "头痛" : "临床事件\(r)",
+                occurrenceCount: r % 5 == 0 ? 6 : 1,
+                sourceKind: .local,
+                reasonKind: .exact,
+                status: .matched,
+                risk: .ok,
+                source: "精确匹配",
+                llt: CodingName(MedDRATerm(code: 10_019_211, level: .llt, zh: "头痛", en: "Headache", parentPT: 10_019_211, primarySOC: 10_029_205, current: true)),
+                pt: CodingName(MedDRATerm(code: 10_019_211, level: .pt, zh: "头痛", en: "Headache", parentPT: 0, primarySOC: 10_029_205, current: true)),
+                soc: CodingName(MedDRATerm(code: 10_029_205, level: .soc, zh: "各类神经系统疾病", en: "Nervous system disorders", parentPT: 0, primarySOC: 10_029_205, current: true)),
+                sameNameCodes: [10_019_211],
+                samePTDuplicateCount: 1,
+                change: nil
+            )
+            return SheetRowHandle(
+                originalRowNumber: r + 2,
+                cells: (0..<20).map { c in c == 0 ? "S-\(String(format: "%03d", r + 1))" : "数值\(r)-\(c)" },
+                termIDs: [0: summary.id],
+                isException: r == 2,
+                coding: summary
+            )
+        }
+        let table = SheetTableModel(name: "AE 不良事件", order: 0, columns: cols, headerRows: [1], rows: rows)
+
+        let rep = DualFrozenCodingTableRepresentable(
+            table: table,
+            visibleRowIndices: Array(rows.indices),
+            tableRevision: 1,
+            filters: [],
+            sort: .original,
+            hiddenColumnIndices: [],
+            savedColumnWidths: [:],
+            occurrenceCountByTerm: ["ae:0": 6],
+            freezeCodingColumns: true,
+            expandCodingColumns: false,
+            compactRowDensity: false,
+            frozenPaneWidth: 400,
+            selectedOriginalRow: 4,
+            selectedOriginalRows: [],
+            scrollRequestNonce: nil,
+            scrollRequestRowNumber: nil,
+            pendingFilterPopoverColumnKey: nil,
+            language: .bilingual,
+            palette: pal,
+            isLocked: false,
+            onSelectRow: { _, _ in },
+            onMultiSelectRows: { _ in },
+            onClickLLT: { _, _ in },
+            onDoubleClickLLT: { _, _ in },
+            onCopyText: { _, _ in },
+            onCycleSort: { _ in },
+            onSetSort: { _, _ in },
+            onApplyFilter: { _, _ in },
+            onClearPendingFilterPopover: {},
+            onClearRowScrollRequest: {},
+            onFrozenWidthChange: { _ in },
+            onFreezeWidthReset: {},
+            onSaveColumnWidth: { _, _ in },
+            onFilterSameVerbatim: { _ in },
+            onLocateInUniqueView: { _ in },
+            onAcceptDisplayed: { _, _ in },
+            onRecodeRow: { _, _, _ in },
+            onRequestAI: { _ in },
+            onQueryRow: { _, _ in },
+            onIgnoreRow: { _, _ in },
+            onClearDecisionRow: { _, _ in },
+            onSaveDecision: { _ in },
+            onLocateInTree: { _ in }
+        )
+
+        let container = DualFrozenContainerView(frame: NSRect(x: 0, y: 0, width: 1148, height: 500))
+        container.appearance = aqua
+        let coord = rep.makeCoordinator()
+        coord.container = container
+        container.leftTableView.delegate = coord
+        container.leftTableView.dataSource = coord
+        container.leftTableView.coordinator = coord
+        container.rightTableView.delegate = coord
+        container.rightTableView.dataSource = coord
+        container.rightTableView.coordinator = coord
+        container.onEffectiveFrozenChanged = { _ in coord.reconfigureColumns() }
+        coord.applyAppearance(palette: pal)
+        coord.syncData(from: rep)
+
+        let win = NSWindow(
+            contentRect: container.frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        win.isReleasedWhenClosed = false
+        win.appearance = aqua
+        win.contentView = container
+        container.layoutSubtreeIfNeeded()
+        win.displayIfNeeded()
+        defer { win.close() }
+
+        XCTAssertEqual(container.leftTableView.rowHeight, 52, accuracy: 0.1)
+        XCTAssertEqual(container.rightTableView.rowHeight, 52, accuracy: 0.1)
+        XCTAssertEqual(container.leftHeaderView.frame.height, 32, accuracy: 0.5)
+        XCTAssertEqual(container.rightHeaderView.frame.height, 32, accuracy: 0.5)
+        XCTAssertTrue(container.effectiveFrozen)
+        XCTAssertFalse(container.leftScrollView.isHidden)
+
+        // Exact row 0 Y alignment between left frozen pane and right scrolling pane
+        let l0 = container.leftTableView.convert(container.leftTableView.rect(ofRow: 0), to: container)
+        let r0 = container.rightTableView.convert(container.rightTableView.rect(ofRow: 0), to: container)
+        XCTAssertEqual(l0.minY, r0.minY, accuracy: 0.5, "Row 0 must align between left & right panes (left=\(l0.minY), right=\(r0.minY))")
+        let lh = container.leftHeaderView.convert(container.leftHeaderView.bounds, to: container)
+        let rh = container.rightHeaderView.convert(container.rightHeaderView.bounds, to: container)
+        XCTAssertEqual(lh.minY, rh.minY, accuracy: 0.5, "Left and right header bars must align vertically (left=\(lh), right=\(rh))")
+        XCTAssertEqual(lh.maxY, rh.maxY, accuracy: 0.5, "Left and right header top edges must align (left=\(lh), right=\(rh))")
+        XCTAssertLessThanOrEqual(l0.maxY, lh.minY + 0.5, "Row 0 must sit below leftHeaderView without overlap (row0MaxY=\(l0.maxY), headerMinY=\(lh.minY))")
+
+        // Scroll to row 15 and re-verify alignment
+        container.rightTableView.scrollRowToVisible(15)
+        container.layoutSubtreeIfNeeded()
+        win.displayIfNeeded()
+        let l15 = container.leftTableView.convert(container.leftTableView.rect(ofRow: 15), to: container)
+        let r15 = container.rightTableView.convert(container.rightTableView.rect(ofRow: 15), to: container)
+        XCTAssertEqual(l15.minY, r15.minY, accuracy: 0.5, "Row 15 must align after scrolling (left=\(l15.minY), right=\(r15.minY))")
+
+        // Verify selection sync and MedDRATableRowView .normal interiorBackgroundStyle
+        container.leftTableView.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        XCTAssertEqual(container.rightTableView.selectedRowIndexes, IndexSet(integer: 2))
+        let drv = DualCodingRowView()
+        drv.isSelected = true
+        drv.isEmphasized = true
+        XCTAssertEqual(drv.interiorBackgroundStyle, .normal)
+
+        // Pixel test: ClinicalValueCellView renders dark glyphs inside selected emphasized row in Light Aqua
+        aqua.performAsCurrentDrawingAppearance {
+            let hostRow = DualCodingRowView(frame: NSRect(x: 0, y: 0, width: 180, height: 52))
+            hostRow.appearance = aqua
+            hostRow.palette = pal
+            hostRow.isSelected = true
+            hostRow.isEmphasized = true
+            let cell = ClinicalValueCellView(frame: hostRow.bounds)
+            cell.valueLabel.stringValue = "S-003 临床数值"
+            cell.valueLabel.textColor = pal.nsInkPrimary
+            hostRow.addSubview(cell)
+            let pwin = NSWindow(contentRect: hostRow.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
+            pwin.isReleasedWhenClosed = false
+            pwin.appearance = aqua
+            pwin.contentView = hostRow
+            hostRow.layoutSubtreeIfNeeded()
+            pwin.displayIfNeeded()
+            defer { pwin.close() }
+            guard let img = hostRow.bitmapImageRepForCachingDisplay(in: hostRow.bounds) else {
+                return XCTFail("Failed bitmap rep")
+            }
+            hostRow.cacheDisplay(in: hostRow.bounds, to: img)
+            var darkPixels = 0
+            for y in 0..<img.pixelsHigh {
+                for x in 0..<img.pixelsWide {
+                    guard let c = img.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    let lum = 0.2126 * linearize(c.redComponent) + 0.7152 * linearize(c.greenComponent) + 0.0722 * linearize(c.blueComponent)
+                    if lum < 0.35 { darkPixels += 1 }
+                }
+            }
+            XCTAssertGreaterThanOrEqual(darkPixels, 15, "ClinicalValueCellView must render dark glyphs when selected in Light Aqua (got \(darkPixels))")
+        }
+
+        // Narrow window auto-degradation (<640pt) and restore (>=640pt)
+        container.frame = NSRect(x: 0, y: 0, width: 580, height: 500)
+        container.layoutSubtreeIfNeeded()
+        XCTAssertFalse(container.effectiveFrozen)
+        XCTAssertTrue(container.leftScrollView.isHidden)
+
+        container.frame = NSRect(x: 0, y: 0, width: 1148, height: 500)
+        container.layoutSubtreeIfNeeded()
+        XCTAssertTrue(container.effectiveFrozen)
+        XCTAssertFalse(container.leftScrollView.isHidden)
+
+        // Raw clinical cell right-click menu: autoenablesItems == false, quick filter + copy cell at top, locked disables actions
+        let rawColIdx: Int = try XCTUnwrap(container.rightTableView.tableColumns.firstIndex(where: { $0.identifier.rawValue == "raw.0" }))
+        container.rightTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let menu: NSMenu = try XCTUnwrap(coord.buildContextMenu(forVisibleRow: 0, clickedTable: container.rightTableView, clickedColumnIndex: rawColIdx))
+        menu.update()
+        XCTAssertFalse(menu.autoenablesItems)
+        XCTAssertTrue(menu.items[0].title.hasPrefix("仅筛选「受试者号」为『"))
+        XCTAssertEqual(menu.items[1].title, "复制此单元格内容")
+
+        let lockedRep = DualFrozenCodingTableRepresentable(
+            table: table, visibleRowIndices: Array(rows.indices), tableRevision: 1,
+            filters: [], sort: .original, hiddenColumnIndices: [], savedColumnWidths: [:],
+            occurrenceCountByTerm: ["ae:0": 6], freezeCodingColumns: true, expandCodingColumns: false,
+            compactRowDensity: false, frozenPaneWidth: 400, selectedOriginalRow: 2, selectedOriginalRows: [],
+            scrollRequestNonce: nil, scrollRequestRowNumber: nil, pendingFilterPopoverColumnKey: nil,
+            language: .bilingual, palette: pal, isLocked: true,
+            onSelectRow: { _, _ in }, onMultiSelectRows: { _ in }, onClickLLT: { _, _ in }, onDoubleClickLLT: { _, _ in },
+            onCopyText: { _, _ in }, onCycleSort: { _ in }, onSetSort: { _, _ in }, onApplyFilter: { _, _ in },
+            onClearPendingFilterPopover: {}, onClearRowScrollRequest: {}, onFrozenWidthChange: { _ in },
+            onFreezeWidthReset: {}, onSaveColumnWidth: { _, _ in }, onFilterSameVerbatim: { _ in },
+            onLocateInUniqueView: { _ in }, onAcceptDisplayed: { _, _ in }, onRecodeRow: { _, _, _ in },
+            onRequestAI: { _ in }, onQueryRow: { _, _ in }, onIgnoreRow: { _, _ in },
+            onClearDecisionRow: { _, _ in }, onSaveDecision: { _ in }, onLocateInTree: { _ in }
+        )
+        coord.parent = lockedRep
+        let lockedMenu: NSMenu = try XCTUnwrap(coord.buildContextMenu(forVisibleRow: 0, clickedTable: container.rightTableView, clickedColumnIndex: rawColIdx))
+        lockedMenu.update()
+        XCTAssertFalse(lockedMenu.autoenablesItems)
+        let modItem: NSMenuItem = try XCTUnwrap(lockedMenu.items.first(where: { $0.title.hasPrefix("修改编码") }))
+        XCTAssertFalse(modItem.isEnabled)
+        let queryItem: NSMenuItem = try XCTUnwrap(lockedMenu.items.first(where: { $0.title.hasPrefix("标记待质疑") }))
+        XCTAssertFalse(queryItem.isEnabled)
+    }
 }

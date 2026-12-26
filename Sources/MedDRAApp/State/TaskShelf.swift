@@ -279,12 +279,16 @@ extension AppState {
     else { throw CodingError.superseded }
     let client = aiClient
     let generation = coding.suggestionGeneration
+    let startedAt = Date()
+    coding.aiBatchStartedAt = startedAt
+    coding.lastAIBatchElapsedSeconds = nil
     coding.isSuggesting = true
     coding.supplementingAI = true
     defer {
       if generation == coding.suggestionGeneration {
         coding.isSuggesting = false
         coding.supplementingAI = false
+        coding.aiBatchStartedAt = nil
         coding.suggestionProgress = nil
         coding.supplementTask = nil
       }
@@ -302,6 +306,7 @@ extension AppState {
     guard coding.session === session, generation == coding.suggestionGeneration,
       activeReader === reader
     else { throw CodingError.superseded }
+    coding.lastAIBatchElapsedSeconds = coding.aiBatchProgress?.elapsedSeconds ?? Date().timeIntervalSince(startedAt)
     await coding.refreshTables()
     lastAIBatch = result
     showToast(result.message, severity: result.failed == 0 ? .ok : .p2)

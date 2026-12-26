@@ -50,12 +50,14 @@ struct CodingTableRepresentable: NSViewRepresentable {
     let language: TermLanguage
     let palette: AppPalette
     let isLocked: Bool
+    var exceptionCountsByTermID: [String: Int] = [:]
     let canInheritRow: (String) -> Bool
 
     let onSelectRow: (String) -> Void
     let onMultiSelectChange: (Set<String>) -> Void
     let onClickLLT: (String) -> Void
     let onDoubleClickLLT: (String) -> Void
+    var onClickOccurrenceBadge: ((CodingRowSummary) -> Void)? = nil
     let onCopyCode: (UInt32) -> Void
     let onCopyRaw: (String) -> Void
     let onCopyVerbatimAndCoding: (CodingRowSummary) -> Void
@@ -355,27 +357,43 @@ struct CodingTableRepresentable: NSViewRepresentable {
 
     private final class VerbatimCellView: NSTableCellView {
         let titleLabel = NSTextField(labelWithString: "")
+        let countPill = TablePillButton()
         let subLabel = NSTextField(labelWithString: "")
+        var onClickCount: (() -> Void)?
         override init(frame: NSRect) {
             super.init(frame: frame)
             titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
             titleLabel.lineBreakMode = .byTruncatingTail
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
+            titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            countPill.translatesAutoresizingMaskIntoConstraints = false
+            countPill.target = self
+            countPill.action = #selector(countTapped)
+            countPill.setContentHuggingPriority(.required, for: .horizontal)
+            countPill.setContentCompressionResistancePriority(.required, for: .horizontal)
+
             subLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
             subLabel.lineBreakMode = .byTruncatingTail
             subLabel.translatesAutoresizingMaskIntoConstraints = false
+
             addSubview(titleLabel)
+            addSubview(countPill)
             addSubview(subLabel)
             NSLayoutConstraint.activate([
                 titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-                titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+                titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: countPill.leadingAnchor, constant: -6),
                 titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+                countPill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+                countPill.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+                countPill.heightAnchor.constraint(equalToConstant: 18),
                 subLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-                subLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+                subLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
                 subLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2)
             ])
         }
         required init?(coder: NSCoder) { fatalError() }
+        @objc private func countTapped() { onClickCount?() }
     }
 
     final class LLTCellView: NSTableCellView {
@@ -706,15 +724,33 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 v.identifier = id
                 v.titleLabel.stringValue = item.rawTerm
                 v.titleLabel.textColor = pal.nsInkPrimary
+                if item.occurrenceCount > 1, parent.onClickOccurrenceBadge != nil {
+                    v.countPill.isHidden = false
+                    v.countPill.configure(
+                        title: "×\(item.occurrenceCount)",
+                        font: .monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
+                        palette: pal,
+                        style: .codeChip
+                    )
+                    v.countPill.toolTip = "查看这 \(item.occurrenceCount) 条原始临床记录"
+                    v.onClickCount = { [weak self] in self?.parent.onClickOccurrenceBadge?(item) }
+                } else {
+                    v.countPill.isHidden = true
+                    v.onClickCount = nil
+                }
                 var parts = [item.domain.shortBadge]
-                if item.occurrenceCount > 1 {
+                if item.occurrenceCount > 1 && parent.onClickOccurrenceBadge == nil {
                     parts.append("\(item.occurrenceCount) 处")
+                }
+                let excCount = parent.exceptionCountsByTermID[item.id] ?? 0
+                if excCount > 0 {
+                    parts.append("含 \(excCount) 条特例")
                 }
                 if let change = item.change {
                     parts.append(change.compactBadgeZh)
                 }
                 v.subLabel.stringValue = parts.joined(separator: " · ")
-                v.subLabel.textColor = item.change == .dictionaryConflict ? pal.nsSemantic(.p0).fg : subColor
+                v.subLabel.textColor = item.change == .dictionaryConflict ? pal.nsSemantic(.p0).fg : (excCount > 0 ? pal.nsTextAccentHover : subColor)
                 return v
 
             case "llt":

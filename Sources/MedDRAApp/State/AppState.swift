@@ -830,6 +830,7 @@ final class CodingState {
             sheetTables = []; uniqueRows = []; selectedSheetName = nil; aiBatchProgress = nil
             targetColumns = [:]; tableRevision = 0; tableFilters = [:]; tableSort = [:]
             showUniqueTerms = false; expandCodingColumns = false
+            resetV24ViewState()
             cancelPendingWrites()
             rowSummaries = []
             allRowModels = []
@@ -849,22 +850,248 @@ final class CodingState {
     private(set) var sheetTables = [SheetTableModel]()
     private(set) var uniqueRows = [CodingRowSummary]()
     private(set) var tableRevision: UInt64 = 0
+    // v2.4 UI state (per-session, zero persistence of patient data)
+    var triageFilter: CodingTriageFilter = .all
+    var uniqueSheetScope: String? = nil
+    var freezeCodingColumns: Bool = true
+    var compactRowDensity: Bool = false
+    var frozenPaneWidth: CGFloat = 400
+    var hiddenColumnsBySheet = [String: Set<Int>]()
+    var columnWidthsBySheet = [String: [String: CGFloat]]()
+    var scrollOriginBySheet = [String: CGPoint]()
+    var selectedOriginalRowBySheet = [String: Int]()
+    var selectedOriginalRowsBySheet = [String: Set<Int>]()
+    var rowScrollRequest: (sheetName: String, originalRowNumber: Int, nonce: UUID)? = nil
+    var drilldownReturnState: (fromUniqueSheet: String?, termID: String, sheetName: String, rawTerm: String)? = nil
+    var pendingFilterPopoverColumnKey: String? = nil
+    var aiEligibleUniqueCount: Int = 0
+    var aiBatchStartedAt: Date? = nil
+    var lastAIBatchElapsedSeconds: Double? = nil
+    var showClinicalExcelExportSheet: Bool = false
+    var clinicalExcelExportReceipt: ExcelExportReceipt? = nil
+    var canUndoRowOverride: Bool = false
+    private(set) var exceptionCountByTermID = [String: Int]()
+    private(set) var exceptionCountBySheetTerm = [String: [String: Int]]()
+    private(set) var occurrenceCountBySheetTerm = [String: [String: Int]]()
+    private(set) var sheetUniqueRows = [String: [CodingRowSummary]]()
+    var hasOriginalWorkbookForExcel: Bool { !sheetTables.isEmpty }
+    var totalOriginalRowCount: Int { sheetTables.reduce(0) { $0 + $1.rows.count } }
+
     @ObservationIgnored private var tableRefresh:Task<Void,Never>?
     var selectedTable: SheetTableModel? { sheetTables.first { $0.sheetName == selectedSheetName } }
     var triageCounts: [CodingTriageBucket:Int] {
-        let rows = showUniqueTerms ? uniqueRows : (selectedTable?.rows.compactMap(\.coding) ?? [])
-        return Dictionary(grouping:rows,by: \.triage).mapValues(\.count)
+        triageCountsForCurrentScope()
+    }
+    func triageCountsForCurrentScope() -> [CodingTriageBucket: Int] {
+        let rows: [CodingRowSummary]
+        if showUniqueTerms {
+            if let sheet = uniqueSheetScope, let scoped = sheetUniqueRows[sheet] {
+                rows = scoped
+            } else {
+                rows = uniqueRows
+            }
+        } else {
+            rows = selectedTable?.rows.compactMap(\.coding) ?? []
+        }
+        return Dictionary(grouping: rows, by: \.triage).mapValues(\.count)
+    }
+    func activeUniqueRows() -> [CodingRowSummary] {
+        if let sheet = uniqueSheetScope, let scoped = sheetUniqueRows[sheet] {
+            return scoped
+        }
+        return uniqueRows
+    }
+    func filteredUniqueRows() -> [CodingRowSummary] {
+        let base = activeUniqueRows()
+        let q = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        let buckets = triageFilter.buckets
+        return base.filter { row in
+            if !buckets.isEmpty && !buckets.contains(row.triage) { return false }
+            if !q.isEmpty {
+                let hitRaw = row.rawTerm.localizedCaseInsensitiveContains(q)
+                let hitDomain = row.domain.rawValue.localizedCaseInsensitiveContains(q)
+                let hitCode = [row.llt?.code, row.pt?.code, row.soc?.code].compactMap { $0 }.contains { String($0).contains(q) }
+                let hitName = [row.llt, row.pt, row.soc].compactMap { $0 }.contains {
+                    $0.primary.localizedCaseInsensitiveContains(q) || $0.secondary.localizedCaseInsensitiveContains(q)
+                }
+                let hitSource = row.source.localizedCaseInsensitiveContains(q)
+                if !(hitRaw || hitDomain || hitCode || hitName || hitSource) { return false }
+            }
+            return true
+        }
+    }
+    func filters(for sheetName: String) -> [ColumnFilterSpec] {
+        tableFilters[sheetName] ?? []
+    }
+    func setFilter(_ spec: ColumnFilterSpec?, forColumn columnKey: String, in sheetName: String) {
+        var list = (tableFilters[sheetName] ?? []).filter { $0.columnKey != columnKey }
+        if let spec {
+            let hasValues = !spec.selectedValues.isEmpty
+            let hasText = !(spec.containsText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            if hasValues || hasText {
+                list.append(spec)
+            }
+        }
+        tableFilters[sheetName] = list.isEmpty ? nil : list
+    }
+    func clearAllColumnFilters(in sheetName: String) {
+        tableFilters[sheetName] = nil
+        tableSort[sheetName] = nil
+        if let dd = drilldownReturnState, dd.sheetName == sheetName {
+            drilldownReturnState = nil
+        }
+    }
+    func sort(for sheetName: String) -> SheetSort {
+        tableSort[sheetName] ?? .original
+    }
+    func setSort(_ sort: SheetSort, in sheetName: String) {
+        if case .original = sort {
+            tableSort[sheetName] = nil
+        } else {
+            tableSort[sheetName] = sort
+        }
+    }
+    func cycleSort(columnKey: String, in sheetName: String) {
+        let current = sort(for: sheetName)
+        switch current {
+        case .ascending(let k) where k == columnKey:
+            setSort(.descending(columnKey), in: sheetName)
+        case .descending(let k) where k == columnKey:
+            setSort(.original, in: sheetName)
+        default:
+            setSort(.ascending(columnKey), in: sheetName)
+        }
+    }
+    func drillDownToRowView(termID: String, rawTerm: String, preferredSheet: String? = nil) {
+        let targetSheet = preferredSheet
+            ?? uniqueSheetScope
+            ?? sheetTables.first(where: { sheet in sheet.rows.contains { $0.coding?.id == termID || $0.termIDs.values.contains(termID) } })?.sheetName
+            ?? selectedSheetName
+        guard let targetSheet else { return }
+        drilldownReturnState = (fromUniqueSheet: uniqueSheetScope, termID: termID, sheetName: targetSheet, rawTerm: rawTerm)
+        selectedSheetName = targetSheet
+        showUniqueTerms = false
+        triageFilter = .all
+        setFilter(ColumnFilterSpec(columnKey: "term", selectedValues: [rawTerm]), forColumn: "term", in: targetSheet)
+        setSort(.original, in: targetSheet)
+    }
+    func returnToUniqueViewFromDrilldown() {
+        guard let dd = drilldownReturnState else { return }
+        let existing = filters(for: dd.sheetName).first(where: { $0.columnKey == "term" })
+        if existing?.selectedValues == [dd.rawTerm] {
+            setFilter(nil, forColumn: "term", in: dd.sheetName)
+        }
+        uniqueSheetScope = dd.fromUniqueSheet
+        showUniqueTerms = true
+        selectedTermID = dd.termID
+        pendingScrollRowID = dd.termID
+        drilldownReturnState = nil
+    }
+    func locateTermInUniqueView(termID: String) {
+        drilldownReturnState = nil
+        uniqueSheetScope = selectedSheetName
+        showUniqueTerms = true
+        triageFilter = .all
+        selectedTermID = termID
+        pendingScrollRowID = termID
+    }
+    func makeRowScopeContext(termID: String, sheetName: String, originalRowNumber: Int, isCurrentRowException: Bool) -> RecodeRowScopeContext {
+        let count = occurrenceCountBySheetTerm[sheetName]?[termID]
+            ?? selectedTable?.rows.filter { $0.coding?.id == termID }.count
+            ?? 1
+        let excCount = exceptionCountBySheetTerm[sheetName]?[termID] ?? 0
+        return RecodeRowScopeContext(
+            sheetName: sheetName,
+            originalRowNumber: originalRowNumber,
+            matchingCountInSheet: max(1, count),
+            existingExceptionCount: excCount,
+            isCurrentRowException: isCurrentRowException,
+            affectedSheetsSummary: nil
+        )
+    }
+    func makeUniqueScopeContext(termID: String) -> RecodeRowScopeContext? {
+        var parts = [String]()
+        var totalRows = 0
+        var totalExc = 0
+        for sheet in sheetTables {
+            let cnt = occurrenceCountBySheetTerm[sheet.sheetName]?[termID] ?? 0
+            if cnt > 0 {
+                parts.append("\(sheet.sheetName)（\(cnt) 行）")
+                totalRows += cnt
+                totalExc += exceptionCountBySheetTerm[sheet.sheetName]?[termID] ?? 0
+            }
+        }
+        guard !parts.isEmpty else { return nil }
+        let firstSheet = sheetTables.first { (occurrenceCountBySheetTerm[$0.sheetName]?[termID] ?? 0) > 0 }?.sheetName ?? ""
+        let excNote = totalExc > 0 ? "，含 \(totalExc) 条单行特例" : ""
+        let summary = "涉及 \(parts.joined(separator: "、"))，共 \(totalRows) 行\(excNote)"
+        return RecodeRowScopeContext(
+            sheetName: firstSheet,
+            originalRowNumber: 0,
+            matchingCountInSheet: totalRows,
+            existingExceptionCount: totalExc,
+            isCurrentRowException: false,
+            affectedSheetsSummary: summary
+        )
+    }
+    private func resetV24ViewState() {
+        triageFilter = .all
+        uniqueSheetScope = nil
+        hiddenColumnsBySheet = [:]
+        columnWidthsBySheet = [:]
+        scrollOriginBySheet = [:]
+        selectedOriginalRowBySheet = [:]
+        selectedOriginalRowsBySheet = [:]
+        rowScrollRequest = nil
+        drilldownReturnState = nil
+        pendingFilterPopoverColumnKey = nil
+        aiEligibleUniqueCount = 0
+        aiBatchStartedAt = nil
+        lastAIBatchElapsedSeconds = nil
+        showClinicalExcelExportSheet = false
+        clinicalExcelExportReceipt = nil
+        canUndoRowOverride = false
+        exceptionCountByTermID = [:]
+        exceptionCountBySheetTerm = [:]
+        occurrenceCountBySheetTerm = [:]
+        sheetUniqueRows = [:]
     }
     func refreshTables() async {
         guard let session else { return }
         let targets = targetColumns
-        let snapshot = await session.tableSnapshot(targetColumns:targets)
+        let snapshot = await session.tableSnapshot(targetColumns: targets)
+        let eligibleCount = await session.aiEligibleIDs.count
+        let effective = await session.effectiveOccurrenceSnapshot(scope: .all)
+        var perSheetUnique = [String: [CodingRowSummary]]()
+        for table in snapshot.tables {
+            perSheetUnique[table.sheetName] = await session.uniqueRows(sheetName: table.sheetName)
+        }
         guard !Task.isCancelled, self.session === session, targets == targetColumns,
               snapshot.revision >= tableRevision else { return }
         tableRevision = snapshot.revision
         sheetTables = snapshot.tables
         uniqueRows = snapshot.unique
+        sheetUniqueRows = perSheetUnique
+        aiEligibleUniqueCount = eligibleCount
+
+        var excByTerm = [String: Int]()
+        var excBySheetTerm = [String: [String: Int]]()
+        var occBySheetTerm = [String: [String: Int]]()
+        for item in effective {
+            let termID = item.row.id
+            let sheet = item.occurrence.sheet
+            occBySheetTerm[sheet, default: [:]][termID, default: 0] += 1
+            if item.isException {
+                excByTerm[termID, default: 0] += 1
+                excBySheetTerm[sheet, default: [:]][termID, default: 0] += 1
+            }
+        }
+        exceptionCountByTermID = excByTerm
+        exceptionCountBySheetTerm = excBySheetTerm
+        occurrenceCountBySheetTerm = occBySheetTerm
+
         if selectedTable == nil { selectedSheetName = sheetTables.first?.sheetName }
+        if sheetTables.isEmpty { showUniqueTerms = true }
     }
     func scheduleTableRefresh() {
         tableRefresh?.cancel()
@@ -1261,6 +1488,7 @@ final class CodingState {
         lastBatchResult = nil
         inspectorOwnerTermID = nil
         inspectorIsExplicitCandidate = false
+        resetV24ViewState()
         onContextChanged?()
     }
 
@@ -1772,7 +2000,7 @@ final class AppState {
     var auditError: String? = nil
     var showAuditExportSheet: Bool = false
     @ObservationIgnored var sessionSourceURLs: [UUID: URL] = [:]
-    var pendingColdLoadPrompt: (revision: UInt64, message: String, retry: () -> Void)? = nil
+    var pendingColdLoadPrompt: (revision: UInt64, title: String, confirmLabel: String, message: String, retry: () -> Void)? = nil
 
     // Decision Library revision trigger
     var decisionRevision: UInt64 = 0
@@ -1833,9 +2061,14 @@ final class AppState {
     }
     func handleColdLoadConfirmation(retry: @escaping () -> Void) {
         let bound = coding.session, auditSession = audit
+        let isMedicalWake = currentAIPreset.model == "lingsante"
         pendingColdLoadPrompt = (
             revision: aiConfigRevision,
-            message: currentAIPreset.model == "lingsante" ? "需要唤醒独立节点，预计约 5 秒，是否继续？" : "切换模型可能需要 1–3 分钟，可能暂时替换 Spark 主力模型，是否继续？",
+            title: isMedicalWake ? "确认唤醒医疗多模态模型？" : "确认切换模型？",
+            confirmLabel: isMedicalWake ? "继续唤醒并执行" : "继续切换并执行",
+            message: isMedicalWake
+                ? "将唤醒独立医疗多模态模型（约 5 秒），不影响主力模型，是否继续？"
+                : "切换模型约需 1–3 分钟，将暂时替换 Spark 主力模型，是否继续？",
             retry: { [weak self] in
                 guard let self, self.coding.session === bound, self.audit === auditSession else { return }
                 self.aiClient.withConfirmedLoad(retry)
@@ -1927,7 +2160,7 @@ final class AppState {
         activeRootSheet != nil || coding.showColumnMapper ||
         coding.recodeTarget != nil || quickRecodeTarget != nil || auditRecodeTarget != nil ||
         coding.showBatchAcceptSheet || coding.showBatchNoteSheet ||
-        coding.showExportSummarySheet || coding.showTermMatchInheritSheet || coding.draftMismatch != nil
+        coding.showExportSummarySheet || coding.showClinicalExcelExportSheet || coding.showTermMatchInheritSheet || coding.draftMismatch != nil
     }
 
     init(prefsStore: PreferencesStore = PreferencesStore(), cache: URL? = nil, credentialResolver:CredentialResolver? = nil, decisionStore: DecisionStore? = nil) {
@@ -2030,6 +2263,8 @@ final class AppState {
         coding.showBatchAcceptSheet = false
         coding.showBatchNoteSheet = false
         coding.showExportSummarySheet = false
+        coding.showClinicalExcelExportSheet = false
+        coding.clinicalExcelExportReceipt = nil
         coding.showTermMatchInheritSheet = false
         coding.inheritConfirmScope = .allEligible
         coding.draftMismatch = nil
@@ -2593,6 +2828,10 @@ final class AppState {
     }
 
     func navigateBack() {
+        if activeTab == .coding, coding.drilldownReturnState != nil {
+            coding.returnToUniqueViewFromDrilldown()
+            return
+        }
         guard let target = navigationBackStack.popLast() else { return }
         navigationForwardStack.append(captureCurrentContext())
         restoreContext(target)
@@ -3884,13 +4123,23 @@ final class AppState {
                 await self.coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: true, currentIdentity: { [weak self] in self?.activeIdentity })
                 guard self.coding.suggestionGeneration == run, self.coding.session === session else { return }
                 if self.aiClient.enabled {
+                    let startedAt = Date()
+                    self.coding.aiBatchStartedAt = startedAt
+                    self.coding.lastAIBatchElapsedSeconds = nil
                     self.coding.supplementingAI = true
-                    defer { if self.coding.suggestionGeneration == run { self.coding.supplementingAI = false } }
+                    defer {
+                        if self.coding.suggestionGeneration == run {
+                            self.coding.supplementingAI = false
+                            self.coding.aiBatchStartedAt = nil
+                        }
+                    }
                     let batch = try await session.supplementAI(self.aiClient,onBatch: { [weak self] deltas,progress in
                         guard let self, self.coding.suggestionGeneration == run,
                               self.coding.session === session, self.activeReader === reader else { return }
                         self.coding.applyBatch(deltas,progress,reader:reader)
                     })
+                    let elapsed = self.coding.aiBatchProgress?.elapsedSeconds ?? Date().timeIntervalSince(startedAt)
+                    self.coding.lastAIBatchElapsedSeconds = elapsed
                     await self.coding.refreshTables()
                     guard self.coding.suggestionGeneration == run else { return }
                     self.lastAIBatch = batch
@@ -4627,12 +4876,22 @@ final class AppState {
                 } catch { showToast(error.localizedDescription,severity:.p1) }
             }
         case "e":
+            let scopeCtx: RecodeRowScopeContext? = {
+                if !coding.showUniqueTerms,
+                   let sheet = coding.selectedSheetName,
+                   let rowNum = coding.selectedOriginalRowBySheet[sheet] {
+                    let isExc = coding.selectedTable?.rows.first(where: { $0.originalRowNumber == rowNum })?.isException ?? false
+                    return coding.makeRowScopeContext(termID: model.id, sheetName: sheet, originalRowNumber: rowNum, isCurrentRowException: isExc)
+                }
+                return coding.makeUniqueScopeContext(termID: model.id)
+            }()
             coding.recodeTarget = RecodeTarget(
                 termID: model.id,
                 rawTerm: model.rawTerm,
                 codingType: model.codingType,
                 decision: model.decision,
-                suggestion: model.suggestion
+                suggestion: model.suggestion,
+                rowScopeContext: scopeCtx
             )
         case "r":
             Task {
@@ -4695,17 +4954,53 @@ extension AppState {
         auditSourceFilename = coding.sourceFilename
     }
     func applyRowDecision(termID:String,input:DecisionInput,scope:RowOverrideScope? = nil) async throws {
-        guard let session = coding.session, let sheet = coding.selectedSheetName, !isCodingLocked else { throw CodingError.superseded }
-        let target = scope ?? .allMatchingInSheet(sheetName:sheet,termID:termID)
+        guard let session = coding.session, !isCodingLocked else { throw CodingError.superseded }
+        let target: RowOverrideScope
+        if let scope {
+            target = scope
+        } else if let sheet = coding.selectedSheetName {
+            target = .allMatchingInSheet(sheetName: sheet, termID: termID)
+        } else {
+            throw CodingError.superseded
+        }
         try await session.applyDecision(termID:termID,input:input,scope:target,expectedRevision:coding.tableRevision)
         guard coding.session === session else { return }
         coding.hasUnsavedHumanEdits = true
+        coding.humanEditRevision &+= 1
+        coding.canUndoRowOverride = true
         await coding.refreshTables()
     }
     func undoRowOverride() async throws {
         guard let session = coding.session, !isCodingLocked else { throw CodingError.superseded }
         try await session.undoRowOverride()
+        coding.humanEditRevision &+= 1
         await coding.refreshTables()
+    }
+    func bindOriginalFile() {
+        guard coding.session != nil, !isCodingLocked else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [
+            UTType(filenameExtension: "xlsx") ?? .data,
+            .commaSeparatedText,
+            .tabSeparatedText
+        ]
+        panel.title = "重新关联原 Excel / CSV 文件"
+        panel.message = "请选择与保存草稿时完全相同的原始文件，系统将校验文件指纹与列位置。"
+        panel.prompt = "关联原文件"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            do {
+                try await bindOriginal(url: url)
+                coding.lastListingURL = url
+                coding.showUniqueTerms = false
+                showToast("已成功关联原文件，现可查看全列原表并导出纯临床 Excel", severity: .ok)
+            } catch {
+                showToast(error.localizedDescription, severity: .p1)
+            }
+        }
     }
     func bindOriginal(url:URL) async throws {
         guard let session = coding.session, !isCodingLocked else { throw CodingError.superseded }

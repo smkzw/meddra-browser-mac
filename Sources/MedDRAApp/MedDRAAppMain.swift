@@ -81,7 +81,7 @@ struct MedDRAAppMain: App {
                     appState.navigateBack()
                 }
                 .keyboardShortcut("[", modifiers: .command)
-                .disabled(appState.navigationBackStack.isEmpty)
+                .disabled(appState.navigationBackStack.isEmpty && !(appState.activeTab == .coding && appState.coding.drilldownReturnState != nil))
 
                 Button("前进") {
                     appState.navigateForward()

@@ -690,6 +690,99 @@ struct PrimaryActionButton: View {
     }
 }
 
+/// Unified GEOM-02 split amber primary CTA (single rounded container, 1pt translucent separator, zero corner clash).
+struct SplitPrimaryActionButton<MenuContent: View>: View {
+    @Environment(\.palette) private var palette
+    @Environment(\.isEnabled) private var envIsEnabled
+    @State private var hoveringMain = false
+    @State private var hoveringDrop = false
+
+    let title: String
+    var icon: String? = nil
+    var form: Bool = false
+    var isEnabled: Bool = true
+    let action: () -> Void
+    @ViewBuilder let menuContent: () -> MenuContent
+
+    var body: some View {
+        let effectiveEnabled = isEnabled && envIsEnabled
+        let height = form ? AppPalette.formControlHeight : AppPalette.toolbarControlHeight
+        let radius = form ? AppPalette.formControlRadius : AppPalette.toolbarControlRadius
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+
+        HStack(spacing: 0) {
+            Button {
+                guard effectiveEnabled else { return }
+                action()
+            } label: {
+                HStack(spacing: 5) {
+                    if let icon {
+                        Image(systemName: icon)
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    Text(title)
+                        .font(form ? AppPalette.bodyFont(weight: .semibold) : AppPalette.compactFont(weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(effectiveEnabled ? palette.onPrimary : palette.primaryDisabledFg)
+                .padding(.leading, 12)
+                .padding(.trailing, 10)
+                .frame(height: height)
+                .background(effectiveEnabled && hoveringMain ? palette.primaryHover : Color.clear)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(NonDimmingPlainButtonStyle())
+            .disabled(!effectiveEnabled)
+            .onHover { hoveringMain = $0 }
+
+            Rectangle()
+                .fill(effectiveEnabled ? palette.onPrimary.opacity(0.22) : palette.primaryDisabledBorder)
+                .frame(width: 1, height: height - 10)
+
+            CleanDropdownButton {
+                menuContent()
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(effectiveEnabled ? palette.onPrimary : palette.primaryDisabledFg)
+                    .frame(width: 26, height: height)
+                    .background(effectiveEnabled && hoveringDrop ? palette.primaryHover : Color.clear)
+                    .contentShape(Rectangle())
+            }
+            .disabled(!effectiveEnabled)
+            .onHover { hoveringDrop = $0 }
+        }
+        .frame(height: height)
+        .background {
+            if effectiveEnabled {
+                shape.fill(
+                    LinearGradient(
+                        colors: [palette.primaryGradientStart, palette.primaryGradientEnd],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            } else {
+                shape.fill(palette.primaryDisabledBg)
+            }
+        }
+        .clipShape(shape)
+        .overlay(
+            shape.strokeBorder(
+                effectiveEnabled ? Color.white.opacity(palette.isDark ? 0.20 : 0.24) : palette.primaryDisabledBorder,
+                lineWidth: 0.75
+            )
+        )
+        .shadow(
+            color: effectiveEnabled ? palette.primary.opacity((hoveringMain || hoveringDrop) ? 0.28 : 0.16) : .clear,
+            radius: (hoveringMain || hoveringDrop) ? 6 : 3,
+            x: 0,
+            y: 1.5
+        )
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
 struct SecondaryActionButton: View {
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var envIsEnabled

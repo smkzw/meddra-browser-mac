@@ -133,16 +133,16 @@ struct RootWindowView: View {
             .sheetToastOverlay(appState: appState)
         }
         .alert(
-            "需要确认加载模型",
+            appState.pendingColdLoadPrompt?.title ?? "确认切换模型？",
             isPresented: Binding(
                 get: { appState.pendingColdLoadPrompt != nil },
                 set: { if !$0 { appState.pendingColdLoadPrompt = nil } }
             )
         ) {
             Button("取消", role: .cancel) { appState.pendingColdLoadPrompt = nil }
-            Button("继续加载并执行") { appState.confirmPendingColdLoad() }
+            Button(appState.pendingColdLoadPrompt?.confirmLabel ?? "继续切换并执行") { appState.confirmPendingColdLoad() }
         } message: {
-            Text(appState.pendingColdLoadPrompt?.message ?? "实发测试或切换模型可能需要 1–3 分钟，可能暂时替换 Spark 主力模型，是否继续？")
+            Text(appState.pendingColdLoadPrompt?.message ?? "切换模型约需 1–3 分钟，将暂时替换 Spark 主力模型，是否继续？")
         }
         .onChange(of: appState.isSwitchingRelease, initial: true) { _, switching in
             switchDebounceTask?.cancel()

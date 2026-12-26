@@ -23,6 +23,8 @@ struct RecodeSheet: View {
     @State private var suppressNextQueryChange: Bool = false
     @State private var isCompound: Bool = false
     @State private var isSaving: Bool = false
+    @State private var applySingleRowOnly: Bool = false
+    @State private var overwriteExistingExceptions: Bool = false
     @FocusState private var queryFocused: Bool
 
     private var blocksAutoSelect: Bool {
@@ -268,6 +270,45 @@ struct RecodeSheet: View {
                             .foregroundStyle(palette.inkMuted)
                     }
 
+                    if let ctx = target.rowScopeContext, let summary = ctx.affectedSheetsSummary {
+                        HStack(spacing: 6) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(palette.textAccent)
+                            Text(summary)
+                                .font(AppPalette.microFont(weight: .medium))
+                                .foregroundStyle(palette.inkBody)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous))
+                    } else if let ctx = target.rowScopeContext, ctx.matchingCountInSheet > 1, ctx.originalRowNumber > 0 {
+                        VStack(alignment: .leading, spacing: 6) {
+                            RefinedSegmentedControl(
+                                items: [
+                                    SegmentedItem(value: false, title: "同步应用到本表全部 \(ctx.matchingCountInSheet) 条相同原话"),
+                                    SegmentedItem(value: true, title: "仅修改当前行（第 \(ctx.originalRowNumber) 行特例）")
+                                ],
+                                selection: $applySingleRowOnly,
+                                height: AppPalette.formControlHeight,
+                                outerRadius: AppPalette.formControlRadius
+                            )
+                            if !applySingleRowOnly && ctx.existingExceptionCount > 0 {
+                                HStack(spacing: 10) {
+                                    Text("将保留已有的 \(ctx.existingExceptionCount) 条单行特例，仅更新其余 \(max(0, ctx.matchingCountInSheet - ctx.existingExceptionCount)) 条")
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.inkMuted)
+                                    Spacer()
+                                    Toggle("连同特例一并重置", isOn: $overwriteExistingExceptions)
+                                        .toggleStyle(.checkbox)
+                                        .font(AppPalette.microFont(weight: .medium))
+                                        .foregroundStyle(palette.inkBody)
+                                }
+                            }
+                        }
+                    }
+
                     Text(isCompound ? "修改说明（复合事件单编必填）：" : "修改说明（选填）：")
                         .font(AppPalette.compactFont(weight: .medium))
                         .foregroundStyle(isCompound ? palette.semantic(.p0).fg : palette.inkBody)
@@ -353,6 +394,29 @@ struct RecodeSheet: View {
             let ok: Bool
             if let override = target.onSaveOverride {
                 ok = await override(cand.term.code, cand.term.parentPT, finalNote)
+            } else if let ctx = target.rowScopeContext, ctx.originalRowNumber > 0, ctx.affectedSheetsSummary == nil {
+                let scope: RowOverrideScope = applySingleRowOnly
+                    ? .singleRow(sheetName: ctx.sheetName, originalRowNumber: ctx.originalRowNumber)
+                    : .allMatchingInSheet(
+                        sheetName: ctx.sheetName,
+                        termID: target.termID,
+                        overwriteExistingExceptions: overwriteExistingExceptions
+                    )
+                do {
+                    try await appState.applyRowDecision(
+                        termID: target.termID,
+                        input: DecisionInput(state: .modified, lltCode: cand.term.code, ptCode: cand.term.parentPT, note: finalNote),
+                        scope: scope
+                    )
+                    let msg = applySingleRowOnly
+                        ? "已设第 \(ctx.originalRowNumber) 行特例为 LLT \(cand.term.codeText)"
+                        : "已修改本表相同原话为 LLT \(cand.term.codeText)"
+                    appState.showToast(msg, severity: .ok)
+                    ok = true
+                } catch {
+                    appState.showToast(error.localizedDescription, severity: .p1)
+                    ok = false
+                }
             } else {
                 ok = await appState.applyCodingDecision(
                     termID: target.termID,

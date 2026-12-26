@@ -111,6 +111,53 @@ enum CodingStatusGroupFilter: String, CaseIterable, Identifiable {
     }
 }
 
+/// v2.4 three-bucket clinical triage filter (plus conditional adjusted & AI sub-drilldowns).
+enum CodingTriageFilter: String, CaseIterable, Identifiable {
+    case all
+    case localConfirmed
+    case aiAssisted
+    case manualAttention
+    case manualAdjusted
+    case aiPendingOnly
+    case aiMatchedOnly
+    case aiSuggestionOnly
+
+    var id: String { rawValue }
+
+    var labelZh: String {
+        switch self {
+        case .all: return "全部"
+        case .localConfirmed: return "免 AI · 本地确定"
+        case .aiAssisted: return "AI 辅助辨析"
+        case .manualAttention: return "需人工关注 / 质疑"
+        case .manualAdjusted: return "已人工确认"
+        case .aiPendingOnly: return "待 AI 辨析"
+        case .aiMatchedOnly: return "AI 已确定"
+        case .aiSuggestionOnly: return "AI 待人工复核"
+        }
+    }
+
+    var buckets: Set<CodingTriageBucket> {
+        switch self {
+        case .all: return []
+        case .localConfirmed: return [.localConfirmed]
+        case .aiAssisted: return [.aiPending, .aiMatched, .aiSuggestion]
+        case .manualAttention: return [.manualAttention]
+        case .manualAdjusted: return [.manualAdjusted]
+        case .aiPendingOnly: return [.aiPending]
+        case .aiMatchedOnly: return [.aiMatched]
+        case .aiSuggestionOnly: return [.aiSuggestion]
+        }
+    }
+
+    var isSubFilter: Bool {
+        switch self {
+        case .aiPendingOnly, .aiMatchedOnly, .aiSuggestionOnly: return true
+        default: return false
+        }
+    }
+}
+
 enum AuditViewMode: String, CaseIterable, Identifiable {
     case rowCheck, consistency, cutoffDiff
     var id: String { rawValue }

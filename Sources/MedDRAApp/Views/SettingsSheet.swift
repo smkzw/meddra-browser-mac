@@ -1,6 +1,22 @@
 import MedDRACore
 import SwiftUI
 
+struct DisplayModelCatalog {
+    let models: [String]
+    let status: [String: ModelStatus]
+    let elapsedMS: Int
+    init(probe: CatalogProbe) {
+        self.models = probe.models
+        self.status = probe.status
+        self.elapsedMS = probe.elapsedMS
+    }
+    init(models: [String], status: [String: ModelStatus], elapsedMS: Int) {
+        self.models = models
+        self.status = status
+        self.elapsedMS = elapsedMS
+    }
+}
+
 /// ⌘6 Embedded Settings Page (reused inside SettingsSheet when cold-starting without a dictionary).
 struct SettingsView: View {
     @Environment(\.palette) private var palette
@@ -11,14 +27,16 @@ struct SettingsView: View {
     @State private var ruleTierFilter: String = "ALL"
     @State private var ruleSearch: String = ""
     @State private var aiDiagnosticGen: UInt64 = 0
-    @State private var catalogProbe: CatalogProbe? = nil
+    @State private var catalogProbe: DisplayModelCatalog? = nil
     @State private var pendingEvictionClient: LLMClient? = nil
     @State private var pendingEvictionRevision: UInt64 = 0
     @State private var showEvictionAlert = false
     @State private var keychainFeedback: (text: String, severity: SeverityLevel)? = nil
+    @State private var lastProbeDiagnostic: String? = nil
+    @State private var lastProbeIsError = false
 
     private var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.3.1"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.4.0"
     }
 
     private var selectedDGXModel: DGXModel? {
@@ -67,19 +85,40 @@ struct SettingsView: View {
             catalogProbe = nil
             pendingEvictionClient = nil
             keychainFeedback = nil
+            lastProbeDiagnostic = nil
+            lastProbeIsError = false
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MedDRAVerifyRunAIProbe"))) { _ in
             runTwoStageProbe()
         }
-        .alert("确认发送实测请求？", isPresented: $showEvictionAlert) {
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MedDRAVerifyRefreshAICatalog"))) { _ in
+            refreshCatalogOnly()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MedDRAVerifySeedCatalogProbe"))) { note in
+            if let probe = note.object as? DisplayModelCatalog {
+                catalogProbe = probe
+                appState.aiAvailableModels = probe.models
+                appState.aiTestStatus = "测通成功 · 目录 \(probe.elapsedMS) ms · 首字 456 ms"
+                lastProbeDiagnostic = nil
+                lastProbeIsError = false
+            }
+        }
+        .alert(
+            pendingEvictionClient?.preset.model == "lingsante" ? "确认唤醒医疗多模态模型？" : "确认切换模型？",
+            isPresented: $showEvictionAlert
+        ) {
             Button("取消", role: .cancel) {
                 pendingEvictionClient = nil
             }
-            Button("继续测试") {
+            Button(pendingEvictionClient?.preset.model == "lingsante" ? "继续唤醒" : "继续切换") {
                 runConfirmedFirstTokenProbe()
             }
         } message: {
-            Text("发送实测请求可能需要 1–3 分钟，可能暂时替换 Spark 主力模型，是否继续？")
+            Text(
+                pendingEvictionClient?.preset.model == "lingsante"
+                    ? "将唤醒独立医疗多模态模型（约 5 秒），不影响主力模型，是否继续？"
+                    : "切换模型约需 1–3 分钟，将暂时替换 Spark 主力模型，是否继续？"
+            )
         }
     }
 
@@ -212,13 +251,32 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - AI-01 Unified DGX Cluster Settings, 7 Models, Dynamic Effort & Two-Stage Safe Probe
+    // MARK: - AI-02 Unified DGX Cluster Settings, 7 Models, Dynamic Effort & Safe Probe
+    static func modelStatusColor(for status: ModelStatus, isCurrent: Bool, palette: AppPalette) -> Color {
+        switch status {
+        case .resident:
+            return palette.semantic(.ok).fg
+        case .onDemandWake, .loaded:
+            return palette.semantic(.p3).fg
+        case .onDemandSwitch, .unknown:
+            return isCurrent ? palette.inkBody : palette.inkMuted
+        }
+    }
+
+    static func cleanAIError(_ error: Error) -> String {
+        let raw = error.localizedDescription
+        return raw
+            .replacingOccurrences(of: #"\s*[（(]?(?:AI_)?HTTP[_ ]?\d{3}[）)]?"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s*\[AI_[^\]]+\]"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func endpointTitle(_ id: EndpointID) -> String {
         switch id {
         case .dgx: return "DGX 集群（推荐 · 跨机直连）"
-        case .publicCN: return "公网备用 · 国内"
-        case .publicGlobal: return "公网备用 · 境外"
-        case .custom: return "自定义接口"
+        case .publicCN: return "国内公网回落（api.btml.online）"
+        case .publicGlobal: return "境外公网备用（gerymk.uk）"
+        case .custom: return "自定义"
         }
     }
 
@@ -230,22 +288,27 @@ struct SettingsView: View {
         }
     }
 
+    private func staticBaselineStatus(for model: DGXModel) -> ModelStatus {
+        switch model.group {
+        case .resident: return .resident
+        case .medical: return .onDemandWake
+        case .alternate: return .onDemandSwitch
+        }
+    }
+
     private func modelDisplayTitle(_ model: DGXModel) -> String {
         let base: String
         switch model.id {
-        case "qwen": base = "qwen · 推荐默认 · 常驻主力"
-        case "deepseek": base = "deepseek · 深度推理"
-        case "lingsante": base = "lingsante · 医疗多模态"
-        case "deepseek-x": base = "deepseek-x · 按需加载"
-        case "glm": base = "glm · 按需加载"
-        case "glm:fast": base = "glm:fast · 非思考快答"
-        case "inkling": base = "inkling · 5 档思考"
+        case "qwen": base = "qwen · 常驻在线（批量编码推荐）"
+        case "deepseek": base = "deepseek · 常驻在线（疑难深度推理）"
+        case "lingsante": base = "lingsante · 按需唤醒（约 5 秒，不影响主力）"
+        case "deepseek-x": base = "deepseek-x · 按需切模"
+        case "glm": base = "glm · 按需切模"
+        case "glm:fast": base = "glm:fast · 按需切模 · 非思考快答"
+        case "inkling": base = "inkling · 按需切模 · 5 档思考"
         default: base = model.id
         }
-        if let st = catalogProbe?.status[model.id] {
-            if model.id == "qwen" && st == .resident {
-                return base
-            }
+        if let st = catalogProbe?.status[model.id], st != staticBaselineStatus(for: model) {
             return "\(base)（\(st.rawValue)）"
         }
         return base
@@ -253,9 +316,9 @@ struct SettingsView: View {
 
     private func modelGroupNotice(_ group: DGXModel.Group) -> String {
         switch group {
-        case .resident: return "常驻主力"
-        case .medical: return "按需唤醒独立节点，预计约 5 秒"
-        case .alternate: return "按需加载，会暂替 Spark 主力"
+        case .resident: return "常驻在线 · 推荐主力"
+        case .medical: return "按需唤醒独立节点（约 5 秒），不影响主力模型"
+        case .alternate: return "按需切模，约需 1–3 分钟，将暂时替换 Spark 主力模型"
         }
     }
 
@@ -296,7 +359,7 @@ struct SettingsView: View {
                                 Text("启用 AI 辅助")
                                     .font(AppPalette.bodyFont(weight: .semibold))
                                     .foregroundStyle(palette.inkPrimary)
-                                Text("仅对未命中或需关注术语发送脱敏原话与本地候选，结果经本地词典核验后再采用。")
+                                Text("本地词典确定项直接免 AI 完成；仅对未命中或疑难原话发送脱敏文本与候选，结果经本地词典核验后回填。")
                                     .font(AppPalette.microFont())
                                     .foregroundStyle(palette.inkMuted)
                             }
@@ -397,7 +460,7 @@ struct SettingsView: View {
 
                                 VStack(alignment: .leading, spacing: 6) {
                                     CleanDropdownButton {
-                                        Section("常驻主力 · 常驻直连（推荐）") {
+                                        Section("常驻在线 · 推荐主力") {
                                             ForEach(residentModels) { m in
                                                 Button {
                                                     appState.modelID = m.id
@@ -409,7 +472,7 @@ struct SettingsView: View {
                                                 }
                                             }
                                         }
-                                        Section("按需医疗多模态 · 首次加载约 1–2 分钟") {
+                                        Section("按需唤醒 · 独立节点") {
                                             ForEach(medicalModels) { m in
                                                 Button {
                                                     appState.modelID = m.id
@@ -421,7 +484,7 @@ struct SettingsView: View {
                                                 }
                                             }
                                         }
-                                        Section("按需加载 · 会暂替 Spark 主力") {
+                                        Section("按需切模 · 暂替 Spark 主力") {
                                             ForEach(alternateModels) { m in
                                                 Button {
                                                     appState.modelID = m.id
@@ -457,35 +520,42 @@ struct SettingsView: View {
 
                             // Dynamic Thinking Effort Segmented Control (34pt matching form height)
                             if let model = selectedDGXModel {
-                                HStack(spacing: 12) {
+                                HStack(alignment: .top, spacing: 12) {
                                     Text("思考深度")
                                         .font(AppPalette.bodyFont(weight: .medium))
                                         .foregroundStyle(palette.inkPrimary)
                                         .frame(width: 84, alignment: .leading)
+                                        .padding(.top, 7)
 
-                                    if model.efforts.isEmpty {
-                                        Text("非思考快答模式（不支持思考深度）")
-                                            .font(AppPalette.compactFont())
-                                            .foregroundStyle(palette.inkMuted)
-                                            .padding(.horizontal, 12)
-                                            .frame(height: AppPalette.formControlHeight)
-                                            .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous)
-                                                    .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        if model.efforts.isEmpty {
+                                            Text("非思考快答模式（不支持思考深度）")
+                                                .font(AppPalette.compactFont())
+                                                .foregroundStyle(palette.inkMuted)
+                                                .padding(.horizontal, 12)
+                                                .frame(height: AppPalette.formControlHeight)
+                                                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous)
+                                                        .strokeBorder(palette.borderSubtle, lineWidth: 0.85)
+                                                )
+                                        } else {
+                                            let currentEffort = appState.effortByModel[model.id] ?? model.defaultEffort ?? model.efforts[0]
+                                            RefinedSegmentedControl(
+                                                items: model.efforts.map { SegmentedItem(value: $0, title: effortLabel($0)) },
+                                                selection: Binding(
+                                                    get: { currentEffort },
+                                                    set: { appState.effortByModel[model.id] = $0 }
+                                                ),
+                                                height: AppPalette.formControlHeight,
+                                                outerRadius: AppPalette.formControlRadius
                                             )
-                                    } else {
-                                        let currentEffort = appState.effortByModel[model.id] ?? model.defaultEffort ?? model.efforts[0]
-                                        RefinedSegmentedControl(
-                                            items: model.efforts.map { SegmentedItem(value: $0, title: effortLabel($0)) },
-                                            selection: Binding(
-                                                get: { currentEffort },
-                                                set: { appState.effortByModel[model.id] = $0 }
-                                            ),
-                                            height: AppPalette.formControlHeight,
-                                            outerRadius: AppPalette.formControlRadius
-                                        )
-                                        .accessibilityIdentifier("settings.ai.effortPicker")
+                                            .accessibilityIdentifier("settings.ai.effortPicker")
+
+                                            Text("批量编码按速度与质量平衡策略自动处理；单条人工复核按上方所选深度执行。")
+                                                .font(AppPalette.microFont())
+                                                .foregroundStyle(palette.inkMuted)
+                                        }
                                     }
                                     Spacer()
                                 }
@@ -583,18 +653,27 @@ struct SettingsView: View {
                         }
 
                         if let status = appState.aiTestStatus {
-                            Text(status)
-                                .font(AppPalette.compactFont(weight: .medium))
-                                .foregroundStyle(palette.inkPrimary)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .strokeBorder(palette.borderSubtle, lineWidth: 0.75)
-                                )
-                                .accessibilityIdentifier("settings.ai.probeStatus")
+                            HStack(spacing: 8) {
+                                Text(status)
+                                    .font(AppPalette.compactFont(weight: .medium))
+                                    .foregroundStyle(lastProbeIsError ? palette.semantic(.p1).fg : palette.inkPrimary)
+                                    .lineLimit(2)
+                                Spacer(minLength: 4)
+                                if lastProbeIsError, let diag = lastProbeDiagnostic, !diag.isEmpty {
+                                    GhostActionButton("复制诊断", icon: "doc.on.doc", tint: palette.inkBody) {
+                                        appState.copyToPasteboard(diag, toastMessage: "已复制诊断信息")
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(palette.borderSubtle, lineWidth: 0.75)
+                            )
+                            .accessibilityIdentifier("settings.ai.probeStatus")
                         }
 
                         if let probe = catalogProbe, !probe.models.isEmpty {
@@ -606,13 +685,7 @@ struct SettingsView: View {
                                     ForEach(probe.models, id: \.self) { m in
                                         let st = probe.status[m] ?? .unknown
                                         let isCurrent = appState.modelID == m
-                                        let stColor: Color = {
-                                            switch st {
-                                            case .resident: return palette.semantic(.ok).fg
-                                            case .loaded: return palette.semantic(.p3).fg
-                                            case .onDemandWake, .onDemandSwitch, .unknown: return isCurrent ? palette.inkBody : palette.inkMuted
-                                            }
-                                        }()
+                                        let stColor = Self.modelStatusColor(for: st, isCurrent: isCurrent, palette: palette)
                                         Button {
                                             if DGXModel.find(m) != nil {
                                                 appState.modelID = m
@@ -860,7 +933,7 @@ struct SettingsView: View {
                         Text("· 词典目录严格只读，本地词典缓存独立保存在系统缓存目录。")
                         Text("· 未开启 AI 时全程离线；开启后仅发送脱敏原话、域与最多 12 个本地候选。")
                         Text("· 自动读取本机环境密钥或系统钥匙串覆盖密钥，不写入偏好设置或日志。")
-                        Text("· 导出清单沿用 WHODrug 16 个标准互通列。")
+                        Text("· 默认导出的编码 Excel 仅在原表最右侧追加 6 个纯临床 MedDRA 编码列并保留原表格式与公式；另可按需导出 16 列 WHODrug 互通 CSV。")
                     }
                     .font(AppPalette.compactFont())
                     .foregroundStyle(palette.inkBody)
@@ -883,23 +956,25 @@ struct SettingsView: View {
         let rev = appState.aiConfigRevision
         let client = appState.aiClient
         appState.aiTesting = true
+        lastProbeDiagnostic = nil
+        lastProbeIsError = false
         appState.aiTestStatus = "正在核对模型目录与密钥状态…"
         Task {
             do {
                 let cat = try await client.probeCatalog()
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
-                    self.catalogProbe = cat
+                    self.catalogProbe = DisplayModelCatalog(probe: cat)
                     self.appState.aiAvailableModels = cat.models
                     let st = cat.status[client.preset.model]?.rawValue ?? "未知"
-                    self.appState.aiTestStatus = "目录已连通（\(cat.elapsedMS) ms · \(cat.models.count) 个对话模型 · 当前 \(client.preset.model)：\(st)），正在验证首个响应…"
+                    self.appState.aiTestStatus = "目录已连通（\(cat.elapsedMS) ms · \(cat.models.count) 个对话模型 · 当前 \(client.preset.model)：\(st)），正在验证首字响应…"
                 }
                 let tok = try await client.probeFirstToken(confirmedEviction: false)
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
                     switch tok {
                     case .success(let ms):
-                        self.appState.aiTestStatus = "测通成功 · 目录 \(cat.elapsedMS) ms · 首个响应 \(ms) ms"
+                        self.appState.aiTestStatus = "测通成功 · 目录 \(cat.elapsedMS) ms · 首字 \(ms) ms"
                     case .requiresConfirmation:
                         self.appState.aiTestStatus = "目录测通成功（\(cat.elapsedMS) ms）· 请确认后再向当前模型发送实测请求"
                         self.pendingEvictionClient = client
@@ -911,7 +986,10 @@ struct SettingsView: View {
             } catch {
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
-                    self.appState.aiTestStatus = "连接失败：\(error.localizedDescription)"
+                    let cleaned = Self.cleanAIError(error)
+                    self.lastProbeDiagnostic = (error as? LLMClient.Failure)?.diagnostic ?? error.localizedDescription
+                    self.lastProbeIsError = true
+                    self.appState.aiTestStatus = "连接失败：\(cleaned)"
                     self.appState.aiTesting = false
                 }
             }
@@ -925,21 +1003,33 @@ struct SettingsView: View {
         let gen = aiDiagnosticGen
         let rev = appState.aiConfigRevision
         appState.aiTesting = true
-        appState.aiTestStatus = "正在唤醒模型并等待首个响应（最长可能需要 1–3 分钟）…"
+        lastProbeDiagnostic = nil
+        lastProbeIsError = false
+        let isWake = client.preset.model == "lingsante"
+        appState.aiTestStatus = isWake
+            ? "正在唤醒医疗多模态模型并等待首字响应（约 5 秒）…"
+            : "正在切换模型并等待首字响应（约 1–3 分钟）…"
         Task {
             do {
                 let tok = try await client.probeFirstToken(confirmedEviction: true)
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
                     if case .success(let ms) = tok {
-                        self.appState.aiTestStatus = "测通成功 · 首个响应 \(ms) ms"
+                        if let catMS = self.catalogProbe?.elapsedMS {
+                            self.appState.aiTestStatus = "测通成功 · 目录 \(catMS) ms · 首字 \(ms) ms"
+                        } else {
+                            self.appState.aiTestStatus = "测通成功 · 首字 \(ms) ms"
+                        }
                     }
                     self.appState.aiTesting = false
                 }
             } catch {
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
-                    self.appState.aiTestStatus = "发送实测请求失败：\(error.localizedDescription)"
+                    let cleaned = Self.cleanAIError(error)
+                    self.lastProbeDiagnostic = (error as? LLMClient.Failure)?.diagnostic ?? error.localizedDescription
+                    self.lastProbeIsError = true
+                    self.appState.aiTestStatus = "发送实测请求失败：\(cleaned)"
                     self.appState.aiTesting = false
                 }
             }
@@ -953,20 +1043,25 @@ struct SettingsView: View {
         let rev = appState.aiConfigRevision
         let client = appState.aiClient
         appState.aiTesting = true
+        lastProbeDiagnostic = nil
+        lastProbeIsError = false
         Task {
             do {
                 let cat = try await client.probeCatalog()
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
-                    self.catalogProbe = cat
+                    self.catalogProbe = DisplayModelCatalog(probe: cat)
                     self.appState.aiAvailableModels = cat.models
-                    self.appState.aiTestStatus = "已刷新 \(cat.models.count) 个对话模型 · \(cat.elapsedMS) ms"
+                    self.appState.aiTestStatus = "已刷新 \(cat.models.count) 个对话模型 · 目录 \(cat.elapsedMS) ms"
                     self.appState.aiTesting = false
                 }
             } catch {
                 await MainActor.run {
                     guard self.aiDiagnosticGen == gen, self.appState.aiConfigRevision == rev else { return }
-                    self.appState.aiTestStatus = "刷新失败：\(error.localizedDescription)"
+                    let cleaned = Self.cleanAIError(error)
+                    self.lastProbeDiagnostic = (error as? LLMClient.Failure)?.diagnostic ?? error.localizedDescription
+                    self.lastProbeIsError = true
+                    self.appState.aiTestStatus = "刷新失败：\(cleaned)"
                     self.appState.aiTesting = false
                 }
             }

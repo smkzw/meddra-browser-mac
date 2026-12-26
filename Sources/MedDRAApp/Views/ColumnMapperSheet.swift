@@ -315,6 +315,7 @@ struct ColumnMapperSheet: View {
     private func coreSheetCard(sheet: SheetSummary, doc: ListingDocument, samplesMap: [ColumnReference: [String]]) -> some View {
         let isEnabled = enabledSheets.contains(sheet.name)
         let nonSensitiveCols = sheet.columns.filter { !$0.isSensitive }
+        let sensitiveCols = sheet.columns.filter(\.isSensitive)
         let selectedInSheet = nonSensitiveCols.filter {
             selectedColumns[ColumnReference(sheetName: sheet.name, columnIndex: $0.index)] != nil
         }
@@ -325,7 +326,6 @@ struct ColumnMapperSheet: View {
         let addableCols = nonSensitiveCols.filter {
             selectedColumns[ColumnReference(sheetName: sheet.name, columnIndex: $0.index)] == nil
         }
-        let sheetMetas = nonSensitiveCols.filter { metaSet.contains(ColumnReference(sheetName: sheet.name, columnIndex: $0.index)) }
         let isExpanded = expandedColumnsSheets.contains(sheet.name)
         let shape = RoundedRectangle(cornerRadius: AppPalette.radiusMD, style: .continuous)
 
@@ -477,23 +477,15 @@ struct ColumnMapperSheet: View {
                 }
             }
 
-            // Row 3: Compact metadata chips + bidirectional expand/collapse button
+            // Row 3: Slim read-only reassurance strip (CLIN-01 §2: 100% original columns preserved, sensitive skipped)
             HStack(spacing: 6) {
-                Text("附带列")
-                    .font(AppPalette.compactFont())
-                    .foregroundStyle(palette.inkMuted)
-                    .frame(width: 44, alignment: .leading)
-
-                if sheetMetas.isEmpty {
-                    Text("无")
-                        .font(AppPalette.microFont())
-                        .foregroundStyle(palette.inkMuted)
-                } else {
-                    Text(sheetMetas.prefix(5).map { cleanColumnTitle($0.name) }.joined(separator: " · ") + (sheetMetas.count > 5 ? " 等 \(sheetMetas.count) 列" : ""))
-                        .font(AppPalette.microFont())
-                        .foregroundStyle(isEnabled ? palette.inkBody : palette.inkMuted)
-                        .lineLimit(1)
-                }
+                Image(systemName: "checkmark.shield")
+                    .font(.system(size: 11))
+                    .foregroundStyle(isEnabled ? palette.semantic(.ok).fg : palette.inkMuted)
+                Text("已保留本表全部 \(nonSensitiveCols.count) 个非隐私原始列（按原 Excel 列序呈现）" + (sensitiveCols.isEmpty ? "，隐私列自动跳过" : "，已自动跳过 \(sensitiveCols.count) 个隐私列"))
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(isEnabled ? palette.inkBody : palette.inkMuted)
+                    .lineLimit(1)
 
                 Spacer()
 
@@ -506,7 +498,7 @@ struct ColumnMapperSheet: View {
                         }
                     }
                 } label: {
-                    Text(isExpanded ? "收起" : "调整列")
+                    Text(isExpanded ? "收起列清单" : "查看列清单")
                         .font(AppPalette.microFont(weight: .medium))
                         .foregroundStyle(palette.textAccentHover)
                         .padding(.horizontal, 8)
@@ -518,23 +510,23 @@ struct ColumnMapperSheet: View {
 
             if isExpanded {
                 Divider().overlay(palette.borderSubtle)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 6)], spacing: 6) {
-                    ForEach(nonSensitiveCols, id: \.index) { col in
-                        let ref = ColumnReference(sheetName: sheet.name, columnIndex: col.index)
-                        let checked = metaSet.contains(ref)
-                        Toggle(isOn: Binding(
-                            get: { checked },
-                            set: { on in
-                                if on { metaSet.insert(ref) } else { metaSet.remove(ref) }
-                            }
-                        )) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 6)], spacing: 5) {
+                    ForEach(sheet.columns, id: \.index) { col in
+                        HStack(spacing: 4) {
+                            Image(systemName: col.isSensitive ? "eye.slash" : "checkmark")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(col.isSensitive ? palette.inkMuted : palette.semantic(.ok).fg)
                             Text(columnLabel(col, in: sheet))
                                 .font(AppPalette.microFont())
-                                .foregroundStyle(palette.inkBody)
+                                .foregroundStyle(col.isSensitive ? palette.inkMuted : palette.inkBody)
                                 .lineLimit(1)
+                            if col.isSensitive {
+                                Text("隐私跳过")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(palette.inkMuted)
+                            }
+                            Spacer(minLength: 0)
                         }
-                        .toggleStyle(.checkbox)
-                        .controlSize(.small)
                     }
                 }
             }

@@ -12,6 +12,7 @@ struct DocumentSwitcherCapsule: View {
     let isDirty: Bool
     let isLocked: Bool
     let sourceURL: URL?
+    var subtitleOverride: String? = nil
     let onOpenNew: () -> Void
     let onReconfigureMapping: (() -> Void)?
     let onCloseCurrent: () -> Void
@@ -101,7 +102,7 @@ struct DocumentSwitcherCapsule: View {
                     .truncationMode(.middle)
                     .frame(maxWidth: 210, alignment: .leading)
                     .fixedSize(horizontal: true, vertical: false)
-                Text("· \(itemCount) 条")
+                Text(subtitleOverride ?? "· \(itemCount) 条")
                     .font(AppPalette.codeFont(size: 11))
                     .foregroundStyle(palette.inkMuted)
                     .lineLimit(1)
@@ -209,6 +210,81 @@ struct ExportCompletionCard: View {
     }
 
     private func summaryRow(_ label: String, _ value: String, color: Color) -> some View {
+        HStack {
+            Text(label)
+                .font(AppPalette.bodyFont(weight: .medium))
+                .foregroundStyle(palette.inkBody)
+            Spacer()
+            Text(value)
+                .font(AppPalette.codeFont(size: 12, weight: .semibold))
+                .foregroundStyle(color)
+        }
+    }
+}
+
+/// Pure clinical Excel (.xlsx) export completion card with Finder reveal and direct open.
+struct ExcelExportCompletionCard: View {
+    @Environment(\.palette) private var palette
+    let receipt: ExcelExportReceipt
+    let onContinueReview: () -> Void
+    let onImportNext: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(palette.semantic(.ok).bg)
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(palette.semantic(.ok).fg)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("编码 Excel 导出完成")
+                        .font(AppPalette.titleFont(weight: .semibold))
+                        .foregroundStyle(palette.inkPrimary)
+                    Text(receipt.url.lastPathComponent)
+                        .font(AppPalette.codeFont(size: 11.5))
+                        .foregroundStyle(palette.inkMuted)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                Spacer()
+                GhostActionButton(icon: "xmark", help: "继续审阅", action: onContinueReview)
+            }
+
+            DataReadingSurface(cornerRadius: AppPalette.radiusMD, subtle: true) {
+                VStack(alignment: .leading, spacing: 8) {
+                    row("写入工作表", "\(receipt.sheetCount) 张", color: palette.inkPrimary)
+                    row("已回填编码行", "\(receipt.codedRows) 行", color: palette.semantic(.ok).fg)
+                    row("未编码留空行", "\(receipt.blankRows) 行", color: receipt.blankRows > 0 ? palette.semantic(.p2).fg : palette.inkMuted)
+                }
+                .padding(14)
+            }
+
+            Text(receipt.generatedFromText
+                 ? "已从原纯文本表格生成标准排版 Excel，保留全部原始列并在最右侧追加 6 个纯临床编码列。"
+                 : "已基于原 Excel 副本写入，保留全部工作表结构、样式与公式，并在编码表最右侧追加 6 个纯临床编码列。")
+                .font(AppPalette.compactFont())
+                .foregroundStyle(palette.inkMuted)
+
+            HStack(spacing: 8) {
+                GhostActionButton("在访达中显示", icon: "folder", compact: false) {
+                    NSWorkspace.shared.activateFileViewerSelecting([receipt.url])
+                }
+                SecondaryActionButton(title: "直接打开查看", icon: "arrow.up.right.square", form: true) {
+                    NSWorkspace.shared.open(receipt.url)
+                }
+                Spacer()
+                SecondaryActionButton(title: "继续审阅", form: true, action: onContinueReview)
+                PrimaryActionButton(title: "导入下一份清单…", icon: "doc.badge.plus", form: true, action: onImportNext)
+            }
+        }
+        .accessibilityIdentifier("export.excelCompletionCard")
+    }
+
+    private func row(_ label: String, _ value: String, color: Color) -> some View {
         HStack {
             Text(label)
                 .font(AppPalette.bodyFont(weight: .medium))

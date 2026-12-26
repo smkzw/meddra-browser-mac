@@ -928,6 +928,81 @@ struct WindowConfigurator: NSViewRepresentable {
                         NotificationCenter.default.post(name: Notification.Name("MedDRAVerifyRunAIProbe"), object: nil)
                         try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 3500))
                         logState(label)
+                    case "trigger_ai_catalog_refresh":
+                        NotificationCenter.default.post(name: Notification.Name("MedDRAVerifyRefreshAICatalog"), object: nil)
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 2500))
+                        logState(label)
+                    case "seed_demo_catalog_probe":
+                        let demoProbe = DisplayModelCatalog(
+                            models: ["qwen", "deepseek", "lingsante", "deepseek-x", "glm", "glm:fast", "inkling"],
+                            status: [
+                                "qwen": .resident,
+                                "deepseek": .resident,
+                                "lingsante": .onDemandWake,
+                                "deepseek-x": .onDemandSwitch,
+                                "glm": .onDemandSwitch,
+                                "glm:fast": .onDemandSwitch,
+                                "inkling": .onDemandSwitch
+                            ],
+                            elapsedMS: 66
+                        )
+                        NotificationCenter.default.post(name: Notification.Name("MedDRAVerifySeedCatalogProbe"), object: demoProbe)
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 400))
+                        logState(label)
+                    case "set_coding_sheet":
+                        if let name = step["sheet"] as? String {
+                            state.coding.selectedSheetName = name
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 450))
+                        logState(label)
+                    case "set_coding_unique_mode":
+                        let unique = step["unique"] as? Bool ?? false
+                        state.coding.showUniqueTerms = unique
+                        if unique { state.coding.uniqueSheetScope = nil }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 450))
+                        logState(label)
+                    case "select_coding_sheet_row":
+                        if let sheet = state.coding.selectedTable {
+                            let targetRowNum = step["row"] as? Int ?? sheet.rows.first?.originalRowNumber ?? 2
+                            state.coding.selectedOriginalRowBySheet[sheet.sheetName] = targetRowNum
+                            if let tid = sheet.rows.first(where: { $0.originalRowNumber == targetRowNum })?.coding?.id {
+                                state.coding.selectedTermID = tid
+                            }
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 400))
+                        logState(label)
+                    case "apply_demo_row_exception":
+                        if let sheet = state.coding.selectedTable,
+                           let target = sheet.rows.first(where: { ($0.coding?.rawTerm.contains(step["contains"] as? String ?? "头痛") ?? false) }),
+                           let tid = target.coding?.id {
+                            let code = (step["llt"] as? NSNumber)?.uint32Value ?? 10_019_211
+                            try? await state.applyRowDecision(
+                                termID: tid,
+                                input: DecisionInput(state: .modified, lltCode: code, note: "合成示例单行特例"),
+                                scope: .singleRow(sheetName: sheet.sheetName, originalRowNumber: target.originalRowNumber)
+                            )
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 500))
+                        logState(label)
+                    case "apply_coding_col_filter":
+                        if let sheet = state.coding.selectedTable,
+                           let colKey = step["columnKey"] as? String {
+                            let vals = Set(step["values"] as? [String] ?? [])
+                            state.coding.setFilter(vals.isEmpty ? nil : ColumnFilterSpec(columnKey: colKey, selectedValues: vals), forColumn: colKey, in: sheet.sheetName)
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 500))
+                        logState(label)
+                    case "open_col_filter_popover":
+                        if let colKey = step["columnKey"] as? String {
+                            state.coding.pendingFilterPopoverColumnKey = colKey
+                        }
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 650))
+                        logState(label)
+                    case "open_clinical_excel_sheet":
+                        state.coding.clinicalExcelExportReceipt = nil
+                        state.coding.showClinicalExcelExportSheet = true
+                        try? await Task.sleep(for: .milliseconds(step["waitMs"] as? Int ?? 600))
+                        logState(label)
                     case "capture":
                         let outPath = step["path"] as? String ?? ""
                         let sheet = step["sheet"] as? Bool ?? false

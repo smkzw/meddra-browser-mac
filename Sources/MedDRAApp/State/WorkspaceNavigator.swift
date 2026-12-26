@@ -126,6 +126,16 @@ enum SearchSelection: Equatable {
     }
 }
 
+/// Scoped editing metadata attached when opening RecodeSheet from Row View or Unique View.
+struct RecodeRowScopeContext: Sendable {
+    let sheetName: String
+    let originalRowNumber: Int
+    let matchingCountInSheet: Int
+    let existingExceptionCount: Int
+    let isCurrentRowException: Bool
+    let affectedSheetsSummary: String?
+}
+
 /// Lightweight target model for RecodeSheet (supports prefilling from compound segment candidates).
 struct RecodeTarget: Identifiable {
     let id: String
@@ -139,6 +149,7 @@ struct RecodeTarget: Identifiable {
     let preselectedLLT: MedDRATerm?
     let defaultNotePrefix: String?
     var titleOverride: String? = nil
+    var rowScopeContext: RecodeRowScopeContext? = nil
     var onSaveOverride: ((UInt32, UInt32, String) async -> Bool)? = nil
 
     init(
@@ -152,9 +163,11 @@ struct RecodeTarget: Identifiable {
         initialLLTCode: UInt32? = nil,
         initialNote: String = "",
         titleOverride: String? = nil,
+        rowScopeContext: RecodeRowScopeContext? = nil,
         onSaveOverride: ((UInt32, UInt32, String) async -> Bool)? = nil
     ) {
-        self.id = preselectedLLT.map { "\(termID)#\($0.code)" } ?? termID
+        self.id = rowScopeContext.map { "\(termID)#\($0.sheetName)#\($0.originalRowNumber)#\(preselectedLLT?.code ?? 0)" }
+            ?? (preselectedLLT.map { "\(termID)#\($0.code)" } ?? termID)
         self.termID = termID
         self.rawTerm = rawTerm
         self.codingType = codingType
@@ -165,6 +178,7 @@ struct RecodeTarget: Identifiable {
         self.preselectedLLT = preselectedLLT
         self.defaultNotePrefix = defaultNotePrefix
         self.titleOverride = titleOverride
+        self.rowScopeContext = rowScopeContext
         self.onSaveOverride = onSaveOverride
     }
 }
