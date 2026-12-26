@@ -138,6 +138,19 @@ public struct ListingExtraction: Sendable {
     public internal(set) var sheetStore: SheetStore?
     public internal(set) var source: WorkbookSource?
     public var occurrenceCount: Int { terms.reduce(0) { $0 + $1.occurrences.count } }
+
+    // Older drafts have no headers. Their metadata names are checked separately by DraftPack.
+    func validateColumnRoles() throws {
+        guard let sheetStore else { return }
+        let selected = Set(columnOverrides.map(\.reference) + selectedMetaColumns)
+        for sheet in sheetStore.sheets {
+            for column in sheet.columns where selected.contains(.init(sheetName:sheet.sheetName,columnIndex:column.index)) {
+                guard !column.isSensitive, !ListingParser.isSensitiveHeader(column.title) else {
+                    throw ListingError.unsafeContent("隐私列不能用于编码、溯源或 AI 辨析。")
+                }
+            }
+        }
+    }
 }
 
 public enum ListingParser {
@@ -199,12 +212,21 @@ public enum ListingParser {
     static let metaNames: Set<String> = Set(["项目编号", "中心编号", "表单编号", "受试者编号", "筛选号", "访视", "行号", "STUDYID", "SITEID", "USUBJID", "SUBJID", "VISIT", "VISITNUM", "FORM", "FOLDER", "AESPID", "MHSPID", "AESTDAT", "MHSTDAT"]).union(clinicalAliases.keys)
     public static func isSensitiveHeader(_ name: String) -> Bool {
         let k = key(name)
+        let sensitive = [
+            "护照", "证件", "身份证", "身份号码", "首字母", "姓名", "电子信箱", "信箱", "联系方式", "联络方式",
+            "手机", "电话", "邮箱", "电子邮件", "地址", "住址", "出生日期", "出生年月", "生日", "患者名", "受试者名",
+            "病人名", "受试者缩写", "患者缩写", "PASSPORT", "IDCARD", "NATIONALID", "IDENTITYNO", "IDENTITYNUMBER",
+            "INITIALS", "SUBJECTINIT", "PATIENTINIT", "SUBJINIT", "EMAIL", "PHONE", "MOBILE", "CONTACTNUMBER",
+            "CONTACTDETAIL", "ELECTRONICMAIL", "ADDRESS", "DOB", "BIRTH", "BRTHDTC"
+        ]
+        if sensitive.contains(where:k.contains) { return true }
+        if ["TEL","TELNO","TELNUMBER","HOMETEL","WORKTEL","SUBJTEL","PATIENTTEL","SUBJECTTEL","FAX","INITIAL"].contains(k)
+            || name.range(of: #"(?i)(?:^|[^A-Z])(?:TEL|FAX|INITIAL)(?:$|[^A-Z])"#, options:.regularExpression) != nil { return true }
         if AuditField.parse(k) != nil { return false }
         if ["FORMNAME","SHEETNAME","SHEETNAMEFORMOID","DATASETNAME","SASDATASETNAME","VARIABLENAME"].contains(k) { return false }
         let safeNames: Set<String> = ["AENAME", "ADVERSEEVENTNAME", "DISEASENAME", "PROCEDURENAME", "TERMNAME"]
         let personKey = safeNames.reduce(k) { $0.replacingOccurrences(of: $1, with: "") }
-        if personKey.contains("NAME") || k.contains("INITIALS") || k.contains("SUBJECTINIT") || k.contains("PATIENTINIT") { return true }
-        return ["姓名", "身份证", "证件", "手机", "电话", "住址", "地址", "邮箱", "电子邮件", "患者名", "病人名", "IDCARD", "NATIONALID", "PASSPORT", "PHONE", "MOBILE", "ADDRESS", "EMAIL", "DOB", "BIRTH", "BRTHDTC", "生日", "出生日期", "出生年月", "SUBJINIT", "受试者缩写", "患者缩写"].contains { k.contains($0) }
+        return personKey.contains("NAME")
     }
     static func inferType(_ name: String) -> CodingType? {
         let k = key(extractOID(name) ?? name)
@@ -509,7 +531,7 @@ final class SheetCollector {
             let oid = ListingParser.extractOID(last) ?? (last.range(of:"^[A-Z][A-Z0-9_]{1,31}$",options:.regularExpression) != nil ? last:nil)
             let title = headers.dropLast().compactMap { $0.cells[index] }.filter { !$0.isEmpty }.joined(separator:" / ")
             let name = title.isEmpty ? (labels.first ?? "列\(index + 1)") : title
-            let sensitive = labels.contains(where:ListingParser.isSensitiveHeader)
+            let sensitive = labels.contains(where:ListingParser.isSensitiveHeader) || ListingParser.isSensitiveHeader(labels.joined(separator: " / "))
             let referenceOnly = oid.map { ListingParser.isCodingReference($0)
                 || $0.range(of:"(AENO|MHNO|YN|INDC)[0-9]*$",options:.regularExpression) != nil || ["CMTERM","MHATRT","SHREAS","MHPADESC"].contains($0) } ?? false
             let fallback = inferFromLabels ? labels.dropLast().reversed().compactMap(ListingParser.inferType).first : nil
@@ -549,7 +571,7 @@ final class SheetCollector {
             for index in startColumn...endColumn where columns.indices.contains(index) {
                 let old=columns[index]
                 let name = old.name == title ? title : title + " / " + old.name
-                let sensitive=old.isSensitive || ListingParser.isSensitiveHeader(title)
+                let sensitive=old.isSensitive || ListingParser.isSensitiveHeader(title) || ListingParser.isSensitiveHeader(name)
                 columns[index]=ListingColumn(index:index,name:name,oid:old.oid,isSensitive:sensitive,suggestedCodingType:sensitive ? nil:old.suggestedCodingType,suggestedMetadata:!sensitive && old.suggestedMetadata)
             }
         }

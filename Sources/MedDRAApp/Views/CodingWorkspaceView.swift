@@ -15,7 +15,11 @@ struct CodingWorkspaceView: View {
     @State private var aiRequestingRowID: String? = nil
 
     // v2.4 background row index computation & column settings popover
-    @State private var visibleRowIndices: [Int] = []
+    @State private var resolvedIndices: [Int] = []
+    @State private var resolvedQuery = ""
+    private var visibleRowIndices: [Int] {
+        resolvedQuery == rowQuerySignature ? resolvedIndices : []
+    }
     @State private var indexQuerySeq: UInt64 = 0
     @State private var showColumnSettingsPopover = false
     @State private var columnSettingsSearch = ""
@@ -45,7 +49,7 @@ struct CodingWorkspaceView: View {
             case .descending(let k): return "desc:\(k)"
             }
         }()
-        return "\(sheet.sheetName)#\(appState.coding.tableRevision)#\(appState.coding.triageFilter.rawValue)#\(appState.coding.tableSearch)#\(fKey)#\(sKey)"
+        return "\(sheet.sheetName)#\(sheet.targetColumnIndex ?? -1)#\(appState.coding.drillTermID ?? "")#\(appState.coding.tableRevision)#\(appState.coding.triageFilter.rawValue)#\(appState.coding.tableSearch)#\(fKey)#\(sKey)"
     }
 
     var body: some View {
@@ -178,41 +182,31 @@ struct CodingWorkspaceView: View {
     // MARK: - Background Filter & Sort Index Computation
     private func recomputeVisibleRowIndices() async {
         guard let table = currentSheet else {
-            visibleRowIndices = []
+            resolvedIndices = []
+            resolvedQuery = ""
             return
         }
         indexQuerySeq &+= 1
         let seq = indexQuerySeq
         let sheetName = table.sheetName
+        let query = rowQuerySignature
         let rev = appState.coding.tableRevision
         let baseFilters = appState.coding.filters(for: sheetName)
         let sort = appState.coding.sort(for: sheetName)
         let buckets = appState.coding.triageFilter.buckets
         let search = appState.coding.tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let result = await Task.detached(priority: .userInitiated) { () -> [Int] in
-            var indices = table.rowIndices(filters: baseFilters, sort: sort, buckets: buckets)
-            if !search.isEmpty {
-                let q = search.lowercased()
-                indices.removeAll { idx in
-                    let r = table.rows[idx]
-                    if let c = r.coding {
-                        if c.rawTerm.lowercased().contains(q) { return false }
-                        if [c.llt, c.pt, c.soc].compactMap({ $0 }).contains(where: {
-                            String($0.code).contains(q) || $0.primary.lowercased().contains(q) || $0.secondary.lowercased().contains(q)
-                        }) { return false }
-                    }
-                    return !r.cells.contains { !$0.isEmpty && $0.lowercased().contains(q) }
-                }
-            }
-            return indices
+        let drill = appState.coding.drillTermID
+        let result = await Task.detached(priority: .userInitiated) {
+            table.rowIndices(filters: baseFilters, sort: sort, buckets: buckets, search: search, termID: drill)
         }.value
 
         guard !Task.isCancelled,
               seq == indexQuerySeq,
               appState.coding.selectedSheetName == sheetName,
               appState.coding.tableRevision == rev else { return }
-        visibleRowIndices = result
+        resolvedIndices = result
+        resolvedQuery = query
     }
 
     // MARK: - Layer 1: PageHeader (52pt, UX-01 high-frequency actions + SplitPrimaryActionButton)
@@ -578,8 +572,8 @@ struct CodingWorkspaceView: View {
                                 isLocked: isLocked,
                                 onSelectRow: { rowNum, termID in
                                     appState.coding.selectedOriginalRowBySheet[sheet.sheetName] = rowNum
+                                    appState.coding.selectedTermID = termID
                                     if let termID {
-                                        appState.coding.selectedTermID = termID
                                         if appState.coding.showEmbeddedInspector {
                                             appState.coding.inspectorOwnerTermID = termID
                                             if let code = sheet.rows.first(where: { $0.originalRowNumber == rowNum })?.coding?.llt?.code,
@@ -639,10 +633,12 @@ struct CodingWorkspaceView: View {
                                     appState.coding.locateTermInUniqueView(termID: termID)
                                 },
                                 onAcceptDisplayed: { termID, expectedLLT in
+                                    guard let key = appState.coding.focusedKey(for:termID),
+                                          let token = appState.coding.revisionToken else { return }
                                     Task {
                                         do {
-                                            try await appState.acceptDisplayed(id: termID, expectedLLT: expectedLLT)
-                                            await appState.coding.refreshTables()
+                                            try await appState.applyRowBatch([.init(key:key,termID:termID)],
+                                                input:.init(state:.accepted,lltCode:expectedLLT),expected:token)
                                             appState.showToast("已采纳 LLT \(String(expectedLLT))", severity: .ok)
                                         } catch {
                                             appState.showToast(error.localizedDescription, severity: .p1)
@@ -669,17 +665,17 @@ struct CodingWorkspaceView: View {
                                 },
                                 onLocateInTree: { termID in
                                     guard !isLocked,
-                                          let row = sheet.rows.first(where: { $0.coding?.id == termID }),
-                                          let code = row.coding?.llt?.code,
+                                          let row = appState.coding.displayedRow(termID),
+                                          let code = row.llt?.code,
                                           let term = appState.activeReader?.term(code: code, level: .llt) else { return }
                                     appState.coding.selectedTermID = termID
                                     appState.navigate(to: .term(term), from: .locateInTree)
                                 },
                                 onBatchQueryRows: { targets in
-                                    batchApplyRowDecisions(sheetName: sheet.sheetName, targets: targets, state: .querySplit, note: "待核查或拆分", toast: "已批量标记待质疑（\(targets.count) 行）")
+                                    batchApplyRowDecisions(sheetName: sheet.sheetName, targets: targets, state: .querySplit, note: "待核查或拆分", toast: "已批量标记待质疑")
                                 },
                                 onBatchIgnoreRows: { targets in
-                                    batchApplyRowDecisions(sheetName: sheet.sheetName, targets: targets, state: .rejected, note: "", toast: "已批量忽略（\(targets.count) 行）")
+                                    batchApplyRowDecisions(sheetName: sheet.sheetName, targets: targets, state: .rejected, note: "", toast: "已批量忽略")
                                 }
                             )
                         }
@@ -730,7 +726,7 @@ struct CodingWorkspaceView: View {
                                 },
                                 onDoubleClickLLT: { rowID in
                                     guard !isLocked, appState.coding.isVisible(rowID),
-                                          let row = appState.coding.rowSummaries.first(where: { $0.id == rowID }),
+                                          let row = appState.coding.displayedRow(rowID),
                                           let code = row.llt?.code,
                                           let term = appState.activeReader?.term(code: code, level: .llt) else { return }
                                     appState.coding.selectedTermID = rowID
@@ -796,7 +792,7 @@ struct CodingWorkspaceView: View {
                                 onSaveDecision: { rowID in saveDecisionToStore(rowID: rowID) },
                                 onLocateInTree: { rowID in
                                     guard !isLocked, appState.coding.isVisible(rowID),
-                                          let row = appState.coding.rowSummaries.first(where: { $0.id == rowID }),
+                                          let row = appState.coding.displayedRow(rowID),
                                           let code = row.llt?.code,
                                           let term = appState.activeReader?.term(code: code, level: .llt) else { return }
                                     appState.coding.selectedTermID = rowID
@@ -901,10 +897,9 @@ struct CodingWorkspaceView: View {
                 selection: Binding(
                     get: { appState.coding.showUniqueTerms },
                     set: { next in
-                        appState.coding.showUniqueTerms = next
-                        if next {
-                            appState.coding.drilldownReturnState = nil
-                        }
+                        if next && appState.coding.drilldownReturnState != nil {
+                            appState.coding.returnToUniqueViewFromDrilldown()
+                        } else { appState.coding.showUniqueTerms = next }
                     }
                 )
             )
@@ -1953,19 +1948,10 @@ struct CodingWorkspaceView: View {
             originalRowNumber: originalRowNumber,
             isCurrentRowException: isException
         )
-        if let model = appState.coding.displayModel(for: termID) {
-            appState.coding.recodeTarget = RecodeTarget(
-                termID: model.id,
-                rawTerm: model.rawTerm,
-                codingType: model.codingType,
-                decision: model.decision,
-                suggestion: model.suggestion,
-                rowScopeContext: ctx
-            )
-            return
-        }
+        guard let column = appState.coding.targetColumnIndex else { return }
+        let key = OccurrenceKey(sheet:sheetName,column:column,row:originalRowNumber)
         Task {
-            if let detail = try? await session.detail(id: termID) {
+            if let detail = try? await session.detail(id: termID, position:key) {
                 await MainActor.run {
                     guard appState.coding.session === session, !isLocked else { return }
                     appState.coding.recodeTarget = RecodeTarget(
@@ -1974,6 +1960,7 @@ struct CodingWorkspaceView: View {
                         codingType: detail.summary.domain,
                         decision: detail.item.decision,
                         suggestion: detail.item.suggestion,
+                        preselectedLLT: detail.summary.llt.flatMap { appState.activeReader?.term(code:$0.code,level:.llt) }.flatMap { $0.current ? $0 : nil },
                         rowScopeContext: ctx
                     )
                 }
@@ -1984,20 +1971,10 @@ struct CodingWorkspaceView: View {
     private func openRecodeFromUnique(rowID: String) {
         guard !isLocked else { return }
         let ctx = appState.coding.makeUniqueScopeContext(termID: rowID)
-        if let model = appState.coding.displayModel(for: rowID) {
-            appState.coding.recodeTarget = RecodeTarget(
-                termID: model.id,
-                rawTerm: model.rawTerm,
-                codingType: model.codingType,
-                decision: model.decision,
-                suggestion: model.suggestion,
-                rowScopeContext: ctx
-            )
-            return
-        }
+        let scope = appState.coding.uniqueSheetScope
         guard let session = appState.coding.session else { return }
         Task {
-            if let detail = try? await session.detail(id: rowID) {
+            if let detail = try? await session.detail(id: rowID, sheetName:scope) {
                 await MainActor.run {
                     guard appState.coding.session === session, !isLocked else { return }
                     appState.coding.recodeTarget = RecodeTarget(
@@ -2006,6 +1983,7 @@ struct CodingWorkspaceView: View {
                         codingType: detail.summary.domain,
                         decision: detail.item.decision,
                         suggestion: detail.item.suggestion,
+                        preselectedLLT: detail.summary.llt.flatMap { appState.activeReader?.term(code:$0.code,level:.llt) }.flatMap { $0.current ? $0 : nil },
                         rowScopeContext: ctx
                     )
                 }
@@ -2014,13 +1992,11 @@ struct CodingWorkspaceView: View {
     }
 
     private func markRowScoped(sheetName: String, originalRowNumber: Int, termID: String, state: ReviewState, note: String, toast: String) {
+        guard let token = appState.coding.revisionToken, let column = appState.coding.targetColumnIndex else { return }
+        let key = OccurrenceKey(sheet:sheetName,column:column,row:originalRowNumber)
         Task {
             do {
-                try await appState.applyRowDecision(
-                    termID: termID,
-                    input: DecisionInput(state: state, note: note),
-                    scope: .singleRow(sheetName: sheetName, originalRowNumber: originalRowNumber)
-                )
+                try await appState.applyRowBatch([.init(key:key,termID:termID)],input:.init(state:state,note:note),expected:token)
                 appState.showToast(toast, severity: .ok)
             } catch {
                 appState.showToast(error.localizedDescription, severity: .p1)
@@ -2028,19 +2004,16 @@ struct CodingWorkspaceView: View {
         }
     }
 
-    private func batchApplyRowDecisions(sheetName: String, targets: [(originalRowNumber: Int, termID: String)], state: ReviewState, note: String, toast: String) {
-        guard !isLocked, !targets.isEmpty else { return }
+    private func batchApplyRowDecisions(sheetName: String, targets: [(originalRowNumber: Int, termID: String?)], state: ReviewState, note: String, toast: String) {
+        guard !isLocked, let token = appState.coding.revisionToken, let column = appState.coding.targetColumnIndex else { return }
+        let positions = targets.map {
+            RowDecisionTarget(key: .init(sheet:sheetName,column:column,row:$0.originalRowNumber),termID:$0.termID)
+        }
         Task {
             do {
-                for t in targets {
-                    try await appState.applyRowDecision(
-                        termID: t.termID,
-                        input: DecisionInput(state: state, note: note),
-                        scope: .singleRow(sheetName: sheetName, originalRowNumber: t.originalRowNumber)
-                    )
-                }
+                let result = try await appState.applyRowBatch(positions,input:.init(state:state,note:note),expected:token)
                 appState.coding.selectedOriginalRowsBySheet[sheetName] = []
-                appState.showToast(toast, severity: .ok)
+                appState.showToast("\(toast) \(result.changed) 行，跳过空原话 \(result.skippedBlank) 行", severity: .ok)
             } catch {
                 appState.showToast(error.localizedDescription, severity: .p1)
             }
@@ -2080,8 +2053,10 @@ struct CodingWorkspaceView: View {
     private func saveDecisionToStore(rowID: String) {
         guard !isLocked, appState.coding.isVisible(rowID) else { return }
         let session = appState.coding.session
+        let revision = appState.coding.tableRevision
         Task {
             do {
+                guard appState.coding.session === session, appState.coding.tableRevision == revision else { throw CodingError.superseded }
                 try await appState.saveCodingDecisionToStore(rowID: rowID)
                 await MainActor.run {
                     guard appState.coding.session === session else { return }
@@ -2339,10 +2314,10 @@ struct CodingWorkspaceView: View {
     }
 
     private var exportConfigBody: some View {
-        let filteredCount = appState.coding.snapshotIDs(.filtered).count
-        let selectedCount = appState.coding.snapshotIDs(.selected).count
-        let domainCount = appState.coding.snapshotIDs(.domain).count
-        let allCount = appState.coding.snapshotIDs(.all).count
+        let filteredCount = appState.coding.exportPlan(.filtered).rows.count
+        let selectedCount = appState.coding.exportPlan(.selected).rows.count
+        let domainCount = appState.coding.exportPlan(.domain).rows.count
+        let allCount = appState.coding.exportPlan(.all).rows.count
 
         var rangeItems: [SegmentedItem<CodingState.ResultRange>] = [
             SegmentedItem(value: .filtered, title: "当前筛选", count: filteredCount),
@@ -2354,8 +2329,8 @@ struct CodingWorkspaceView: View {
         rangeItems.append(SegmentedItem(value: .all, title: "全部域", count: allCount))
 
         let effectiveRange: CodingState.ResultRange = (exportRange == .domain && appState.coding.codingTypeFilter == nil) ? .filtered : exportRange
-        let targetIDs = Set(appState.coding.snapshotIDs(effectiveRange))
-        let targetRows = appState.coding.rowSummaries.filter { targetIDs.contains($0.id) }
+        let plan = appState.coding.exportPlan(effectiveRange)
+        let targetRows = plan.rows.map(\.row)
         let exportable = targetRows.filter { $0.status.exportable }.count
         let exceptions = targetRows.filter { $0.status == .attention || $0.status == .query }.count
         let ignored = targetRows.filter { $0.status == .ignored }.count
@@ -2407,23 +2382,22 @@ struct CodingWorkspaceView: View {
             }
 
             HStack(spacing: 8) {
-                SecondaryActionButton(title: "仅导出正式 CSV", form: true, isEnabled: !targetIDs.isEmpty && exportable > 0 && !isLocked) {
-                    appState.exportCodedCSV(range: effectiveRange)
+                SecondaryActionButton(title: "仅导出正式 CSV", form: true, isEnabled: !targetRows.isEmpty && exportable > 0 && !isLocked) {
+                    appState.exportCodedCSV(range: effectiveRange, frozen: plan.scope)
                 }
-                SecondaryActionButton(title: "仅导出异常 CSV", form: true, isEnabled: !targetIDs.isEmpty && !isLocked) {
-                    appState.exportExceptionsCSV(range: effectiveRange)
+                SecondaryActionButton(title: "仅导出异常 CSV", form: true, isEnabled: !targetRows.isEmpty && !isLocked) {
+                    appState.exportExceptionsCSV(range: effectiveRange, frozen: plan.scope)
                 }
                 Spacer()
-                PrimaryActionButton(title: "导出清单包", icon: "folder.badge.plus", form: true, isEnabled: !targetIDs.isEmpty && !isLocked) {
-                    exportCodingBundleWithCompletion(targetIDs: targetIDs)
+                PrimaryActionButton(title: "导出清单包", icon: "folder.badge.plus", form: true, isEnabled: !targetRows.isEmpty && !isLocked) {
+                    exportCodingBundleWithCompletion(scope: plan.scope, fullExport: effectiveRange == .all)
                 }
             }
         }
     }
 
-    private func exportCodingBundleWithCompletion(targetIDs: Set<String>) {
+    private func exportCodingBundleWithCompletion(scope: CodingScope, fullExport: Bool) {
         guard let session = appState.coding.session else { return }
-        let fullExport = targetIDs == Set(appState.coding.rowSummaries.map(\.id))
         let panel = NSSavePanel()
         let baseName = (appState.coding.sourceFilename as NSString).deletingPathExtension
         let ver = appState.coding.boundDictionary?.version ?? ""
@@ -2436,7 +2410,8 @@ struct CodingWorkspaceView: View {
         Task {
             do {
                 if fullExport {
-                    let receipt = try await appState.exportAndContinue(kind: .coding, to: url)
+                    guard case .positions(_,let expected?) = scope else { throw CodingError.superseded }
+                    let receipt = try await appState.exportAndContinue(kind: .coding, to: url, expectedCodingRevision:expected)
                     await MainActor.run {
                         appState.dismissToast()
                         appState.lastAIBatch = nil
@@ -2444,7 +2419,7 @@ struct CodingWorkspaceView: View {
                         exportReceipt = receipt
                     }
                 } else {
-                    let bundle = try await session.exportBundle(to: url, scope: .ids(targetIDs))
+                    let bundle = try await session.exportBundle(to: url, scope: scope)
                     await MainActor.run {
                         appState.dismissToast()
                         appState.lastAIBatch = nil

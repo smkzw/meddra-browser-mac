@@ -93,6 +93,7 @@ private struct ColumnIndex: Sendable {
 public struct SheetTableModel: Sendable {
   public let sheetName: String, originalOrderIndex: Int, columns: [SheetColumnSpec],
     headerRows: [Int]
+  public internal(set) var targetColumnIndex: Int?
   public internal(set) var rows: [SheetRowHandle]
   var part: String?
   private var index = [String: ColumnIndex]()
@@ -126,7 +127,7 @@ public struct SheetTableModel: Sendable {
   }
   public func rowIndices(
     filters: [ColumnFilterSpec] = [], sort: SheetSort = .original,
-    buckets: Set<CodingTriageBucket> = []
+    buckets: Set<CodingTriageBucket> = [], search: String = "", termID: String? = nil
   ) -> [Int] {
     var result = Array(rows.indices)
     if !buckets.isEmpty {
@@ -140,6 +141,21 @@ public struct SheetTableModel: Sendable {
           && (text.isEmpty || col.lower[i].contains(text))
       }
       result.removeAll { !keep[col.ranks[$0]] }
+    }
+    if let termID { result.removeAll { rows[$0].coding?.id != termID } }
+    let query = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if !query.isEmpty {
+      result.removeAll { i in
+        let row = rows[i]
+        if let c = row.coding {
+          if c.rawTerm.lowercased().contains(query) { return false }
+          if [c.llt, c.pt, c.soc].compactMap({ $0 }).contains(where: {
+            String($0.code).contains(query) || $0.primary.lowercased().contains(query)
+              || $0.secondary.lowercased().contains(query)
+          }) { return false }
+        }
+        return !row.cells.contains { $0.lowercased().contains(query) }
+      }
     }
     let ascending: Bool
     let key: String
@@ -162,10 +178,10 @@ public struct SheetTableModel: Sendable {
     }
     return result
   }
-  public func facets(for key: String, filters: [ColumnFilterSpec] = []) -> FacetQueryResult {
+  public func facets(for key: String, filters: [ColumnFilterSpec] = [], buckets: Set<CodingTriageBucket> = [], search: String = "", termID: String? = nil) -> FacetQueryResult {
     guard let col = index[key] else { return .init(values: []) }
     var counts = [Int](repeating: 0, count: col.values.count)
-    for i in rowIndices(filters: filters.filter { $0.columnKey != key }) {
+    for i in rowIndices(filters: filters.filter { $0.columnKey != key }, buckets: buckets, search: search, termID: termID) {
       counts[col.ranks[i]] += 1
     }
     return .init(
@@ -189,7 +205,7 @@ public struct SheetStore: Sendable {
         SheetColumnSpec(
           index: c.index, title: c.displayName,
           tooltip: sheet.headers.map { $0.cells[c.index] ?? "" }.joined(separator: "\n"),
-          oid: c.oid, isSensitive: c.isSensitive)
+          oid: c.oid, isSensitive: c.isSensitive || ListingParser.isSensitiveHeader(c.displayName))
       }
       guard columns.count * sheet.rows.count <= 8_000_000 else {
         throw ListingError.limitExceeded("所选工作表过大，请拆分后导入。")
@@ -215,7 +231,12 @@ public enum RowOverrideScope: Sendable {
 }
 public struct OccurrenceKey: Codable, Hashable, Sendable {
   public let sheet: String, column: Int, row: Int
-  init(_ o: ListingOccurrence) {
+  public init(sheet: String, column: Int, row: Int) {
+    self.sheet = sheet
+    self.column = column
+    self.row = row
+  }
+  public init(_ o: ListingOccurrence) {
     sheet = o.sheet
     column = o.column
     row = o.row
@@ -223,8 +244,26 @@ public struct OccurrenceKey: Codable, Hashable, Sendable {
 }
 public struct ScopedDecision: Codable, Equatable, Sendable {
   public let key: OccurrenceKey, decision: CodingDecision, isException: Bool
+  // A row exception can temporarily mask a sheet decision. Clearing it restores that decision.
+  public internal(set) var inherited: CodingDecision? = nil
 }
 public struct EffectiveOccurrence: Sendable {
   public let occurrence: ListingOccurrence, row: CodingRowSummary, decision: CodingDecision,
     isException: Bool
+}
+
+public struct CodingRevision: Equatable, Sendable {
+  public let sessionID: UUID, dictionary: DictionaryIdentity, revision: UInt64
+}
+
+public struct RowDecisionTarget: Sendable {
+  public let key: OccurrenceKey, termID: String?
+  public init(key: OccurrenceKey, termID: String?) {
+    self.key = key
+    self.termID = termID
+  }
+}
+
+public struct RowEditResult: Sendable {
+  public let changed: Int, skippedBlank: Int, preservedExceptions: Int
 }

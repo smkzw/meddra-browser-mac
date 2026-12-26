@@ -33,6 +33,18 @@ public enum CSVExporter {
     private static func metadata(_ snapshot: CodingSnapshot, _ occurrence: ListingOccurrence) -> [String] {
         snapshot.selectedMetaColumns.map { reference in occurrence.metadata.first { $0.column == reference }?.value ?? "" }
     }
+    // All three files must partition the exact preview. Reject stale or incomplete positions.
+    static func validatePositions(_ items: [CodingItem], scope: CodingScope) throws {
+        guard case .positions(let expected, _) = scope else { return }
+        var remaining = expected
+        for item in items {
+            for occurrence in item.term.occurrences {
+                guard remaining.remove(OccurrenceKey(occurrence)) != nil else { throw CodingError.invalidTerm }
+            }
+        }
+        guard remaining.isEmpty else { throw CodingError.invalidTerm }
+    }
+
     private static func validate(_ snapshot: CodingSnapshot, reader: Mdx2Reader) throws {
         if case .versionLocked(let reason) = snapshot.status { throw CodingError.versionLocked(reason) }
         if let reason = CodingSession.lockReason(bound: snapshot.dictionary, current: DictionaryIdentity(reader: reader)) { throw CodingError.versionLocked(reason) }

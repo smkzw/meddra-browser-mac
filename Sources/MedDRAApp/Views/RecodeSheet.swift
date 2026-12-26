@@ -36,7 +36,7 @@ struct RecodeSheet: View {
     }
 
     var body: some View {
-        let canSave = selectedCandidate != nil && (!isCompound || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let canSave = selectedCandidate != nil && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -275,6 +275,9 @@ struct RecodeSheet: View {
                             Image(systemName: "info.circle")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(palette.textAccent)
+                            if ctx.existingExceptionCount > 0 {
+                                Toggle("连同特例一并重置", isOn: $overwriteExistingExceptions)
+                            }
                             Text(summary)
                                 .font(AppPalette.microFont(weight: .medium))
                                 .foregroundStyle(palette.inkBody)
@@ -309,7 +312,7 @@ struct RecodeSheet: View {
                         }
                     }
 
-                    Text(isCompound ? "修改说明（复合事件单编必填）：" : "修改说明（选填）：")
+                    Text(isCompound ? "修改说明（复合事件单编必填）：" : "修改说明（必填）：")
                         .font(AppPalette.compactFont(weight: .medium))
                         .foregroundStyle(isCompound ? palette.semantic(.p0).fg : palette.inkBody)
 
@@ -386,10 +389,10 @@ struct RecodeSheet: View {
     }
 
     private func saveRecode() {
-        let canSave = selectedCandidate != nil && (!isCompound || !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        let canSave = selectedCandidate != nil && !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         guard canSave, !isSaving, let cand = selectedCandidate else { return }
         isSaving = true
-        let finalNote = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isCompound ? "修改编码" : note
+        let finalNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
             let ok: Bool
             if let override = target.onSaveOverride {
@@ -403,18 +406,31 @@ struct RecodeSheet: View {
                         overwriteExistingExceptions: overwriteExistingExceptions
                     )
                 do {
-                    try await appState.applyRowDecision(
+                    guard ctx.column == appState.coding.targetColumnIndex else { throw CodingError.superseded }
+                    let result = try await appState.applyRowDecision(
                         termID: target.termID,
                         input: DecisionInput(state: .modified, lltCode: cand.term.code, ptCode: cand.term.parentPT, note: finalNote),
-                        scope: scope
+                        scope: scope, expected: ctx.expected
                     )
                     let msg = applySingleRowOnly
                         ? "已设第 \(ctx.originalRowNumber) 行特例为 LLT \(cand.term.codeText)"
-                        : "已修改本表相同原话为 LLT \(cand.term.codeText)"
+                        : "已修改本表 \(result.changed) 行为 LLT \(cand.term.codeText)"
                     appState.showToast(msg, severity: .ok)
                     ok = true
                 } catch {
                     appState.showToast(error.localizedDescription, severity: .p1)
+                    ok = false
+                }
+            } else if let ctx = target.rowScopeContext {
+                do {
+                    let result = try await appState.applyUniqueDecision(ids:[target.termID],sheets:ctx.sheets,
+                        overwriteExistingExceptions:overwriteExistingExceptions,
+                        input:.init(state:.modified,lltCode:cand.term.code,ptCode:cand.term.parentPT,note:finalNote),
+                        expected:ctx.expected)
+                    appState.showToast("已改码 \(result.changed) 行，保留特例 \(result.preservedExceptions) 行",severity:.ok)
+                    ok = true
+                } catch {
+                    appState.showToast(error.localizedDescription,severity:.p1)
                     ok = false
                 }
             } else {

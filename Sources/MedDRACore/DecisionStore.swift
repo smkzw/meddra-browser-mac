@@ -8,13 +8,14 @@ public struct SavedDecision: Codable, Equatable, Sendable, Identifiable {
 }
 
 public actor DecisionStore {
-    private let file: URL
-    private var entries: [String: SavedDecision]?
+    // A synchronous commit lets the session validate and persist without actor re-entry.
+    private nonisolated let lock = NSLock()
+    private nonisolated let file: URL
     public init(file: URL = URL.applicationSupportDirectory.appending(path: "MedDRABrowser/decisions.json")) {
         self.file = file
     }
 
-    private func decode(_ data: Data) throws -> [String: SavedDecision] {
+    private nonisolated func decode(_ data: Data) throws -> [String: SavedDecision] {
         let rows = try JSONDecoder().decode([SavedDecision].self, from: data)
         var result = [String: SavedDecision]()
         for row in rows {
@@ -27,20 +28,17 @@ public actor DecisionStore {
         }
         return result
     }
-    private func read() throws -> [String: SavedDecision] {
-        if let entries { return entries }
-        let loaded = FileManager.default.fileExists(atPath: file.path) ? try decode(Data(contentsOf: file)) : [:]
-        entries = loaded
-        return loaded
+    private nonisolated func read() throws -> [String: SavedDecision] {
+        return FileManager.default.fileExists(atPath: file.path) ? try decode(Data(contentsOf: file)) : [:]
     }
-    private func persist(_ rows: [String: SavedDecision]) throws {
+    private nonisolated func persist(_ rows: [String: SavedDecision]) throws {
         try FileManager.default.createDirectory(
             at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try JSONEncoder().encode(Array(rows.values)).write(to: file, options: .atomic)
-        entries = rows
     }
     public func list(text: String = "", domain: CodingType? = nil, version: String? = nil) throws -> [SavedDecision] {
-        try read().values.filter {
+        lock.lock(); defer { lock.unlock() }
+        return try read().values.filter {
             (domain == nil || $0.domain == domain) && (version == nil || $0.dictionaryVersion == version)
                 && (text.isEmpty || $0.normalizedRawTerm.localizedCaseInsensitiveContains(text)
                     || $0.rationale.localizedCaseInsensitiveContains(text) || String($0.lltCode).contains(text))
@@ -50,6 +48,13 @@ public actor DecisionStore {
     public func save(domain: CodingType, rawTerm: String, lltCode: UInt32, rationale: String, reader: Mdx2Reader) throws
         -> SavedDecision
     {
+        try saveValidated(domain: domain, rawTerm: rawTerm, lltCode: lltCode, rationale: rationale, reader: reader)
+    }
+    @discardableResult
+    nonisolated func saveValidated(domain: CodingType, rawTerm: String, lltCode: UInt32, rationale: String,
+                                  reader: Mdx2Reader) throws -> SavedDecision {
+        lock.lock(); defer { lock.unlock() }
+        try Task.checkCancellation()
         let (_, pt, soc) = try CodingSession.validatedCodes(llt: lltCode, pt: nil, reader: reader)
         let raw = ClinicalLinguistics.normalize(rawTerm)
         guard !raw.isEmpty else { throw CodingError.invalidTerm }
@@ -62,12 +67,14 @@ public actor DecisionStore {
         return row
     }
     public func delete(id: String) throws {
+        lock.lock(); defer { lock.unlock() }
         var all = try read()
         all.removeValue(forKey: id)
         try persist(all)
     }
     public func exportJSON() throws -> Data { try JSONEncoder().encode(list()) }
     public func importJSON(_ data: Data) throws {
+        lock.lock(); defer { lock.unlock() }
         let incoming = try decode(data)
         try persist(read().merging(incoming) { old, new in old.updatedAt > new.updatedAt ? old : new })
     }

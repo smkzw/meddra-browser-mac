@@ -70,6 +70,7 @@ public struct DraftPack: Codable, Sendable {
               Set(listing.columnOverrides.map(\.reference)).count == listing.columnOverrides.count,
               Set(listing.selectedMetaColumns).count == listing.selectedMetaColumns.count,
               (listing.columnOverrides.map(\.reference) + listing.selectedMetaColumns).allSatisfy(validReference) else { throw CodingError.invalidDraft("草稿来源、列配置或术语数量无效。") }
+        try listing.validateColumnRoles()
         let targets = Dictionary(uniqueKeysWithValues: listing.columnOverrides.map { ($0.reference, $0.codingType) })
         let selected = Dictionary(grouping:listing.selectedMetaColumns,by: \.sheetName).mapValues { Set($0) }
         var names = [ColumnReference:String]()
@@ -115,9 +116,12 @@ public struct DraftPack: Codable, Sendable {
         if let overrides, !overrides.isEmpty {
             let positions = Dictionary(uniqueKeysWithValues:terms.flatMap { t in t.occurrences.map { (OccurrenceKey($0),t.id) } })
             guard Set(overrides.map(\.key)).count == overrides.count,
-                  overrides.allSatisfy({ positions[$0.key] == $0.decision.termID }) else { throw CodingError.invalidDraft("行决定位置无效。") }
+                  overrides.allSatisfy({ row in
+                      positions[row.key] == row.decision.termID &&
+                        (row.inherited == nil || (row.isException && row.inherited?.termID == row.decision.termID))
+                  }) else { throw CodingError.invalidDraft("行决定位置无效。") }
         }
-        for decision in decisions + (overrides ?? []).map(\.decision) {
+        for decision in decisions + (overrides ?? []).map(\.decision) + (overrides ?? []).compactMap(\.inherited) {
             if let source = decision.baselineSourceName {
                 guard !source.isEmpty, source.utf8.count <= 1024, !source.contains("/"), !source.contains("\\"),
                       decision.state == .accepted || decision.state == .modified, decision.note.hasPrefix("沿用上轮签核") else {
@@ -145,7 +149,8 @@ public struct DraftPack: Codable, Sendable {
         var records = try array(top["decisions"])
         if let entries = top["overrides"] {
             for entry in try array(entries) {
-                let item = try object(entry,allowed:["key","decision","isException"])
+                let item = try object(entry,allowed:["key","decision","isException","inherited"],required:["key","decision","isException"])
+                if let inherited = item["inherited"] { records.append(inherited) }
                 _ = try object(item["key"] as Any,allowed:["sheet","row","column"])
                 records.append(item["decision"] as Any)
             }

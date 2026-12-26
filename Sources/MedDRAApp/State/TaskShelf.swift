@@ -218,14 +218,14 @@ extension AppState {
     }
   }
 
-  func exportAndContinue(kind: SessionKind, to directory: URL) async throws -> ExportReceipt {
+  func exportAndContinue(kind: SessionKind, to directory: URL, expectedCodingRevision: CodingRevision? = nil) async throws -> ExportReceipt {
     guard !isSwitchingRelease, let reader = activeReader else { throw CodingError.superseded }
     switch kind {
     case .coding:
       guard let session = coding.session, session.dictionary == activeIdentity, !coding.isSuggesting
       else { throw CodingError.superseded }
       let revision = await session.viewRevision
-      let bundle = try await session.exportBundle(to: directory, scope: .all)
+      let bundle = try await session.exportBundle(to: directory, scope: .all, expected:expectedCodingRevision)
       let current = await session.viewRevision
       guard coding.session === session, activeReader === reader, current == revision else {
         throw CodingError.superseded

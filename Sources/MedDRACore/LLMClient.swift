@@ -200,9 +200,21 @@ public actor LLMClient {
   private let key: String, effort: String?, config: URLSessionConfiguration, limits: AITimeouts,
     backoff: UInt64
   private let owner = UUID(), permissionError: Bool
-  @TaskLocal private static var approvedOwner: UUID?
+  private final class LoadApproval: @unchecked Sendable {
+    private let lock = NSLock()
+    private var owner: UUID?
+    init(_ owner: UUID) { self.owner = owner }
+    func consume(for id: UUID) -> Bool {
+      lock.withLock {
+        guard owner == id else { return false }
+        owner = nil
+        return true
+      }
+    }
+  }
+  @TaskLocal private static var approval: LoadApproval?
   public nonisolated func withConfirmedLoad(_ retry: () -> Void) {
-    Self.$approvedOwner.withValue(owner, operation: retry)
+    Self.$approval.withValue(LoadApproval(owner), operation: retry)
   }
   private var epoch = 0, active = [UUID:URLSession](), pausedUntil = 0.0
 
@@ -482,7 +494,7 @@ public actor LLMClient {
 
   func authorizeBatch(confirmed: Bool) async throws -> Int {
     let ticket = epoch
-    if !confirmed && Self.approvedOwner != owner {
+    if !confirmed && Self.approval?.consume(for:owner) != true {
       guard ["qwen","deepseek"].contains(preset.model),
             try await probeCatalog().status[preset.model] == .resident else { throw Failure.confirmation }
     }
@@ -521,10 +533,8 @@ public actor LLMClient {
     confirmedEviction: Bool = false
   ) async throws -> AIRecommendation? {
     try await limited {
-      if let model = DGXModel.find(preset.model),
-        model.id != "qwen" && !confirmedEviction && Self.approvedOwner != owner
-      {
-        guard model.id == "deepseek", try await catalog().status[model.id] == .resident else {
+      if !confirmedEviction && Self.approval?.consume(for:owner) != true {
+        guard try await catalog().status[preset.model] == .resident else {
           throw Failure.confirmation
         }
       }

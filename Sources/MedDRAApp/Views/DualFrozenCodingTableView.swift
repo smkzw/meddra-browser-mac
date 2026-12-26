@@ -986,8 +986,8 @@ struct DualFrozenCodingTableRepresentable: NSViewRepresentable {
     let onClearDecisionRow: (_ originalRowNumber: Int, _ termID: String) -> Void
     let onSaveDecision: (_ termID: String) -> Void
     let onLocateInTree: (_ termID: String) -> Void
-    var onBatchQueryRows: (([(originalRowNumber: Int, termID: String)]) -> Void)? = nil
-    var onBatchIgnoreRows: (([(originalRowNumber: Int, termID: String)]) -> Void)? = nil
+    var onBatchQueryRows: (([(originalRowNumber: Int, termID: String?)]) -> Void)? = nil
+    var onBatchIgnoreRows: (([(originalRowNumber: Int, termID: String?)]) -> Void)? = nil
 
     func makeCoordinator() -> DualCodingTableCoordinator {
         DualCodingTableCoordinator(parent: self)
@@ -1112,7 +1112,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         let paletteChanged = lastIsDark != next.palette.isDark
         let langChanged = lastLanguage != next.language
         let lockChanged = lastIsLocked != next.isLocked
-        let sheetChanged = lastSheetName != next.table.sheetName
+        let sheetChanged = lastSheetName != next.table.sheetName || table.targetColumnIndex != next.table.targetColumnIndex
         let densityChanged = lastCompactDensity != next.compactRowDensity
         let expandChanged = lastExpandCoding != next.expandCodingColumns
         let hiddenChanged = lastHiddenColumns != next.hiddenColumnIndices
@@ -1442,7 +1442,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         let r = sender.clickedRow
         guard r >= 0, r < visibleIndices.count else { return }
         let row = table.rows[visibleIndices[r]]
-        guard let tid = row.coding?.id ?? row.termID, row.coding?.llt != nil else { return }
+        guard let tid = row.coding?.id, row.coding?.llt != nil else { return }
         parent.onDoubleClickLLT(row.originalRowNumber, tid)
     }
 
@@ -1476,13 +1476,13 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         if idxs.count == 1, let r = idxs.first, r < visibleIndices.count {
             let item = table.rows[visibleIndices[r]]
             parent.onMultiSelectRows([])
-            parent.onSelectRow(item.originalRowNumber, item.coding?.id ?? item.termID)
+            parent.onSelectRow(item.originalRowNumber, item.coding?.id)
         } else if idxs.count >= 2 {
             let nums = Set(idxs.compactMap { $0 < visibleIndices.count ? table.rows[visibleIndices[$0]].originalRowNumber : nil })
             parent.onMultiSelectRows(nums)
             if let r = src.selectedRow >= 0 ? src.selectedRow : idxs.first, r < visibleIndices.count {
                 let item = table.rows[visibleIndices[r]]
-                parent.onSelectRow(item.originalRowNumber, item.coding?.id ?? item.termID)
+                parent.onSelectRow(item.originalRowNumber, item.coding?.id)
             }
         } else {
             parent.onMultiSelectRows([])
@@ -1559,7 +1559,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 palette: pal,
                 subColor: subColor,
                 onLLTMouseDown: { [weak self] in
-                    guard let self, let tid = coding?.id ?? item.termID else { return }
+                    guard let self, let tid = coding?.id else { return }
                     self.parent.onClickLLT(item.originalRowNumber, tid)
                 },
                 onCopyCode: { [weak self] code in
@@ -1652,8 +1652,12 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         let menu = NSMenu()
         menu.autoenablesItems = false
         let locked = parent.isLocked
+        let revision = parent.tableRevision
         func add(_ title: String, enabled: Bool = true, _ action: @escaping () -> Void) {
-            let mi = ClosureMenuItem(title: title, handler: action)
+            let mi = ClosureMenuItem(title: title) { [weak self] in
+                guard let self, self.parent.tableRevision == revision else { return }
+                action()
+            }
             mi.isEnabled = enabled
             menu.addItem(mi)
         }
@@ -1683,15 +1687,13 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         let sel = clickedTable.selectedRowIndexes
         if sel.count >= 2 {
             let selectedRows = sel.compactMap { $0 < visibleIndices.count ? table.rows[visibleIndices[$0]] : nil }
-            let codedTargets = selectedRows.compactMap { r -> (originalRowNumber: Int, termID: String)? in
-                guard let tid = r.coding?.id ?? r.termID else { return nil }
-                return (r.originalRowNumber, tid)
-            }
-            add("批量待质疑（\(selectedRows.count) 行）", enabled: !locked && !codedTargets.isEmpty) { [weak self] in
+            let codedTargets = selectedRows.map { (originalRowNumber: $0.originalRowNumber, termID: $0.coding?.id) }
+            let hasTarget = codedTargets.contains { $0.termID != nil }
+            add("批量待质疑（\(selectedRows.count) 行）", enabled: !locked && hasTarget) { [weak self] in
                 guard !locked else { return }
                 self?.parent.onBatchQueryRows?(codedTargets)
             }
-            add("批量忽略（\(selectedRows.count) 行）", enabled: !locked && !codedTargets.isEmpty) { [weak self] in
+            add("批量忽略（\(selectedRows.count) 行）", enabled: !locked && hasTarget) { [weak self] in
                 guard !locked else { return }
                 self?.parent.onBatchIgnoreRows?(codedTargets)
             }
@@ -1720,6 +1722,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         if let llt = coding.llt {
             add("采纳当前编码 (\(llt.code))", enabled: canAccept) { [weak self] in
                 guard canAccept else { return }
+                self?.parent.onSelectRow(item.originalRowNumber, coding.id)
                 self?.parent.onAcceptDisplayed(coding.id, llt.code)
             }
         }
@@ -1747,6 +1750,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         menu.addItem(.separator())
         add("存入决策库", enabled: canSave) { [weak self] in
             guard canSave else { return }
+            self?.parent.onSelectRow(item.originalRowNumber, coding.id)
             self?.parent.onSaveDecision(coding.id)
         }
         add("查看详情   D") { [weak self] in
@@ -1754,6 +1758,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         }
         add("在 5 级树中定位", enabled: !locked && coding.llt != nil) { [weak self] in
             guard !locked else { return }
+            self?.parent.onSelectRow(item.originalRowNumber, coding.id)
             self?.parent.onLocateInTree(coding.id)
         }
         if occCount > 1 {

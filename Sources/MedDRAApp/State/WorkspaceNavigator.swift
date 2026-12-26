@@ -134,6 +134,9 @@ struct RecodeRowScopeContext: Sendable {
     let existingExceptionCount: Int
     let isCurrentRowException: Bool
     let affectedSheetsSummary: String?
+    var expected: CodingRevision? = nil
+    var sheets: Set<String> = []
+    var column: Int? = nil
 }
 
 /// Lightweight target model for RecodeSheet (supports prefilling from compound segment candidates).

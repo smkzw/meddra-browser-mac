@@ -95,7 +95,7 @@ final class LLMClientTests: XCTestCase {
     o.levels = [.llt]
     let hits = SearchEngine(reader: reader).search("头痛", options: o).hits
     XCTAssertGreaterThan(hits.count, 12)
-    StubHTTP.reset([stream(#"{"lltCode":"10019211","confidence":0.97}"#)])
+    StubHTTP.reset(catalog + [stream(#"{"lltCode":"10019211","confidence":0.97}"#)])
     for offline in [client(false), client(key: " ")] {
       do {
         _ = try await offline.recommend(rawTerm: "头痛", domain: .ae, hits: hits, reader: reader)
@@ -107,7 +107,7 @@ final class LLMClientTests: XCTestCase {
       rawTerm: "头痛，姓名:测试，SUBJID:TEST001", domain: .ae, hits: hits, reader: reader)
     XCTAssertEqual(answer?.llt.code, 10_019_211)
     let request = try XCTUnwrap(
-      try JSONSerialization.jsonObject(with: StubHTTP.bodies[0]) as? [String: Any])
+      try JSONSerialization.jsonObject(with: StubHTTP.bodies[1]) as? [String: Any])
     XCTAssertEqual(request["stream"] as? Bool, true)
     let text = try XCTUnwrap((request["messages"] as? [[String: String]])?.last?["content"])
     XCTAssertFalse(text.contains("TEST001"))
@@ -145,7 +145,7 @@ final class LLMClientTests: XCTestCase {
   func testBackoffTruncationAndKeywordLookup() async throws {
     let reader = try V22Tests().licensed()
     let ai = client()
-    StubHTTP.reset([
+    StubHTTP.reset(catalog + [
       .body(429, "application/json", ""), .body(503, "application/json", ""),
       .body(200, "application/json", chunk("", finish: "length")),
       stream(#"{"keyword":"头痛","confidence":0.99}"#),
@@ -153,18 +153,18 @@ final class LLMClientTests: XCTestCase {
     ])
     let result = try await ai.recommend(rawTerm: "口语", domain: .ae, hits: [], reader: reader)
     XCTAssertEqual(result?.llt.code, 10_019_211)
-    let budgets = try StubHTTP.bodies.map {
+    let budgets = try StubHTTP.bodies.dropFirst().map {
       (try JSONSerialization.jsonObject(with: $0) as? [String: Any])?["max_tokens"] as? Int
     }
     XCTAssertEqual(budgets, Array(repeating: 65_536, count: 5))
-    StubHTTP.reset(Array(repeating: .body(429, "application/json", ""), count: 6))
+    StubHTTP.reset(catalog + Array(repeating: .body(429, "application/json", ""), count: 5) + catalog)
     for _ in 0..<2 {
       do {
         _ = try await ai.recommend(rawTerm: "口语", domain: .ae, hits: [], reader: reader)
         XCTFail()
       } catch LLMClient.Failure.paused {} catch LLMClient.Failure.http(429) {}
     }
-    XCTAssertEqual(StubHTTP.bodies.count, 5)
+    XCTAssertEqual(StubHTTP.bodies.filter { !$0.isEmpty }.count, 5)
   }
 
   func testCancellationReleasesPermitAndModels() async throws {
@@ -376,7 +376,7 @@ extension LLMClientTests {
       }
       let ai = LLMClient(
         enabled: true, apiKey: "test", protocolClasses: [StubHTTP.self], timeouts: limits)
-      StubHTTP.reset([reply])
+      StubHTTP.reset(catalog + [reply])
       do {
         _ = try await ai.recommend(rawTerm: "头痛", domain: .ae, hits: [], reader: reader)
         XCTFail()
@@ -408,7 +408,7 @@ extension LLMClientTests {
       chunk("<thi", finish: "", sse: true), chunk("nk>private</thin", finish: "", sse: true),
       chunk("k>\n\(fence)json\n\(answer)\n\(fence)", sse: true),
     ]
-    StubHTTP.reset([
+    StubHTTP.reset(catalog + [
       .body(
         200, "text/event-stream",
         chunks.map { "data: " + $0 + "\n\n" }.joined() + "data: [DONE]\n\n")
@@ -419,7 +419,7 @@ extension LLMClientTests {
     XCTAssertEqual(detail.ai?.rationale, "检查结果升高")
     XCTAssertEqual(detail.ai?.modelName, "qwen")
     let body = try XCTUnwrap(
-      try JSONSerialization.jsonObject(with: StubHTTP.bodies[0]) as? [String: Any])
+      try JSONSerialization.jsonObject(with: StubHTTP.bodies[1]) as? [String: Any])
     XCTAssertEqual(body["reasoning_effort"] as? String, "high")
     do {
       try await run.session.acceptDisplayed(id: id, expectedLLT: 10_019_211)
@@ -457,7 +457,7 @@ extension LLMClientTests {
       data: Data("AETERM,AELLTCD\n血小板升高,10019211".utf8), filename: "test.csv")
     try await app.startAudit(document: doc)
     let audit = try XCTUnwrap(app.audit)
-    StubHTTP.reset([ordinary(#"{"lltCode":"10051608","confidence":0.99,"rationale":"检查结果"}"#)])
+    StubHTTP.reset(catalog + [ordinary(#"{"lltCode":"10051608","confidence":0.99,"rationale":"检查结果"}"#)])
     let suggestion = try await app.requestAuditAI(rowID: audit.rows[0].id)
     XCTAssertEqual(suggestion?.llt.code, 10_051_608)
     XCTAssertFalse(app.auditHasUnsavedEdits)
@@ -487,7 +487,7 @@ extension LLMClientTests {
     let run = try QuickCoding("血小板降低\n高钾\n恶心呕吐", reader: reader)
     let rows = try await run.run()
     for row in rows.prefix(2) {
-      StubHTTP.reset([
+      StubHTTP.reset(catalog + [
         ordinary(#"{"keyword":"血小板计数升高","confidence":1}"#),
         ordinary(#"{"lltCode":"10051608","confidence":1,"rationale":"相反或不同系统"}"#),
       ])
@@ -713,7 +713,7 @@ extension LLMClientTests {
     for (level, tokens) in [("none", 32_768), ("low", 32_768), ("high", 65_536), ("xhigh", 65_536)] {
       let ai = LLMClient(enabled: true, apiKey: "test", effort: level,
                          batchPolicy: .init(effort: .low), protocolClasses: [StubHTTP.self])
-      StubHTTP.reset([ordinary(#"{"lltCode":"10019211","confidence":0.97}"#)])
+      StubHTTP.reset(catalog + [ordinary(#"{"lltCode":"10019211","confidence":0.97}"#)])
       _ = try await ai.recommend(rawTerm: "头痛", domain: .ae, hits: hits, reader: reader)
       let body = try XCTUnwrap(JSONSerialization.jsonObject(with: StubHTTP.bodies.last!) as? [String: Any])
       XCTAssertEqual(body["max_tokens"] as? Int, tokens)
@@ -746,5 +746,68 @@ extension LLMClientTests {
     let ticket = try await ai.authorizeBatch(confirmed: false)
     let response = await ai.packet("{}", ticket: ticket)
     XCTAssertEqual(try response.result.get(), Data(#"{"1":null}"#.utf8))
+  }
+}
+
+extension LLMClientTests {
+  func testQwenManualReviewRequiresCatalogAndSingleConfirmation() async throws {
+    let ai = client(), reader = try V22Tests().licensed()
+    let blocked = StubHTTP.Reply.body(200,"application/json",
+      #"{"data":[{"id":"qwen","meta":{"llamaswap":{"type":"selector","targets":["DGX/q","external"]}},"status":{"value":"loaded"}}]}"#)
+    let hits = SearchEngine(reader:reader).search("头痛").hits
+    StubHTTP.reset([blocked,stream(#"{"lltCode":"10019211","confidence":0.98}"#),blocked])
+    for confirmed in [false,true,false] {
+      do {
+        _ = try await ai.recommend(rawTerm:"头痛",domain:.ae,hits:hits,reader:reader,confirmedEviction:confirmed)
+        XCTAssertTrue(confirmed)
+      } catch LLMClient.Failure.confirmation { XCTAssertFalse(confirmed) }
+    }
+    XCTAssertEqual(StubHTTP.bodies.map(\.isEmpty),[true,false,true])
+    StubHTTP.reset([stream(#"{"lltCode":"10019211","confidence":0.98}"#),blocked])
+    var retry: Task<Void, Error>?
+    ai.withConfirmedLoad {
+      retry = Task {
+        _ = try await ai.recommend(rawTerm:"头痛",domain:.ae,hits:hits,reader:reader)
+        do {
+          _ = try await ai.recommend(rawTerm:"头痛",domain:.ae,hits:hits,reader:reader)
+          XCTFail("one approval must not allow a second inference")
+        } catch LLMClient.Failure.confirmation {}
+      }
+    }
+    try await retry?.value
+    XCTAssertEqual(StubHTTP.bodies.map(\.isEmpty),[false,true])
+  }
+
+  func testPrivacyHeadersCannotReachFacetsDraftOrInference() async throws {
+    let headers = ["护照号码","身份证","姓名","护照","受试者首字母","电子信箱","邮箱","EMAIL","TEL","PHONE",
+                   "INITIALS","SUBJECT / INITIALS","联络 / TEL","Patient_Name","E-mail","PASSPORT_NO","联系方式"]
+    let mark = "SYNTHETICSECRET"
+    let csv = (["AETERM"] + headers).joined(separator:",") + "\n血小板升高" + String(repeating:"," + mark,count:headers.count)
+    let doc = try ListingParser.parse(data:Data(csv.utf8),filename:"privacy.csv")
+    let listing = try ListingParser.extract(doc)
+    let table = try XCTUnwrap(listing.sheetStore?.sheets.first)
+    XCTAssertEqual(table.columns.count,headers.count + 1)
+    for column in table.columns.dropFirst() {
+      XCTAssertTrue(column.isSensitive,column.title)
+      XCTAssertTrue(table.facets(for:column.key).values.isEmpty)
+      XCTAssertEqual(table.rows[0].cells[column.index],"")
+      XCTAssertThrowsError(try ListingParser.extract(doc, columnOverrides:[
+        .init(sheetName:table.sheetName,columnIndex:column.index,codingType:.ae)]))
+      XCTAssertThrowsError(try ListingParser.extract(doc,selectedMetaColumns:[
+        .init(sheetName:table.sheetName,columnIndex:column.index)]))
+    }
+    XCTAssertTrue(table.rowIndices(search:mark).isEmpty)
+    let reader = try V22Tests().licensed()
+    let session = try CodingSession(listing:listing,reader:reader)
+    try await session.suggestBatch()
+    let draft = try await session.encodeDraftPack()
+    XCTAssertFalse(String(decoding:draft,as:UTF8.self).contains(mark))
+    StubHTTP.reset(catalog + [stream(#"{"1":null}"#)])
+    _ = try await session.supplementAI(client())
+    XCTAssertEqual(StubHTTP.bodies.map(\.isEmpty),[true,false])
+    XCTAssertFalse(StubHTTP.bodies.contains { String(decoding:$0,as:UTF8.self).contains(mark) })
+    for label in ["护照号码","受试者首字母","电子信箱","INITIALS","TEL","EMAIL","PHONE"] {
+      XCTAssertFalse(sanitizedVerbatim("主诉，\(label):\(mark)").contains(mark))
+    }
   }
 }

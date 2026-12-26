@@ -4,11 +4,13 @@ public enum CodingScope: Sendable {
     case all
     case domain(CodingType)
     case ids(Set<String>)
+    case positions(Set<OccurrenceKey>, expected: CodingRevision? = nil)
     func contains(_ term: ListingTerm) -> Bool {
         switch self {
         case .all: return true
         case .domain(let domain): return domain == term.codingType
         case .ids(let ids): return ids.contains(term.id)
+        case .positions(let keys, _): return term.occurrences.contains { keys.contains(OccurrenceKey($0)) }
         }
     }
 }

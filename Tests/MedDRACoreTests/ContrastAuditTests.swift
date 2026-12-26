@@ -705,7 +705,7 @@ final class ContrastAuditTests: XCTestCase {
         let saved = try await app.decisionStore.list(text: "头痛", domain: .ae, version: reader.dictionaryVersion)
         XCTAssertEqual(saved.first?.lltCode, 10_019_211)
         let afterHeadache = try XCTUnwrap(app.coding.rowSummaries.first(where: { $0.id == headacheRow.id }))
-        XCTAssertEqual(afterHeadache.status, .adjusted)
+        XCTAssertEqual(afterHeadache.status, .matched)
         XCTAssertTrue(CodingTableRepresentable.canSaveDecisionRow(afterHeadache, isLocked: false))
         try await app.saveCodingDecisionToStore(rowID: headacheRow.id)
 

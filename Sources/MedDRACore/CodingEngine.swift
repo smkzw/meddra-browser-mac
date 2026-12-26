@@ -96,6 +96,16 @@ public final class UnsavedFlag: @unchecked Sendable {
     func update(_ next:Bool) { lock.withLock { dirty = next } }
 }
 public actor CodingSession {
+    public nonisolated let sessionID = UUID()
+    public var revisionToken: CodingRevision {
+        CodingRevision(sessionID:sessionID, dictionary:dictionary, revision:viewRevision)
+    }
+    public var canUndoRowOverride: Bool { !undoRows.isEmpty }
+    private func check(_ token: CodingRevision) throws {
+        try requireCurrentDictionary()
+        try Task.checkCancellation()
+        guard token == revisionToken else { throw CodingError.superseded }
+    }
     public nonisolated let unsaved = UnsavedFlag()
     public private(set) var lastAIBatch:AIBatchResult?
     public nonisolated let dictionary: DictionaryIdentity
@@ -156,7 +166,8 @@ public actor CodingSession {
         for entry in draft.overrides ?? [] {
             guard let term = indexedTerms[entry.decision.termID] else { throw CodingError.invalidTerm }
             try Self.validateDecision(entry.decision,term:term,reader:reader)
-            overrides[entry.key] = entry
+            if let inherited = entry.inherited { try Self.validateDecision(inherited,term:term,reader:reader) }
+            if entry.decision.state != .pending { overrides[entry.key] = entry }
         }
         listing = extraction; self.occurrenceTotal = extraction.occurrenceCount; self.reader = reader; dictionary = DictionaryIdentity(reader: reader)
         termsByID = Dictionary(uniqueKeysWithValues: extraction.terms.map { ($0.id, $0) })
@@ -293,9 +304,8 @@ public actor CodingSession {
     public func applyDecision(termID: String, input: DecisionInput) throws -> CodingRowDelta {
         try requireCurrentDictionary()
         let decision = try makeDecision(termID:termID,input:input)
-        if let term = termsByID[termID] {
-            undoRows.removeAll()
-            for key in term.occurrences.map(OccurrenceKey.init) where overrides[key]?.isException == false { overrides[key] = nil }
+        guard !overrides.values.contains(where: { $0.decision.termID == termID }) else {
+            throw CodingError.invalidDecision("该原话已有分表或逐行决定，请指定工作表和特例范围。")
         }
         return setDecision(decision)
     }
@@ -313,6 +323,7 @@ public actor CodingSession {
     }
     private func checkedScope(_ scope:CodingScope?) throws -> CodingScope {
         if let scope {
+            if case .positions(_, let token?) = scope { try check(token) }
             if case .ids(let ids) = scope, !ids.allSatisfy({ termsByID[$0] != nil }) { throw CodingError.invalidTerm }
             return scope
         }
@@ -321,6 +332,7 @@ public actor CodingSession {
     }
     public func acceptExactMatches(termIDs: [String]? = nil, scope:CodingScope? = nil) throws -> BatchAcceptanceResult {
         try requireCurrentDictionary(); try Task.checkCancellation()
+        if case .positions = scope { throw CodingError.invalidTerm }
         let range = try checkedScope(scope ?? termIDs.map { .ids(Set($0)) })
         let ids = termIDs ?? listing.terms.filter(range.contains).map(\.id)
         guard ids.allSatisfy({ termsByID[$0].map(range.contains) == true }) else { throw CodingError.invalidTerm }
@@ -436,6 +448,10 @@ extension CodingSession {
         try requireCurrentDictionary()
         guard input.state != .accepted else { throw CodingError.invalidDecision("批量接受仅限通过精确匹配核验的术语，请使用批量精确接受。") }
         guard Set(termIDs).count == termIDs.count else { throw CodingError.invalidTerm }
+        let requested = Set(termIDs)
+        guard !overrides.values.contains(where: { requested.contains($0.decision.termID) }) else {
+            throw CodingError.invalidDecision("存在分表或逐行决定，请指定工作表和特例范围。")
+        }
         var staged=[CodingDecision]()
         for id in termIDs {
             guard let term=termsByID[id] else { throw CodingError.invalidTerm }
@@ -451,8 +467,9 @@ extension CodingSession {
         for decision in staged { setDecision(decision) }
     }
     /// Creates a new bundle directory atomically; an existing destination is never overwritten.
-    public func exportBundle(to destination:URL,scope:CodingScope? = nil) async throws -> CodingExportBundle {
+    public func exportBundle(to destination:URL,scope:CodingScope? = nil,expected:CodingRevision? = nil) async throws -> CodingExportBundle {
         try requireCurrentDictionary()
+        if let expected { try check(expected) }
         let frozen=try exportSnapshot(checkedScope(scope)), revision=editRevision, reader=self.reader
         let task=Task.detached(priority:.userInitiated) {
             let fm=FileManager.default, temp=destination.deletingLastPathComponent().appendingPathComponent(".export-"+UUID().uuidString)
@@ -519,6 +536,7 @@ extension CodingSession {
     public func applyInheritedDecisions(termIDs: [String]? = nil, scope:CodingScope? = nil) throws -> Int {
         try requireCurrentDictionary()
         guard let name = baselineName else { throw CodingError.invalidDecision("请先比对上轮已确认清单。") }
+        if case .positions = scope { throw CodingError.invalidTerm }
         let range = try checkedScope(scope ?? termIDs.map { .ids(Set($0)) })
         let ids = termIDs ?? listing.terms.filter(range.contains).compactMap {
             diffs[$0.id]?.category == .unchangedInherited && decisions[$0.id]?.state == .pending ? $0.id : nil
@@ -548,11 +566,22 @@ extension CodingSession {
 
 // Automatic results stay separate from the v1 draft's human decisions.
 extension CodingSession {
-    public func saveDecision(id:String,to store:DecisionStore) async throws {
+    public func saveDecision(id:String, to store:DecisionStore, expected: CodingRevision? = nil,
+                             displayedLLT: UInt32? = nil) throws {
         try requireCurrentDictionary()
-        guard !overrides.values.contains(where: { $0.decision.termID == id }),let term = termsByID[id], let d = decisions[id], let code = d.lltCode,
-              d.state == .modified || d.state == .accepted else { throw CodingError.invalidDecision("请先选定编码") }
-        try await store.save(domain:term.codingType,rawTerm:term.rawTerm,lltCode:code,rationale:d.note,reader:reader)
+        prepareRows()
+        if let expected { try check(expected) }
+        let items = effectiveOccurrenceSnapshot(scope:.ids([id]))
+        guard let term = termsByID[id], let first = items.first, let code = first.row.llt?.code,
+              displayedLLT == nil || displayedLLT == code,
+              items.allSatisfy({ !$0.isException && $0.row.status.exportable &&
+                  $0.row.status == first.row.status && $0.row.sourceKind == first.row.sourceKind &&
+                  $0.row.llt?.code == code && $0.row.risk != .p0 && $0.row.risk != .p1 &&
+                  $0.decision.state == first.decision.state && $0.decision.note == first.decision.note })
+        else { throw CodingError.invalidDecision("存在特例、不同决定或未确认编码，请先逐行核对。") }
+        try Self.validateDecision(first.decision,term:term,reader:reader)
+        try store.saveValidated(domain:term.codingType,rawTerm:term.rawTerm,lltCode:code,
+                                rationale:first.decision.note,reader:reader)
     }
 
     private func prepareRows() {
@@ -639,30 +668,54 @@ extension CodingSession {
         switch scope {
         case .domain(let domain): return counts[domain] ?? [:]
         case .all: return counts.values.reduce(into:[:]) { $0.merge($1,uniquingKeysWith:+) }
+        case .positions: return effectiveOccurrenceSnapshot(scope:scope).reduce(into:[:]) { $0[$1.row.status,default:0] += 1 }
         case .ids(let ids): return ids.compactMap { rows[$0] }.reduce(into:[:]) { $0[$1.status,default:0] += 1 }
         }
     }
 
-    public func detail(id:String,lltCode:UInt32? = nil) throws -> CodingRowDetail {
+    public func detail(id:String, lltCode:UInt32? = nil, position:OccurrenceKey? = nil,
+                       sheetName:String? = nil) throws -> CodingRowDetail {
         try requireCurrentDictionary()
         prepareRows()
-        guard let row = rows[id], let term = termsByID[id] else { throw CodingError.invalidTerm }
-        let llt = (lltCode ?? row.llt?.code).flatMap { reader.term(code:$0,level:.llt) }
-        return CodingRowDetail(summary:row,item:CodingItem(term:term,suggestion:suggestions[id],decision:decisions[id]!,diff:diffs[id]),
-            ai:aiResults[id],paths:llt.map { reader.paths(for:$0) } ?? [],smqs:llt.map { reader.smqMembershipSummaries(for:$0) } ?? [])
+        guard var row = rows[id], let term = termsByID[id], var decision = decisions[id] else {
+            throw CodingError.invalidTerm
+        }
+        var mixed = false
+        var detailTerm = term
+        if position != nil || sheetName != nil || overrides.values.contains(where: { $0.decision.termID == id }) {
+            let group = effectiveOccurrenceSnapshot(scope:.ids([id])).filter {
+                (position == nil || OccurrenceKey($0.occurrence) == position) &&
+                (sheetName == nil || $0.occurrence.sheet == sheetName)
+            }
+            guard let first = group.first else { throw CodingError.invalidTerm }
+            detailTerm = ListingTerm(id:id,rawTerm:term.rawTerm,codingType:term.codingType,occurrences:group.map(\.occurrence))
+            mixed = group.contains { $0.row.status != first.row.status || $0.row.llt != first.row.llt }
+            if mixed {
+                guard let summary = uniqueRows(sheetName:sheetName).first(where: { $0.id == id }) else { throw CodingError.invalidTerm }
+                row = summary
+                decision = CodingDecision(termID:id,state:.pending,lltCode:nil,ptCode:nil,primarySOCCode:nil,note:"",updatedAt:decision.updatedAt)
+            } else {
+                row = first.row
+                if let entry = overrides[OccurrenceKey(first.occurrence)] { decision = entry.decision }
+            }
+        }
+        let llt = (mixed ? nil : (position != nil ? row.llt?.code : lltCode ?? row.llt?.code)).flatMap { reader.term(code:$0,level:.llt) }
+        return CodingRowDetail(summary:row,item:CodingItem(term:detailTerm,suggestion:mixed ? nil : suggestions[id],decision:decision,diff:diffs[id]),
+            ai:mixed || decision.state != .pending ? nil : aiResults[id],paths:llt.map { reader.paths(for:$0) } ?? [],smqs:llt.map { reader.smqMembershipSummaries(for:$0) } ?? [])
     }
 
-    private func exportSnapshot(_ scope:CodingScope) -> CodingSnapshot {
+    private func exportSnapshot(_ scope:CodingScope) throws -> CodingSnapshot {
         prepareRows()
         let items = effectiveOccurrenceSnapshot(scope:scope).map { effective -> CodingItem in
             let id = effective.row.id, source = termsByID[id]!
             let term = ListingTerm(id:id,rawTerm:source.rawTerm,codingType:source.codingType,occurrences:[effective.occurrence])
             return CodingItem(term:term,suggestion:suggestions[id],decision:effective.decision,diff:diffs[id])
         }
-        let c = statistics(scope:scope)
+        try CSVExporter.validatePositions(items,scope:scope)
+        let c = Dictionary(grouping:items,by: { $0.decision.state }).mapValues(\.count)
         let summary = CodingSummary(totalTerms:Set(items.map { $0.term.id }).count,occurrenceCount:items.reduce(0){$0+$1.term.occurrences.count},
-            pending:c[.attention,default:0],accepted:c[.matched,default:0],modified:c[.adjusted,default:0],rejected:c[.ignored,default:0],
-            querySplit:c[.query,default:0],eligibleExact:0,withWarnings:c[.attention,default:0])
+            pending:c[.pending,default:0],accepted:c[.accepted,default:0],modified:c[.modified,default:0],rejected:c[.rejected,default:0],
+            querySplit:c[.querySplit,default:0],eligibleExact:0,withWarnings:c[.pending,default:0])
         let sheets = Set(items.flatMap { $0.term.occurrences.map(\.sheet) })
         return CodingSnapshot(sourceFilename:listing.sourceFilename,dictionary:dictionary,status:status,columnOverrides:listing.columnOverrides,
                               selectedMetaColumns:listing.selectedMetaColumns.filter { sheets.contains($0.sheetName) },items:items,summary:summary,diffSummary:nil)
@@ -702,6 +755,7 @@ extension CodingSession {
     public func requestAI(id:String,client:LLMClient) async throws -> CodingRowDelta? {
         try requireCurrentDictionary()
         prepareRows()
+        try listing.validateColumnRoles()
         guard let term = termsByID[id], let decision = decisions[id] else { throw CodingError.invalidTerm }
         guard decision.state == .pending, rows[id]?.risk != .p0, rows[id]?.risk != .p1,
               rows[id]?.sourceKind != .saved, rows[id]?.sourceKind != .ambiguous else { return nil }
@@ -761,6 +815,7 @@ extension CodingSession {
     ) async throws -> AIBatchResult {
         try Task.checkCancellation()
         try requireCurrentDictionary()
+        try listing.validateColumnRoles()
         let ticket = generation, ids = aiEligibleIDs
         var result = AIBatchResult()
         guard !ids.isEmpty else { lastAIBatch = result; return result }
@@ -931,46 +986,112 @@ extension CodingSession {
         guard let fingerprint, source.source?.fingerprint == fingerprint, source.columnOverrides == listing.columnOverrides,
               source.selectedMetaColumns == listing.selectedMetaColumns, source.terms == listing.terms
         else { throw CodingError.invalidDraft("原文件指纹、位置或原话不一致，请重新导入。") }
+        try source.validateColumnRoles()
         listing = source
         viewRevision &+= 1
     }
 
-    public func applyDecision(termID:String,input:DecisionInput,scope:RowOverrideScope,expectedRevision:UInt64? = nil) throws {
-        try requireCurrentDictionary()
+    @discardableResult
+    public func applyDecision(termID:String,input:DecisionInput,scope:RowOverrideScope,expectedRevision:UInt64? = nil) throws -> RowEditResult {
         guard expectedRevision == nil || expectedRevision == viewRevision else { throw CodingError.superseded }
-        if input.state == .modified && substantiveRationale(from:input.note).isEmpty {
-            throw CodingError.invalidDecision("人工改码请填写审阅依据。")
-        }
-        let decision = try makeDecision(termID:termID,input:input)
-        let term = termsByID[termID]!
-        let selected: [ListingOccurrence], single: Bool, overwrite: Bool
         switch scope {
         case .allMatchingInSheet(let name,let id,let replace):
             guard id == termID else { throw CodingError.invalidTerm }
-            selected = term.occurrences.filter { $0.sheet == name }
-            single = false; overwrite = replace
+            let sole = input.state == .modified && termsByID[id]?.occurrences.filter { $0.sheet == name }.count == 1
+            return try applyGroupDecision(termIDs:[id], sheets:[name], overwriteExistingExceptions:replace || sole,
+                                          input:input, expected:revisionToken)
         case .singleRow(let name,let row):
-            selected = term.occurrences.filter { $0.sheet == name && $0.row == row }
-            guard selected.count == 1 else { throw CodingError.invalidTerm }
-            single = true; overwrite = true
+            let matches = termsByID[termID]?.occurrences.filter { $0.sheet == name && $0.row == row } ?? []
+            guard matches.count == 1 else { throw CodingError.invalidTerm }
+            return try commitRows([(OccurrenceKey(matches[0]),termID)],input:input,single:true,
+                                  skipped:0,preserved:[],expected:revisionToken)
         }
-        guard !selected.isEmpty else { throw CodingError.invalidTerm }
+    }
+
+    public func applyRowBatch(_ targets:[RowDecisionTarget], input:DecisionInput, expected:CodingRevision) throws -> RowEditResult {
+        try check(expected)
+        guard let key = targets.first?.key, Set(targets.map(\.key)).count == targets.count,
+              listing.columnOverrides.contains(where: { $0.sheetName == key.sheet && $0.columnIndex == key.column }),
+              let table = listing.sheetStore?.sheets.first(where: { $0.sheetName == key.sheet })
+        else { throw CodingError.invalidTerm }
+        let rows = Dictionary(uniqueKeysWithValues:table.rows.map { ($0.originalRowNumber,$0) })
+        var valid = [(OccurrenceKey,String)]()
+        for target in targets {
+            let k = target.key
+            guard k.sheet == key.sheet, k.column == key.column, let row = rows[k.row],
+                  row.termIDs[k.column] == target.termID else { throw CodingError.invalidTerm }
+            if let id = target.termID { valid.append((k,id)) }
+        }
+        return try commitRows(valid,input:input,single:true,skipped:targets.count-valid.count,preserved:[],expected:expected)
+    }
+
+    public func applyGroupDecision(termIDs:Set<String>, sheets:Set<String>, overwriteExistingExceptions:Bool,
+                                   input:DecisionInput, expected:CodingRevision) throws -> RowEditResult {
+        try check(expected)
+        guard !sheets.isEmpty, sheets.isSubset(of:Set(listing.columnOverrides.map(\.sheetName))),
+              input.state != .accepted || termIDs.count == 1 else { throw CodingError.invalidTerm }
+        var selected = [(OccurrenceKey,String)](), preserved = [(OccurrenceKey,String)]()
+        for id in termIDs {
+            guard let term = termsByID[id] else { throw CodingError.invalidTerm }
+            let matches = term.occurrences.filter { sheets.contains($0.sheet) }
+            guard !matches.isEmpty else { throw CodingError.invalidTerm }
+            for occurrence in matches {
+                let key = OccurrenceKey(occurrence)
+                if !overwriteExistingExceptions && overrides[key]?.isException == true {
+                    preserved.append((key,id))
+                } else { selected.append((key,id)) }
+            }
+        }
+        return try commitRows(selected,input:input,single:false,skipped:0,preserved:preserved,expected:expected)
+    }
+
+    private func commitRows(_ selected:[(OccurrenceKey,String)], input:DecisionInput, single:Bool,
+                            skipped:Int, preserved:[(OccurrenceKey,String)], expected:CodingRevision) throws -> RowEditResult {
+        try check(expected)
+        if input.state == .modified && substantiveRationale(from:input.note).isEmpty {
+            throw CodingError.invalidDecision("人工改码请填写审阅依据。")
+        }
+        var staged = overrides, changed = 0, validated = [String:CodingDecision]()
+        for (key,id) in selected {
+            if validated[id] == nil { validated[id] = try makeDecision(termID:id,input:input) }
+            guard let decision = validated[id] else { throw CodingError.invalidTerm }
+            let prior = overrides[key]
+            if input.state == .pending {
+                guard prior != nil else { continue }
+                if single, let inherited = prior?.inherited {
+                    staged[key] = ScopedDecision(key:key,decision:inherited,isException:false)
+                } else { staged.removeValue(forKey:key) }
+            } else {
+                if input.state == .accepted {
+                    guard prior == nil, decisions[id]?.state == .pending, rows[id]?.llt?.code == input.lltCode,
+                          rows[id]?.risk != .p0, rows[id]?.risk != .p1 else { throw CodingError.invalidTerm }
+                }
+                if let prior, prior.isException == single, prior.decision.state == decision.state,
+                   prior.decision.lltCode == decision.lltCode, prior.decision.note == decision.note { continue }
+                var entry = ScopedDecision(key:key,decision:decision,isException:single)
+                if single { entry.inherited = prior?.isException == true ? prior?.inherited : prior?.decision }
+                staged[key] = entry
+            }
+            changed += 1
+        }
+        guard changed > 0 else { throw CodingError.invalidDecision("没有可更新的位置，空原话 \(skipped) 行，保留特例 \(preserved.count) 行。") }
+        for (key,id) in preserved where validated[id] != nil {
+            staged[key]?.inherited = input.state == .pending ? nil : validated[id]
+        }
+        try check(expected)
         undoRows.append(overrides)
         if undoRows.count > 20 { undoRows.removeFirst() }
-        for o in selected {
-            let key = OccurrenceKey(o)
-            if !overwrite && overrides[key]?.isException == true { continue }
-            overrides[key] = ScopedDecision(key:key,decision:decision,isException:single)
-        }
+        overrides = staged
         markScopedEdit()
+        return RowEditResult(changed:changed,skippedBlank:skipped,preservedExceptions:preserved.count)
     }
     private func markScopedEdit() {
         editRevision &+= 1; viewRevision &+= 1
         unsaved.update(true); pageCache.removeAll()
     }
-    public func undoRowOverride() throws {
-        try requireCurrentDictionary()
-        guard let prior = undoRows.popLast() else { return }
+    public func undoRowOverride(expected: CodingRevision? = nil) throws {
+        try check(expected ?? revisionToken)
+        guard let prior = undoRows.popLast() else { throw CodingError.superseded }
         overrides = prior
         markScopedEdit()
     }
@@ -987,6 +1108,7 @@ extension CodingSession {
                 group.automaticSource = base.source
             }
             for o in term.occurrences {
+                if case .positions(let keys, _) = scope, !keys.contains(OccurrenceKey(o)) { continue }
                 let entry = overrides[OccurrenceKey(o)]
                 var row = base
                 if let d = entry?.decision {
@@ -1011,7 +1133,10 @@ extension CodingSession {
         return output
     }
     public func uniqueRows(sheetName:String? = nil) -> [CodingRowSummary] {
-        let grouped = Dictionary(grouping:effectiveOccurrenceSnapshot().filter { sheetName == nil || $0.occurrence.sheet == sheetName },by:{ $0.row.id })
+        groupedRows(effectiveOccurrenceSnapshot().filter { sheetName == nil || $0.occurrence.sheet == sheetName })
+    }
+    private func groupedRows(_ occurrences:[EffectiveOccurrence]) -> [CodingRowSummary] {
+        let grouped = Dictionary(grouping:occurrences,by:{ $0.row.id })
         return listing.terms.compactMap { term in
             guard let group = grouped[term.id], let first = group.first?.row else { return nil }
             let mixed = group.contains { $0.row.status != first.status || $0.row.llt != first.llt }
@@ -1028,10 +1153,14 @@ extension CodingSession {
         return Dictionary(grouping:summaries,by: \.triage).mapValues(\.count)
     }
     public func sheetTables(targetColumns:[String:Int] = [:]) -> [SheetTableModel] {
-        let effective = Dictionary(uniqueKeysWithValues:effectiveOccurrenceSnapshot().map { (OccurrenceKey($0.occurrence),$0) })
+        sheetTables(targetColumns:targetColumns,rows:effectiveOccurrenceSnapshot())
+    }
+    private func sheetTables(targetColumns:[String:Int],rows:[EffectiveOccurrence]) -> [SheetTableModel] {
+        let effective = Dictionary(uniqueKeysWithValues:rows.map { (OccurrenceKey($0.occurrence),$0) })
         return (listing.sheetStore?.sheets ?? []).map { sheet in
             var table = sheet
             let column = targetColumns[sheet.sheetName] ?? listing.columnOverrides.first { $0.sheetName == sheet.sheetName }?.columnIndex
+            table.targetColumnIndex = column
             if let column {
                 for i in table.rows.indices {
                     let o = ListingOccurrence(sheet:sheet.sheetName,column:column,row:table.rows[i].originalRowNumber,metadata:[])
@@ -1070,8 +1199,11 @@ extension CodingSession {
 }
 
 extension CodingSession {
-    public func tableSnapshot(targetColumns:[String:Int]) -> (revision:UInt64,tables:[SheetTableModel],unique:[CodingRowSummary]) {
-        let tables = sheetTables(targetColumns:targetColumns)
-        return (viewRevision,tables,uniqueRows())
+    public func tableSnapshot(targetColumns:[String:Int]) -> (revision:UInt64,tables:[SheetTableModel],unique:[CodingRowSummary],
+        token:CodingRevision, effective:[EffectiveOccurrence], canUndo:Bool, eligible:Int, bySheet:[String:[CodingRowSummary]]) {
+        let effective = effectiveOccurrenceSnapshot()
+        let tables = sheetTables(targetColumns:targetColumns,rows:effective)
+        let scoped = Dictionary(grouping:effective,by:{ $0.occurrence.sheet }).mapValues { groupedRows($0) }
+        return (viewRevision,tables,groupedRows(effective),revisionToken,effective,canUndoRowOverride,aiEligibleIDs.count,scoped)
     }
 }
