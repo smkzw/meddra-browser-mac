@@ -6,7 +6,7 @@ Swift 5.9+ / macOS 14+，无外部依赖。核心不依赖 AppKit/SwiftUI。词�
 
 以 [2.4 后端交接](v24-backend-handoff.md) 为准。ListingExtraction 附 WorkbookSource、SheetStore。CodingSession 提供 tableSnapshot(targetColumns:)、effectiveOccurrenceSnapshot(scope:)、triageCounts(unique:sheetName:)、applyDecision(termID:input:scope:expectedRevision:)、undoRowOverride()、makeCodingAudit()、bindOriginal(_:) 和 exportClinicalExcel(to:targets:)。CSV 与 Excel 共用逐行有效决定。带行覆盖时旧 snapshot() 的组决定仅用于草稿，不可直接广播到全部行。
 
-LLMClient.probeCatalog() 只读 /models。CodingSession.aiEligibleIDs 与 supplementAI(_:confirmed:onBatch:onUpdate:) 共用资格判定，onBatch 在 MainActor 接收 [CodingRowDelta] 和 AIBatchProgress。模型调用使用应用级有界并发和逐请求取消。
+LLMClient.probeCatalog() 只读 /models。CodingSession.aiEligibleIDs 与 supplementAI(_:confirmed:onBatch:onUpdate:) 共用资格判定，onBatch 在 MainActor 接收 [CodingRowDelta] 和 AIBatchProgress。模型调用使用应用级有界并发和逐请求取消。LLMClient 初始化参数 `batchPolicy: AIBatchPolicy = .init()` 支持按模型设置批量思考、并发和包大小。显式批量策略优先于用户档位，单条复核独立处理。参数范围和输出预算见[模型与运行](v24-backend-handoff.md#模型与运行)。
 
 ## 线程与生命周期
 

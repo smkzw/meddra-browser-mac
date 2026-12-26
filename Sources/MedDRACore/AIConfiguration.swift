@@ -69,6 +69,31 @@ public struct LLMPreset: Sendable, Equatable {
   ]
 }
 
+/// A client carries one immutable policy through both rounds and all retries.
+/// Explicit policy > user effort for this model > endpoint default.
+public struct AIBatchPolicy: Sendable {
+  public enum Effort: String, Sendable { case automatic, none, low, high, xhigh }
+  public let effort: Effort
+  public let concurrency: Int?
+  public let batchSize: Int?
+
+  public init(effort: Effort = .automatic, concurrency: Int? = nil, batchSize: Int? = nil) {
+    self.effort = effort
+    self.concurrency = concurrency
+    self.batchSize = batchSize
+  }
+
+  func resolvedEffort(for preset: LLMPreset, user: String?) -> String? {
+    guard ["qwen", "deepseek"].contains(preset.model) else { return user }
+    let fallback = preset.model == "qwen" && preset.baseURL == LLMPreset.dgx.baseURL
+      ? "none" : "low"
+    let level = effort == .automatic ? user ?? fallback : effort.rawValue
+    if level == "off" { return "none" }
+    if preset.model == "deepseek", level == "xhigh" { return "max" }
+    return level
+  }
+}
+
 public enum CredentialSource: Sendable {
   case keychainOverride, environment, envFile, missing, permissionError
 }

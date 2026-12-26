@@ -173,10 +173,12 @@ struct BatchScheduler {
   }
   let width: Int, size: Int
   var limit: Int, successes = 0
-  init(model: String, long: Bool = false) {
-    width = model == "deepseek" ? 2 : 3
+  init(model: String, policy: AIBatchPolicy = .init(), long: Bool = false) {
+    let deepseek = model == "deepseek"
+    width = min(4, max(2, policy.concurrency ?? (deepseek ? 2 : 3)))
     limit = width
-    size = long ? 10 : model == "deepseek" ? 20 : 15
+    let range = deepseek ? 15...20 : 12...15
+    size = long ? 10 : min(range.upperBound, max(range.lowerBound, policy.batchSize ?? range.upperBound))
   }
   func pack(_ items: [Item]) -> [Packet] {
     stride(from: 0, to: items.count, by: size).map {

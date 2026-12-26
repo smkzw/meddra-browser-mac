@@ -49,7 +49,11 @@ private final class StubHTTP: URLProtocol {
     let response = HTTPURLResponse(
       url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": mime])!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-    for b in text.utf8 { client?.urlProtocol(self, didLoad: Data([b])) }
+    if text.utf8.count > 16_384 {
+      client?.urlProtocol(self, didLoad: Data(text.utf8))
+    } else {
+      for b in text.utf8 { client?.urlProtocol(self, didLoad: Data([b])) }
+    }
     client?.urlProtocolDidFinishLoading(self)
   }
   override func stopLoading() { Self.lock.withLock { Self.stopped += 1 } }
@@ -152,7 +156,7 @@ final class LLMClientTests: XCTestCase {
     let budgets = try StubHTTP.bodies.map {
       (try JSONSerialization.jsonObject(with: $0) as? [String: Any])?["max_tokens"] as? Int
     }
-    XCTAssertEqual(budgets, [16384, 16384, 16384, 16384, 16384])
+    XCTAssertEqual(budgets, Array(repeating: 65_536, count: 5))
     StubHTTP.reset(Array(repeating: .body(429, "application/json", ""), count: 6))
     for _ in 0..<2 {
       do {
@@ -537,7 +541,7 @@ extension LLMClientTests {
     let packets = try StubHTTP.bodies.dropFirst().map { data -> [String] in
       let request = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
       XCTAssertEqual(request["reasoning_effort"] as? String,"none")
-      XCTAssertEqual(request["max_tokens"] as? Int,8192)
+      XCTAssertEqual(request["max_tokens"] as? Int,32_768)
       let messages = try XCTUnwrap(request["messages"] as? [[String:String]])
       XCTAssertEqual(messages.first?["content"],BatchScheduler.system)
       let raw = try XCTUnwrap(messages.last?["content"])
@@ -595,7 +599,7 @@ extension LLMClientTests {
   func testV24OnDemandApprovalExpiresAndDeepseekUsesLow() async throws {
     var preset = LLMPreset.dgx
     preset.model = "deepseek"
-    let ai = LLMClient(enabled:true,preset:preset,apiKey:"test",effort:"none",protocolClasses:[StubHTTP.self])
+    let ai = LLMClient(enabled:true,preset:preset,apiKey:"test",effort:"none",batchPolicy:.init(effort:.low),protocolClasses:[StubHTTP.self])
     let reader = try V22Tests().licensed()
     let run = try QuickCoding("血小板升高",reader:reader)
     _ = try await run.run()
@@ -611,7 +615,7 @@ extension LLMClientTests {
     XCTAssertEqual(StubHTTP.bodies.count,3)
     let body = try XCTUnwrap(JSONSerialization.jsonObject(with:StubHTTP.bodies[1]) as? [String:Any])
     XCTAssertEqual(body["reasoning_effort"] as? String,"low")
-    XCTAssertEqual(body["max_tokens"] as? Int,8192)
+    XCTAssertEqual(body["max_tokens"] as? Int,32_768)
     XCTAssertNil(body["chat_template_kwargs"])
   }
 }
@@ -667,5 +671,80 @@ extension LLMClientTests {
     XCTAssertEqual(result.metrics.splits, 0)
     let req = try XCTUnwrap(JSONSerialization.jsonObject(with: StubHTTP.bodies[1]) as? [String: Any])
     XCTAssertEqual(req["reasoning_effort"] as? String, "low")
+  }
+}
+
+extension LLMClientTests {
+  func testBatchPolicyOverridesAndUserEffortBudgets() async throws {
+    let cases: [(String, String?, AIBatchPolicy.Effort, String, Int)] = [
+      ("qwen", nil, .automatic, "none", 32_768),
+      ("qwen", "off", .automatic, "none", 32_768),
+      ("qwen", "low", .automatic, "low", 32_768),
+      ("qwen", "high", .automatic, "high", 65_536),
+      ("qwen", "off", .xhigh, "xhigh", 65_536),
+      ("qwen", "high", .none, "none", 32_768),
+      ("deepseek", nil, .automatic, "low", 32_768),
+      ("deepseek", "none", .automatic, "none", 32_768),
+      ("deepseek", "low", .high, "high", 65_536),
+      ("deepseek", nil, .xhigh, "max", 65_536),
+    ]
+    for (model, user, policy, wire, tokens) in cases {
+      var preset = LLMPreset.dgx
+      preset.model = model
+      let ai = LLMClient(enabled: true, preset: preset, apiKey: "test", effort: user,
+                         batchPolicy: .init(effort: policy), protocolClasses: [StubHTTP.self])
+      StubHTTP.reset(catalog + [stream(#"{"1":null}"#)])
+      let ticket = try await ai.authorizeBatch(confirmed: false)
+      let response = await ai.packet("{}", ticket: ticket)
+      _ = try response.result.get()
+      let body = try XCTUnwrap(JSONSerialization.jsonObject(with: StubHTTP.bodies.last!) as? [String: Any])
+      XCTAssertEqual(body["max_tokens"] as? Int, tokens)
+      XCTAssertEqual(body["reasoning_effort"] as? String, wire)
+      XCTAssertNil(body["chat_template_kwargs"])
+      XCTAssertNil(body["repetition_penalty"])
+    }
+  }
+
+  func testSingleReviewBudgetIndependentOfBatch() async throws {
+    let reader = try V22Tests().licensed()
+    var options = SearchOptions()
+    options.levels = [.llt]
+    let hits = SearchEngine(reader: reader).search("头痛", options: options).hits
+    for (level, tokens) in [("none", 32_768), ("low", 32_768), ("high", 65_536), ("xhigh", 65_536)] {
+      let ai = LLMClient(enabled: true, apiKey: "test", effort: level,
+                         batchPolicy: .init(effort: .low), protocolClasses: [StubHTTP.self])
+      StubHTTP.reset([ordinary(#"{"lltCode":"10019211","confidence":0.97}"#)])
+      _ = try await ai.recommend(rawTerm: "头痛", domain: .ae, hits: hits, reader: reader)
+      let body = try XCTUnwrap(JSONSerialization.jsonObject(with: StubHTTP.bodies.last!) as? [String: Any])
+      XCTAssertEqual(body["max_tokens"] as? Int, tokens)
+      XCTAssertEqual(body["reasoning_effort"] as? String, level)
+    }
+  }
+
+  func testBatchSchedulingBoundsAndLongTerms() {
+    let large = AIBatchPolicy(concurrency: 99, batchSize: 90)
+    let small = AIBatchPolicy(concurrency: 0, batchSize: 0)
+    for (model, minSize, maxSize) in [("deepseek", 15, 20), ("qwen", 12, 15)] {
+      XCTAssertEqual(BatchScheduler(model: model, policy: large).width, 4)
+      XCTAssertEqual(BatchScheduler(model: model, policy: small).width, 2)
+      XCTAssertEqual(BatchScheduler(model: model, policy: large).size, maxSize)
+      XCTAssertEqual(BatchScheduler(model: model, policy: small).size, minSize)
+      XCTAssertEqual(BatchScheduler(model: model, policy: large, long: true).size, 10)
+    }
+    let custom = BatchScheduler(model: "deepseek", policy: .init(concurrency: 3, batchSize: 17))
+    XCTAssertEqual(custom.limit, 3)
+    XCTAssertEqual(custom.size, 17)
+  }
+
+  func testLongReasoningStreamCanExceedTwoMiB() async throws {
+    let reasoning = String(repeating: "a", count: 8192)
+    let line = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\(reasoning)\"}}]}\n\n"
+    let end = chunk(#"{"1":null}"#, sse: true)
+    let body = String(repeating: line, count: 260) + "data: \(end)\n\ndata: [DONE]\n\n"
+    StubHTTP.reset(catalog + [.body(200, "text/event-stream", body)])
+    let ai = client()
+    let ticket = try await ai.authorizeBatch(confirmed: false)
+    let response = await ai.packet("{}", ticket: ticket)
+    XCTAssertEqual(try response.result.get(), Data(#"{"1":null}"#.utf8))
   }
 }

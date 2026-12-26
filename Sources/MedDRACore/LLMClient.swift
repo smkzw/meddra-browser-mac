@@ -142,6 +142,7 @@ private struct StreamBody {
     } else if line.starts(with: "data:".utf8) {
       if !event.isEmpty { event.append(10) }
       let body = line.dropFirst(5)
+      guard event.count + body.count <= 2_097_152 else { throw LLMClient.Failure.tooLarge }
       event.append(contentsOf: body.dropFirst(body.first == 32 ? 1 : 0))
     }
   }
@@ -194,6 +195,8 @@ public actor LLMClient {
     }
   }
   public nonisolated let enabled: Bool, preset: LLMPreset
+  public nonisolated let batchPolicy: AIBatchPolicy
+  private let batchEffort: String?
   private let key: String, effort: String?, config: URLSessionConfiguration, limits: AITimeouts,
     backoff: UInt64
   private let owner = UUID(), permissionError: Bool
@@ -205,7 +208,7 @@ public actor LLMClient {
 
   public init(
     enabled: Bool = false, preset: LLMPreset = .dgx, apiKey: String = "", effort: String? = nil,
-    permissionError: Bool = false, protocolClasses: [AnyClass]? = nil,
+    batchPolicy: AIBatchPolicy = .init(), permissionError: Bool = false, protocolClasses: [AnyClass]? = nil,
     backoffNanoseconds: UInt64 = 500_000_000,
     timeouts: AITimeouts = AITimeouts()
   ) {
@@ -214,7 +217,11 @@ public actor LLMClient {
     self.preset = preset
     self.permissionError = permissionError
     let model = DGXModel.find(preset.model)
-    self.effort = model?.efforts.contains(effort ?? "") == true ? effort : model?.defaultEffort
+    self.batchPolicy = batchPolicy
+    let selected = model?.efforts.contains(effort ?? "") == true || (preset.model == "qwen" && effort == "none")
+      ? effort : nil
+    self.effort = selected ?? model?.defaultEffort
+    self.batchEffort = batchPolicy.resolvedEffort(for: preset, user: selected) ?? self.effort
     var adjusted = timeouts
     if preset.model == "deepseek" && adjusted.firstToken == 150 { adjusted.firstToken = 240 }
     limits = adjusted
@@ -297,13 +304,15 @@ public actor LLMClient {
           var sse = response.mimeType == "text/event-stream"
           for try await b in bytes {
             count += 1
-            guard count <= 2_097_152 else { throw Failure.tooLarge }
             if body != nil && count == 1 && (b == 100 || b == 58) { sse = true }
+            // SSE repeats a JSON envelope for every chunk. Limit buffered data separately.
+            guard count <= (sse ? 64 : 2) * 1_048_576 else { throw Failure.tooLarge }
             if sse && (b == 10 || b == 13) {
               if !(cr && b == 10) { try result.endLine(transfer) }
               if result.done || (probe && result.firstMS != nil) { break }
               cr = b == 13
             } else {
+              guard result.line.count < 2_097_152 else { throw Failure.tooLarge }
               result.line.append(b)
               cr = false
             }
@@ -427,12 +436,11 @@ public actor LLMClient {
     let deadline = now() + limits.total
     let ticket = epoch
     let level: String?
-    if batch && preset.model == "qwen" && preset.baseURL == LLMPreset.dgx.baseURL { level = "none" }
-    else if batch && ["qwen", "deepseek"].contains(preset.model) { level = "low" }
+    if batch { level = batchEffort }
     else if probe && preset.model == "qwen" { level = "low" }
     else if probe && preset.model == "deepseek" { level = "none" }
     else { level = effort }
-    let budget = probe ? 32 : (["low", "none", "off"].contains(level ?? "") ? 8192 : 16384)
+    let budget = probe ? 32 : (["high", "xhigh", "max"].contains(level ?? "") ? 65_536 : 32_768)
     var retries = 0
     while true {
       try Task.checkCancellation()

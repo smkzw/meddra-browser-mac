@@ -771,7 +771,7 @@ extension CodingSession {
         typealias Job = BatchScheduler.Item
         typealias Packet = BatchScheduler.Packet
         let model = client.preset.model
-        var scheduler = BatchScheduler(model:model,long:ids.contains { (termsByID[$0]?.rawTerm.count ?? 0) > 80 })
+        var scheduler = BatchScheduler(model:model,policy:client.batchPolicy,long:ids.contains { (termsByID[$0]?.rawTerm.count ?? 0) > 80 })
         let inputs = ids.enumerated().compactMap { i,id -> Job? in
             guard eligibleRows(id) > 0, let term = termsByID[id], term.rawTerm.utf8.count <= 4096 else { result.skipped += 1; return nil }
             return Job(id,id:String(i+1),domain:termsByID[id]!.codingType.rawValue,raw:termsByID[id]!.rawTerm,
