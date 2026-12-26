@@ -1,6 +1,12 @@
-# MedDRACore API — M2-A / M2-B 冻结版
+# MedDRACore API · 2.4
 
-Swift 5.9+ / macOS 14+，无外部依赖。核心不依赖 AppKit/SwiftUI，不发网络请求，不自动保存临床审阅状态。本契约供下一阶段原生 SwiftUI/AppKit 界面直接对接；日期 2026-12-25。
+Swift 5.9+ / macOS 14+，无外部依赖。核心不依赖 AppKit/SwiftUI。词典和表格处理均在本机运行。启用 AI 后可通过 LLMClient 访问配置的模型端点，临床审阅状态仅显式保存。
+
+## 2.4 新接口
+
+以 [2.4 后端交接](v24-backend-handoff.md) 为准。ListingExtraction 附 WorkbookSource、SheetStore。CodingSession 提供 tableSnapshot(targetColumns:)、effectiveOccurrenceSnapshot(scope:)、triageCounts(unique:sheetName:)、applyDecision(termID:input:scope:expectedRevision:)、undoRowOverride()、makeCodingAudit()、bindOriginal(_:) 和 exportClinicalExcel(to:targets:)。CSV 与 Excel 共用逐行有效决定。带行覆盖时旧 snapshot() 的组决定仅用于草稿，不可直接广播到全部行。
+
+LLMClient.probeCatalog() 只读 /models。CodingSession.aiEligibleIDs 与 supplementAI(_:confirmed:onBatch:onUpdate:) 共用资格判定，onBatch 在 MainActor 接收 [CodingRowDelta] 和 AIBatchProgress。模型调用使用应用级有界并发和逐请求取消。
 
 ## 线程与生命周期
 
@@ -162,7 +168,7 @@ let csvData = try await session.exportCodedCSV()
 
 `try await session.encodeDraftPack() -> Data`，或 `DraftPack.encodeDraftPack(snapshot:) throws -> Data`。锁版仍可显式保存原身份草稿；无 UserDefaults/缓存自动持久化。由 UI 提供保存/打开 `.meddra-draft.json` 的操作。最大 64 MiB。
 
-固定 Schema 1 字段：schemaVersion、exportedAt、dictionaryVersion、sourceSignature、sourceFilename、columnOverrides、selectedMetaColumns、terms、decisions。日期编码为 Unix 毫秒数；terms 使用上述扁平 ListingTerm/ListingOccurrence/MetadataValue；decisions 使用 CodingDecision。不保存候选、词典正文、完整 Listing、未选中元数据或隐私列。备注与原话照存，应由用户在输入时避免混入个人信息。
+写出 Schema 2，兼容读取 Schema 1。新增 overrides 和可选 fingerprint，原字段包括 schemaVersion、exportedAt、dictionaryVersion、sourceSignature、sourceFilename、columnOverrides、selectedMetaColumns、terms、decisions。日期编码为 Unix 毫秒数；terms 使用上述扁平 ListingTerm/ListingOccurrence/MetadataValue；decisions 使用 CodingDecision。不保存候选、词典正文、完整 Listing、未选中元数据或隐私列。备注与原话照存，应由用户在输入时避免混入个人信息。
 
 ```swift
 switch try DraftPack.decodeDraftPack(data,
@@ -189,7 +195,7 @@ case .versionMismatch(let info), .signatureMismatch(let info):
 两个会话方法均为 actor 隔离、throwing、返回 `Data`，只读会话，无文件副作用；UI await 后保存。两者均重新检查身份，正式编码还逐条重新校验代码。输出 UTF-8 BOM + CRLF，所有单元格双引号转义。
 
 - `exportCodedCSV()`：仅 accepted/modified；每个原始出现位置一条记录，含独立词典版本、索引签名、审阅状态、原词、编码类型、源文件、Sheet、来源列、原始行号、LLT/PT/主 SOC 的 code/中文/英文、选定元数据、原样备注（不追加版本号）。
-- `exportExceptionsCSV()`：pending/rejected/querySplit；同样逐原始出现位置输出，附拆分建议参考，含每个子项的前 3 参考候选和 PT/主 SOC。恢复草稿尚未生成建议时，导出会按需补算复合参考，仍不改变决定或拆行。
+- `exportExceptionsCSV()`：pending/querySplit（rejected 在 ignored.csv），同样逐原始出现位置输出，附拆分建议参考，含每个子项的前 3 参考候选和 PT/主 SOC。恢复草稿尚未生成建议时，导出会按需补算复合参考，仍不改变决定或拆行。
 - `CSVExporter.neutralized(_:)` 和 `encode(rows:) -> Data` 可复用通用转义；所有以 = / + / - / @ / TAB / CR 开始的值（含前导空白变体及前导换行）前置单引号。原文以单引号开头且紧跟危险前缀、空白或单引号时，也前置一个单引号。该通用 encode 不承担会话校验；正式编码必须调用 session 的两种导出方法。
 - 输出按唯一术语首次出现顺序及其 occurrence 顺序展开；不保证物理行排序，但来源行号完整保留。同一来源行选中多个待编码列时，每个原始单元格独立一条。
 

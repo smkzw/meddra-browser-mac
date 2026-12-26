@@ -234,7 +234,7 @@ struct SettingsView: View {
         let base: String
         switch model.id {
         case "qwen": base = "qwen · 推荐默认 · 常驻主力"
-        case "deepseek": base = "deepseek · 常驻主力 · 深度推理"
+        case "deepseek": base = "deepseek · 深度推理"
         case "lingsante": base = "lingsante · 医疗多模态"
         case "deepseek-x": base = "deepseek-x · 按需加载"
         case "glm": base = "glm · 按需加载"
@@ -243,7 +243,7 @@ struct SettingsView: View {
         default: base = model.id
         }
         if let st = catalogProbe?.status[model.id] {
-            if model.isAlwaysResident && st == .resident {
+            if model.id == "qwen" && st == .resident {
                 return base
             }
             return "\(base)（\(st.rawValue)）"
@@ -254,7 +254,7 @@ struct SettingsView: View {
     private func modelGroupNotice(_ group: DGXModel.Group) -> String {
         switch group {
         case .resident: return "常驻主力"
-        case .medical: return "按需医疗多模态，首次加载约 1–2 分钟"
+        case .medical: return "按需唤醒独立节点，预计约 5 秒"
         case .alternate: return "按需加载，会暂替 Spark 主力"
         }
     }
@@ -610,7 +610,7 @@ struct SettingsView: View {
                                             switch st {
                                             case .resident: return palette.semantic(.ok).fg
                                             case .loaded: return palette.semantic(.p3).fg
-                                            case .unloaded, .unknown: return isCurrent ? palette.inkBody : palette.inkMuted
+                                            case .onDemandWake, .onDemandSwitch, .unknown: return isCurrent ? palette.inkBody : palette.inkMuted
                                             }
                                         }()
                                         Button {
@@ -901,7 +901,7 @@ struct SettingsView: View {
                     case .success(let ms):
                         self.appState.aiTestStatus = "测通成功 · 目录 \(cat.elapsedMS) ms · 首个响应 \(ms) ms"
                     case .requiresConfirmation:
-                        self.appState.aiTestStatus = "目录测通成功（\(cat.elapsedMS) ms）· 当前模型未加载，确认后可发送实测请求"
+                        self.appState.aiTestStatus = "目录测通成功（\(cat.elapsedMS) ms）· 请确认后再向当前模型发送实测请求"
                         self.pendingEvictionClient = client
                         self.pendingEvictionRevision = rev
                         self.showEvictionAlert = true

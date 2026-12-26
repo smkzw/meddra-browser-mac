@@ -173,7 +173,7 @@ final class CodingEngineTests: XCTestCase {
         guard case .signatureMismatch = try DraftPack.decodeDraftPack(data, currentRelease: "29.1", currentSignature: String(repeating: "a", count: 64)) else { return XCTFail("Expected signature mismatch") }
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         func decode(_ object: [String: Any]) throws -> DraftDecodeResult { try DraftPack.decodeDraftPack(JSONSerialization.data(withJSONObject: object), currentRelease: "29.1", currentSignature: reader.sourceSignature) }
-        json["schemaVersion"] = 2; XCTAssertThrowsError(try decode(json)); json["schemaVersion"] = 1
+        json["schemaVersion"] = 3; XCTAssertThrowsError(try decode(json)); json["schemaVersion"] = 2
         json["PATNAME"] = "SECRET"; XCTAssertThrowsError(try decode(json)); json.removeValue(forKey: "PATNAME")
         var terms = json["terms"] as! [[String: Any]], occurrences = terms[0]["occurrences"] as! [[String: Any]], meta = occurrences[0]["metadata"] as! [[String: Any]]
         occurrences[0]["metadata"] = Array(meta.dropLast()); terms[0]["occurrences"] = occurrences; json["terms"] = terms

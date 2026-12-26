@@ -8,7 +8,8 @@ public struct AIRecommendation: Sendable {
 public enum ModelStatus: String, Sendable {
   case resident = "常驻在线"
   case loaded = "已加载"
-  case unloaded = "未加载"
+  case onDemandWake = "按需唤醒"
+  case onDemandSwitch = "按需切模"
   case unknown = "未知"
 }
 public struct CatalogProbe: Sendable {
@@ -19,20 +20,20 @@ public enum TokenProbe: Sendable, Equatable {
   case success(milliseconds: Int)
 }
 public struct AITimeouts: Sendable {
-  public var connection = 10.0, firstToken = 150.0, idle = 90.0, total = 480.0
+  public var connection = 10.0, firstToken = 150.0, idle = 60.0, total = 480.0
   public init() {}
 }
 private func now() -> Double { ProcessInfo.processInfo.systemUptime }
 private func elapsed(_ start: Double) -> Int { Int((now() - start) * 1000) }
 
-private actor SerialRequests {
-  static let shared = SerialRequests()
-  private var busy = false
+private actor InferencePermits {
+  static let shared = InferencePermits()
+  private var inFlight = 0
   private var waiting = [(UUID, UUID, CheckedContinuation<Void, Error>)]()
   func acquire(owner: UUID) async throws {
     try Task.checkCancellation()
-    if !busy {
-      busy = true
+    if inFlight < 4 {
+      inFlight += 1
       return
     }
     let id = UUID()
@@ -50,7 +51,7 @@ private actor SerialRequests {
     }
   }
   func release() {
-    if waiting.isEmpty { busy = false } else { waiting.removeFirst().2.resume() }
+    if waiting.isEmpty { inFlight -= 1 } else { waiting.removeFirst().2.resume() }
   }
 }
 
@@ -157,6 +158,7 @@ public actor LLMClient {
     case http(Int)
     case network, tls, modelMissing
     case connectionTimeout, firstTimeout, idleTimeout, totalTimeout, verification, confirmation
+    public var diagnostic: String { if case .http(let n) = self { return "HTTP \(n)" }; return localizedDescription }
     public var errorDescription: String? {
       switch self {
       case .unavailable: return "未检测到密钥或 AI 已关闭，请检查 AI 设置。"
@@ -167,13 +169,13 @@ public actor LLMClient {
       case .paused: return "连续请求失败，已暂停一分钟。"
       case .network: return "网络不可达，请确认网络及 Tailscale 连接。"
       case .tls: return "无法验证服务器证书，请检查接口地址。"
-      case .http(401): return "密钥无效或已过期（401）。"
-      case .http(403): return "此密钥没有访问权限（403）。"
-      case .http(404): return "找不到接口或模型（404），请核对配置。"
-      case .http(400): return "模型不接受当前参数（400），请核对思考设置。"
-      case .http(429): return "请求过多，请稍后重试（429）。"
-      case .http(let n) where (502...504).contains(n): return "模型网关暂不可用（\(n)），请稍后重试。"
-      case .http(let n): return "服务返回 HTTP \(n)，请检查接口。"
+      case .http(401): return "密钥无效或已过期。"
+      case .http(403): return "此密钥没有访问权限。"
+      case .http(404): return "找不到接口或模型，请核对配置。"
+      case .http(400): return "模型不接受当前参数，请核对思考设置。"
+      case .http(429): return "请求过多，请稍后重试。"
+      case .http(let n) where (502...504).contains(n): return "模型网关暂不可用，请稍后重试。"
+      case .http: return "模型服务异常，请检查接口。"
       case .modelMissing: return "当前服务未提供所选对话模型。"
       case .connectionTimeout: return "连接超时，请检查 Tailscale 连接。"
       case .firstTimeout: return "等待模型首字超时，请稍后重试。"
@@ -187,12 +189,16 @@ public actor LLMClient {
   public nonisolated let enabled: Bool, preset: LLMPreset
   private let key: String, effort: String?, config: URLSessionConfiguration, limits: AITimeouts,
     backoff: UInt64
-  private let owner = UUID(), permissionError: Bool, allowsColdLoad: Bool
-  private var epoch = 0, active: URLSession?, pausedUntil = 0.0
-  private var operationDeadline = 0.0, operationEpoch = 0
+  private let owner = UUID(), permissionError: Bool
+  @TaskLocal private static var approvedOwner: UUID?
+  public nonisolated func withConfirmedLoad(_ retry: () -> Void) {
+    Self.$approvedOwner.withValue(owner, operation: retry)
+  }
+  private var epoch = 0, active = [UUID:URLSession](), pausedUntil = 0.0
+
   public init(
     enabled: Bool = false, preset: LLMPreset = .dgx, apiKey: String = "", effort: String? = nil,
-    permissionError: Bool = false, allowsColdLoad: Bool = false, protocolClasses: [AnyClass]? = nil,
+    permissionError: Bool = false, protocolClasses: [AnyClass]? = nil,
     backoffNanoseconds: UInt64 = 500_000_000,
     timeouts: AITimeouts = AITimeouts()
   ) {
@@ -200,10 +206,11 @@ public actor LLMClient {
     self.enabled = enabled && !key.isEmpty
     self.preset = preset
     self.permissionError = permissionError
-    self.allowsColdLoad = allowsColdLoad
     let model = DGXModel.find(preset.model)
     self.effort = model?.efforts.contains(effort ?? "") == true ? effort : model?.defaultEffort
-    limits = timeouts
+    var adjusted = timeouts
+    if preset.model == "deepseek" && adjusted.firstToken == 150 { adjusted.firstToken = 240 }
+    limits = adjusted
     backoff = min(2_000_000_000, backoffNanoseconds)
     let c = URLSessionConfiguration.ephemeral
     c.urlCache = nil
@@ -216,10 +223,10 @@ public actor LLMClient {
   }
   public func cancelAll() async {
     epoch &+= 1
-    active?.invalidateAndCancel()
-    await SerialRequests.shared.cancel(owner: owner)
+    active.values.forEach { $0.invalidateAndCancel() }
+    await InferencePermits.shared.cancel(owner: owner)
   }
-  private func serialized<T>(_ work: () async throws -> T) async throws -> T {
+  private func limited<T>(_ work: () async throws -> T) async throws -> T {
     if permissionError { throw Failure.permission }
     guard enabled else { throw Failure.unavailable }
     guard preset.model != "qwen-image",
@@ -228,12 +235,10 @@ public actor LLMClient {
     guard EndpointID.custom.url(custom: preset.baseURL.absoluteString) != nil, !preset.model.isEmpty
     else { throw Failure.invalidURL }
     let ticket = epoch
-    try await SerialRequests.shared.acquire(owner: owner)
-    defer { Task { await SerialRequests.shared.release() } }
+    try await InferencePermits.shared.acquire(owner: owner)
+    defer { Task { await InferencePermits.shared.release() } }
     try Task.checkCancellation()
     guard epoch == ticket else { throw CancellationError() }
-    operationDeadline = now() + limits.total
-    operationEpoch = ticket
     do {
       let value = try await work()
       try Task.checkCancellation()
@@ -249,7 +254,6 @@ public actor LLMClient {
     async throws -> StreamBody
   {
     try Task.checkCancellation()
-    guard operationEpoch == epoch else { throw CancellationError() }
     guard now() < deadline else { throw Failure.totalTimeout }
     var req = URLRequest(url: preset.baseURL.appending(path: path))
     req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
@@ -262,10 +266,11 @@ public actor LLMClient {
     let transfer = Transfer()
     let limits = limits
     let session = URLSession(configuration: config, delegate: transfer, delegateQueue: nil)
-    active = session
+    let id = UUID()
+    active[id] = session
     defer {
       session.invalidateAndCancel()
-      active = nil
+      active[id] = nil
     }
     let request = req
     do {
@@ -328,7 +333,11 @@ public actor LLMClient {
   private func catalog() async throws -> CatalogProbe {
     struct Entry: Decodable {
       let id: String?
-      let status: Status?
+      let status: Status?, meta: Meta?
+      struct Meta: Decodable {
+        let llamaswap: Route?
+        struct Route: Decodable { let type: String?, targets: [String]?, modelID: String? }
+      }
       struct Status: Decodable {
         let value: String?
         init(from decoder: Decoder) throws {
@@ -339,14 +348,9 @@ public actor LLMClient {
       }
     }
     struct List: Decodable { let data: [Entry] }
-    struct Metadata: Decodable { let models: [String: Entry] }
     let start = now()
-    let deadline = operationDeadline
-    let a = try await read("models", deadline: deadline)
-    let b = try await read("catalog.json", deadline: deadline)
-    guard let list = try? JSONDecoder().decode(List.self, from: a.line),
-      let meta = try? JSONDecoder().decode(Metadata.self, from: b.line)
-    else { throw Failure.invalid }
+    let a = try await read("models", deadline: start + limits.total)
+    guard let list = try? JSONDecoder().decode(List.self, from: a.line) else { throw Failure.invalid }
     var ids = DGXModel.all.map(\.id)
     if preset.baseURL != LLMPreset.dgx.baseURL && !ids.contains(preset.model)
       && preset.model != "qwen-image"
@@ -357,16 +361,27 @@ public actor LLMClient {
     for id in ids {
       let entries = list.data.filter { $0.id == id }
       guard !entries.isEmpty else { continue }
-      let values = Set(
-        (entries + [meta.models[id]].compactMap { $0 }).compactMap { $0.status?.value })
-      if DGXModel.find(id)?.isAlwaysResident == true {
-        states[id] = .resident
-      } else if values == ["loaded"] {
-        states[id] = .loaded
-      } else if values == ["unloaded"] {
-        states[id] = .unloaded
-      } else {
-        states[id] = .unknown
+      states[id] = .unknown
+      guard entries.count == 1, var current = entries.first else { continue }
+      var seen = Set([id])
+      while current.meta?.llamaswap?.type == "alias",
+            let host = current.meta?.llamaswap?.modelID, seen.insert(host).inserted {
+        let hosts = list.data.filter { $0.id == host }
+        guard hosts.count == 1 else { break }
+        current = hosts[0]
+      }
+      guard let route = current.meta?.llamaswap else { continue }
+      if seen.count == 1 && (route.type == "peer" ||
+          (route.type == "selector" && route.targets?.isEmpty == false &&
+           route.targets?.allSatisfy({ $0.hasPrefix("DGX/") }) == true)) {
+        if id == "qwen" { states[id] = .resident }
+        if id == "lingsante" { states[id] = .onDemandWake }
+      } else if route.type == "model" {
+        if DGXModel.find(id)?.group == .alternate { states[id] = .onDemandSwitch }
+        else if id == "deepseek", current.id == id {
+          if current.status?.value == "loaded" { states[id] = .resident }
+          if current.status?.value == "unloaded" { states[id] = .onDemandSwitch }
+        } else if DGXModel.find(id) == nil && current.status?.value == "loaded" { states[id] = .loaded }
       }
     }
     guard states[preset.model] != nil else { throw Failure.modelMissing }
@@ -375,16 +390,13 @@ public actor LLMClient {
       authenticated: true)
   }
   public func probeCatalog() async throws -> CatalogProbe {
-    try await serialized { try await catalog() }
+    try await limited { try await catalog() }
   }
   public func models() async throws -> [String] { try await probeCatalog().models }
   public func probeFirstToken(confirmedEviction: Bool = false) async throws -> TokenProbe {
-    try await serialized {
+    try await limited {
       let status = try await catalog().status[preset.model]
-      guard
-        confirmedEviction || status == .resident
-          || (status == .loaded && preset.model != "lingsante")
-      else { return .requiresConfirmation }
+      guard confirmedEviction || status == .resident else { return .requiresConfirmation }
       let result = try await chat("Reply OK.", probe: true)
       guard let ms = result.firstMS else { throw Failure.invalid }
       return .success(milliseconds: ms)
@@ -395,8 +407,8 @@ public actor LLMClient {
     return (preset.model, Double(ms) / 1000)
   }
 
-  private func chat(_ prompt: String, probe: Bool = false) async throws -> StreamBody {
-    let system =
+  private func chat(_ prompt: String, probe: Bool = false, batch: Bool = false) async throws -> StreamBody {
+    let system = batch ? BatchScheduler.system :
       probe
       ? "Reply briefly."
       : """
@@ -404,9 +416,14 @@ public actor LLMClient {
       仅输出一个 JSON 对象 {"lltCode":"候选 LLT_CODE 八位数字","confidence":0.95,"rationale":"一句简明中文临床依据"}。
       无合适候选时改为 {"keyword":"单一标准医学术语","confidence":0.8,"rationale":"一句依据"}。置信度按实际把握填 0 至 1。不得虚构编码。
       """
-    let deadline = operationDeadline
+    let deadline = now() + limits.total
     let ticket = epoch
-    var budget = probe ? 32 : 2048
+    let level: String?
+    if batch && ["qwen", "deepseek"].contains(preset.model) { level = "low" }
+    else if probe && preset.model == "qwen" { level = "low" }
+    else if probe && preset.model == "deepseek" { level = "none" }
+    else { level = effort }
+    let budget = probe ? 32 : (["low", "none", "off"].contains(level ?? "") ? 8192 : 16384)
     var retries = 0
     while true {
       try Task.checkCancellation()
@@ -416,26 +433,23 @@ public actor LLMClient {
         "model": preset.model, "stream": true, "max_tokens": budget,
         "messages": [["role": "system", "content": system], ["role": "user", "content": prompt]],
       ]
-      let level =
-        probe && preset.model == "qwen"
-        ? "low" : probe && preset.model == "deepseek" ? "none" : effort
       if let level { payload["reasoning_effort"] = level }
-      if preset.model == "qwen" && level != "off" {
+      if preset.model == "qwen" {
         payload["temperature"] = 0.6
         payload["top_p"] = 0.95
         payload["top_k"] = 20
       }
       do {
         let result = try await read(
-          "chat/completions", body: JSONSerialization.data(withJSONObject: payload), probe: probe,
+          "chat/completions", body: JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]), probe: probe,
           deadline: deadline)
         if result.truncated && !probe {
-          guard budget < 16384 else { throw Failure.invalid }
-          budget *= 2
+          guard !batch, retries < 4 else { throw Failure.invalid }
+          retries += 1
           continue
         }
         return result
-      } catch Failure.http(let n) where !probe && (n == 429 || (500...599).contains(n)) {
+      } catch Failure.http(let n) where !probe && !batch && (n == 429 || (500...599).contains(n)) {
         if retries >= 4 {
           pausedUntil = now() + 60
           throw Failure.http(n)
@@ -448,15 +462,35 @@ public actor LLMClient {
     }
   }
 
+  func authorizeBatch(confirmed: Bool) async throws -> Int {
+    let ticket = epoch
+    if !confirmed && Self.approvedOwner != owner {
+      guard ["qwen","deepseek"].contains(preset.model),
+            try await probeCatalog().status[preset.model] == .resident else { throw Failure.confirmation }
+    }
+    guard ticket == epoch else { throw CancellationError() }
+    return ticket
+  }
+
+  func packet(_ prompt: String, ticket: Int) async throws -> (Data, Int, Int) {
+    try await limited {
+      guard ticket == epoch else { throw CancellationError() }
+      let start = now()
+      let result = try await chat(prompt, batch: true)
+      guard result.stopped || result.done else { throw Failure.invalid }
+      return (try result.answer(), result.firstMS ?? 0, elapsed(start))
+    }
+  }
+
   public func recommend(
     rawTerm: String, domain: CodingType, hits: [SearchHit], reader: Mdx2Reader,
     confirmedEviction: Bool = false
   ) async throws -> AIRecommendation? {
-    try await serialized {
+    try await limited {
       if let model = DGXModel.find(preset.model),
-        !model.isAlwaysResident && !confirmedEviction && !allowsColdLoad
+        model.id != "qwen" && !confirmedEviction && Self.approvedOwner != owner
       {
-        guard model.id != "lingsante", try await catalog().status[model.id] == .loaded else {
+        guard model.id == "deepseek", try await catalog().status[model.id] == .resident else {
           throw Failure.confirmation
         }
       }

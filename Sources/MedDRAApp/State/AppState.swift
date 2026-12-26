@@ -826,6 +826,10 @@ final class CodingState {
     var session: CodingSession? {
         didSet {
             guard session !== oldValue else { return }
+            tableRefresh?.cancel()
+            sheetTables = []; uniqueRows = []; selectedSheetName = nil; aiBatchProgress = nil
+            targetColumns = [:]; tableRevision = 0; tableFilters = [:]; tableSort = [:]
+            showUniqueTerms = false; expandCodingColumns = false
             cancelPendingWrites()
             rowSummaries = []
             allRowModels = []
@@ -834,6 +838,46 @@ final class CodingState {
             invalidateFocus()
             rebuildPage()
         }
+    }
+    var showUniqueTerms = false
+    var expandCodingColumns = false
+    var selectedSheetName: String?
+    var targetColumns = [String:Int]()
+    var tableFilters = [String:[ColumnFilterSpec]]()
+    var tableSort = [String:SheetSort]()
+    var aiBatchProgress: AIBatchProgress?
+    private(set) var sheetTables = [SheetTableModel]()
+    private(set) var uniqueRows = [CodingRowSummary]()
+    private(set) var tableRevision: UInt64 = 0
+    @ObservationIgnored private var tableRefresh:Task<Void,Never>?
+    var selectedTable: SheetTableModel? { sheetTables.first { $0.sheetName == selectedSheetName } }
+    var triageCounts: [CodingTriageBucket:Int] {
+        let rows = showUniqueTerms ? uniqueRows : (selectedTable?.rows.compactMap(\.coding) ?? [])
+        return Dictionary(grouping:rows,by: \.triage).mapValues(\.count)
+    }
+    func refreshTables() async {
+        guard let session else { return }
+        let targets = targetColumns
+        let snapshot = await session.tableSnapshot(targetColumns:targets)
+        guard !Task.isCancelled, self.session === session, targets == targetColumns,
+              snapshot.revision >= tableRevision else { return }
+        tableRevision = snapshot.revision
+        sheetTables = snapshot.tables
+        uniqueRows = snapshot.unique
+        if selectedTable == nil { selectedSheetName = sheetTables.first?.sheetName }
+    }
+    func scheduleTableRefresh() {
+        tableRefresh?.cancel()
+        tableRefresh = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            await self?.refreshTables()
+        }
+    }
+    func applyBatch(_ deltas:[CodingRowDelta],_ progress:AIBatchProgress,reader:Mdx2Reader) {
+        aiBatchProgress = progress
+        suggestionProgress = .init(completed:progress.completedUnique,total:progress.totalUnique)
+        for delta in deltas { apply(delta,reader:reader,refresh:false) }
+        if !deltas.isEmpty { scheduleTableRefresh() }
     }
     private(set) var rowSummaries = [CodingRowSummary]()
     private(set) var lastDelta: CodingRowDelta?
@@ -1342,9 +1386,11 @@ final class CodingState {
         rebuildPage()
         onContextChanged?()
         await refreshDomainStats()
+        await refreshTables()
     }
 
-    func apply(_ delta:CodingRowDelta,reader:Mdx2Reader) {
+    func apply(_ delta:CodingRowDelta,reader:Mdx2Reader,refresh:Bool = true) {
+        if refresh { scheduleTableRefresh() }
         let i = delta.index, row = delta.row
         guard rowSummaries.indices.contains(i), rowSummaries[i].id == row.id else { return }
         if delta.decision.state == .pending && allRowModels[i].decision.updatedAt > delta.decision.updatedAt { return }
@@ -1786,10 +1832,14 @@ final class AppState {
         }
     }
     func handleColdLoadConfirmation(retry: @escaping () -> Void) {
+        let bound = coding.session, auditSession = audit
         pendingColdLoadPrompt = (
             revision: aiConfigRevision,
-            message: "发送实测请求或切换模型可能需要 1–3 分钟，可能暂时替换 Spark 主力模型，是否继续？",
-            retry: retry
+            message: currentAIPreset.model == "lingsante" ? "需要唤醒独立节点，预计约 5 秒，是否继续？" : "切换模型可能需要 1–3 分钟，可能暂时替换 Spark 主力模型，是否继续？",
+            retry: { [weak self] in
+                guard let self, self.coding.session === bound, self.audit === auditSession else { return }
+                self.aiClient.withConfirmedLoad(retry)
+            }
         )
     }
     func confirmPendingColdLoad() {
@@ -1810,9 +1860,8 @@ final class AppState {
     }
     func confirmColdLoad(for revision:UInt64) throws {
         guard revision == aiConfigRevision else { throw CodingError.superseded }
-        rebuildAIClient(persist:false,allowsColdLoad:true)
     }
-    func rebuildAIClient(persist:Bool = true,allowsColdLoad:Bool = false) {
+    func rebuildAIClient(persist:Bool = true) {
         guard !restoringAI else { return }
         aiConfigRevision &+= 1
         aiTesting = false; aiTestStatus = nil; aiAvailableModels = []; lastAIBatch = nil
@@ -1821,7 +1870,7 @@ final class AppState {
         let key = aiApiKey.isEmpty ? credential?.key ?? "" : aiApiKey
         let preset = currentAIPreset
         aiClient = LLMClient(enabled:aiEnabled,preset:preset,apiKey:key,effort:effortByModel[preset.model],
-            permissionError:aiApiKey.isEmpty && credentialSource == .permissionError,allowsColdLoad:allowsColdLoad)
+            permissionError:aiApiKey.isEmpty && credentialSource == .permissionError)
         if persist { savePreferences() }
     }
 
@@ -3818,6 +3867,7 @@ final class AppState {
         let expectedIdentity = DictionaryIdentity(reader: reader)
         lastAIBatch = nil
         coding.cancelSuggestion()
+        coding.aiBatchProgress = nil; lastAIBatch = nil
         let run = coding.suggestionGeneration
         coding.isSuggesting = true
         coding.suggestionProgress = UISuggestionProgress(completed: 0, total: coding.summary?.totalTerms ?? 0)
@@ -3836,12 +3886,12 @@ final class AppState {
                 if self.aiClient.enabled {
                     self.coding.supplementingAI = true
                     defer { if self.coding.suggestionGeneration == run { self.coding.supplementingAI = false } }
-                    let batch = try await session.supplementAI(self.aiClient) { [weak self] delta,progress in
+                    let batch = try await session.supplementAI(self.aiClient,onBatch: { [weak self] deltas,progress in
                         guard let self, self.coding.suggestionGeneration == run,
                               self.coding.session === session, self.activeReader === reader else { return }
-                        if let delta { self.coding.apply(delta,reader:reader) }
-                        self.coding.suggestionProgress = UISuggestionProgress(completed:progress.completed,total:progress.total)
-                    }
+                        self.coding.applyBatch(deltas,progress,reader:reader)
+                    })
+                    await self.coding.refreshTables()
                     guard self.coding.suggestionGeneration == run else { return }
                     self.lastAIBatch = batch
                 }
@@ -3851,6 +3901,11 @@ final class AppState {
                     self.coding.suggestionProgress = nil
                     self.showToast(self.lastAIBatch?.message ?? "匹配完成", severity:self.lastAIBatch?.firstError == nil ? .ok : .p2)
                 }
+            } catch LLMClient.Failure.confirmation {
+                guard self.coding.suggestionGeneration == run, self.coding.session === session else { return }
+                self.coding.isSuggesting = false
+                self.coding.suggestionProgress = nil
+                self.showToast("本地匹配完成，使用当前模型前请手动确认。",severity:.p2)
             } catch is CancellationError {
                 if self.coding.suggestionGeneration == run, self.coding.session === session, self.activeIdentity == expectedIdentity {
                     await self.coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: true, currentIdentity: { [weak self] in self?.activeIdentity })
@@ -4625,5 +4680,45 @@ final class AppState {
             }
         }
         return error.localizedDescription
+    }
+}
+
+extension AppState {
+    func startCodingAudit() async throws {
+        guard let session = coding.session, !isCodingLocked, activeIdentity == session.dictionary else { throw CodingError.superseded }
+        let result = try await session.makeCodingAudit()
+        guard coding.session === session, activeIdentity == result.dictionary else { throw CodingError.superseded }
+        captureView(.audit)
+        try taskShelf.open(.audit(result),count:result.rows.count,dictionary:result.dictionary,sourceFilename:coding.sourceFilename)
+        resetAudit()
+        audit = result
+        auditSourceFilename = coding.sourceFilename
+    }
+    func applyRowDecision(termID:String,input:DecisionInput,scope:RowOverrideScope? = nil) async throws {
+        guard let session = coding.session, let sheet = coding.selectedSheetName, !isCodingLocked else { throw CodingError.superseded }
+        let target = scope ?? .allMatchingInSheet(sheetName:sheet,termID:termID)
+        try await session.applyDecision(termID:termID,input:input,scope:target,expectedRevision:coding.tableRevision)
+        guard coding.session === session else { return }
+        coding.hasUnsavedHumanEdits = true
+        await coding.refreshTables()
+    }
+    func undoRowOverride() async throws {
+        guard let session = coding.session, !isCodingLocked else { throw CodingError.superseded }
+        try await session.undoRowOverride()
+        await coding.refreshTables()
+    }
+    func bindOriginal(url:URL) async throws {
+        guard let session = coding.session, !isCodingLocked else { throw CodingError.superseded }
+        let columns = coding.columnOverrides, metadata = coding.selectedMetaColumns
+        let extraction = try await Task.detached {
+            try ListingParser.extract(ListingParser.parse(url:url),columnOverrides:columns,selectedMetaColumns:metadata)
+        }.value
+        guard coding.session === session, !isCodingLocked else { throw CodingError.superseded }
+        try await session.bindOriginal(extraction)
+        await coding.refreshTables()
+    }
+    func exportClinicalExcel(to url:URL) async throws -> ExcelExportReceipt {
+        guard let session = coding.session, !isCodingLocked, activeIdentity == session.dictionary else { throw CodingError.superseded }
+        return try await session.exportClinicalExcel(to:url,targets:coding.targetColumns)
     }
 }

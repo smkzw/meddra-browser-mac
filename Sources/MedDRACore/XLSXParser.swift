@@ -18,9 +18,9 @@ struct ListingZIP {
     let entries: [String: ZipEntry]
     let centralStart: Int
     let budget: InflationBudget
-    init(_ data: Data, limits: ImportLimits) throws {
+    init(_ data: Data, limits: ImportLimits, verifyAll: Bool = false) throws {
         self.data = data
-        self.budget = InflationBudget(limit:limits.maxUncompressedBytes)
+        self.budget = InflationBudget(limit:verifyAll ? 16 * 1024 * 1024 * 1024 : limits.maxUncompressedBytes)
         func u16(_ p: Int) throws -> UInt16 { try Self.number(data, p, UInt16.self) }
         func u32(_ p: Int) throws -> UInt32 { try Self.number(data, p, UInt32.self) }
         func u64(_ p: Int) throws -> UInt64 { try Self.number(data, p, UInt64.self) }
@@ -465,7 +465,7 @@ public enum XLSXParser {
             let part=try resolved(relation.target,relativeTo:workbook)
             guard referenceParts.insert(part).inserted else { throw ListingError.unsafeContent("重复工作表关系") }
             if let projection,projection[name]==nil { continue }
-            let refs=StringReferencesXML(preview:projection==nil,columns:projection?[name],headersOnly:headersOnly)
+            let refs=StringReferencesXML(preview:projection==nil,columns:codingColumns[name] == nil ? projection?[name] : nil,headersOnly:headersOnly)
             try refs.run(zip.stream(part,previewRows:projection==nil ? 32:nil))
             wanted.formUnion(refs.wanted)
         }
@@ -486,11 +486,13 @@ public enum XLSXParser {
             guard visitedParts.insert(part).inserted else { throw ListingError.unsafeContent("工作簿包含不安全的文件引用，已停止读取") }
             if let projection, projection[name] == nil { continue }
             let collector = SheetCollector(name: name, limits: limits)
-            let parser = WorksheetXML(shared: strings, collector: collector, preview:projection == nil, projection:projection?[name],dateStyles:styles.dateStyles,date1904:book.date1904,headersOnly:headersOnly)
+            let parser = WorksheetXML(shared: strings, collector: collector, preview:projection == nil, projection:codingColumns[name] == nil ? projection?[name] : nil,dateStyles:styles.dateStyles,date1904:book.date1904,headersOnly:headersOnly)
             parser.codingColumns = codingColumns[name] ?? []
             try parser.run(zip.stream(part,previewRows:projection == nil ? 32:nil))
             if projection != nil { collector.applyHeaderMerges(parser.merges) }
-            result.append(try collector.finish(complete:projection != nil && !headersOnly))
+            var sheet = try collector.finish(complete:projection != nil && !headersOnly)
+            sheet.part = part
+            result.append(sheet)
         }
         guard !result.isEmpty || projection != nil else { throw ListingError.invalidFile("工作簿没有可读取的工作表") }
         return result

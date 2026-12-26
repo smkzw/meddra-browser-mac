@@ -196,11 +196,11 @@ final class V22Tests: XCTestCase {
         let old = try h.fixture(dir, version: "29.0")
         let newRun = try QuickCoding("原话甲", reader: old)
         let validated = try await newRun.run(store: store)
-        XCTAssertEqual(validated.first?.status, .matched)
+        XCTAssertEqual(validated.first?.status, .attention)
         let conflict = String(decoding: data, as: UTF8.self).replacingOccurrences(
             of: "\"ptCode\":10000100", with: "\"ptCode\":10000101")
         try await store.importJSON(Data(conflict.utf8))
-        let invalid = try await newRun.run(store: store)
+        let invalid = try await QuickCoding("原话甲", reader: reader).run(store: store)
         XCTAssertEqual(invalid.first?.status, .attention)
         XCTAssertEqual(invalid.first?.risk, .p0)
     }
@@ -220,7 +220,11 @@ extension V22Tests {
         let legacy = try CodingSession(listing: listing, reader: reader)
         try await legacy.applyDecision(termID: listing.terms[0].id, input: .init(state: .accepted, lltCode: 10_000_100))
         let bytes = try await legacy.encodeDraftPack()
-        var old = String(decoding: bytes, as: UTF8.self)
+        var v1 = try XCTUnwrap(JSONSerialization.jsonObject(with:bytes) as? [String:Any])
+        v1["schemaVersion"] = 1
+        v1.removeValue(forKey:"overrides")
+        v1.removeValue(forKey:"fingerprint")
+        var old = String(decoding:try JSONSerialization.data(withJSONObject:v1),as:UTF8.self)
         for domain in ["SH", "PR"] {
             let range = try XCTUnwrap(old.range(of: "\"sourceDomain\":\"PROCEDURE\""))
             old.replaceSubrange(range, with: "\"sourceDomain\":\"\(domain)\"")

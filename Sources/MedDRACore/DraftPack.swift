@@ -19,14 +19,16 @@ public struct DraftPack: Codable, Sendable {
     public let selectedMetaColumns: [ColumnReference]
     public let terms: [ListingTerm]
     public let decisions: [CodingDecision]
+    public internal(set) var fingerprint: String?
+    public internal(set) var overrides: [ScopedDecision]?
     public var dictionary: DictionaryIdentity { DictionaryIdentity(version: dictionaryVersion, sourceSignature: sourceSignature) }
     var listing: ListingExtraction { ListingExtraction(sourceFilename: sourceFilename, columnOverrides: columnOverrides, selectedMetaColumns: selectedMetaColumns, terms: terms) }
     static let maximumBytes = 64 * 1024 * 1024
     public static func encodeDraftPack(snapshot: CodingSnapshot) throws -> Data {
-        let pack = DraftPack(schemaVersion: 1, exportedAt: CodingSession.now(), dictionaryVersion: snapshot.dictionary.version,
+        let pack = DraftPack(schemaVersion: 2, exportedAt: CodingSession.now(), dictionaryVersion: snapshot.dictionary.version,
             sourceSignature: snapshot.dictionary.sourceSignature, sourceFilename: snapshot.sourceFilename,
             columnOverrides: snapshot.columnOverrides, selectedMetaColumns: snapshot.selectedMetaColumns,
-            terms: snapshot.items.map(\.term), decisions: snapshot.items.map(\.decision))
+            terms: snapshot.items.map(\.term), decisions: snapshot.items.map(\.decision),fingerprint:snapshot.fingerprint,overrides:snapshot.overrides)
         try pack.validate()
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]; encoder.dateEncodingStrategy = .millisecondsSince1970
         let data = try encoder.encode(pack)
@@ -101,14 +103,21 @@ public struct DraftPack: Codable, Sendable {
         guard sheets.count <= 256 else { throw CodingError.invalidDraft("草稿超过 256 个工作表。") }
     }
     func validate() throws {
-        guard schemaVersion == 1 else { throw CodingError.invalidDraft("草稿版本不兼容，目前支持第 1 版。") }
+        guard (schemaVersion == 1 && overrides == nil && fingerprint == nil) ||
+              (schemaVersion == 2 && overrides != nil) else { throw CodingError.invalidDraft("草稿版本或行决定字段不兼容。") }
+        if let fingerprint, fingerprint.range(of:"^[0-9a-f]{64}$",options:.regularExpression) == nil { throw CodingError.invalidDraft("原文件指纹无效。") }
         guard dictionaryVersion.range(of: "^[0-9]{1,3}\\.[0-9]{1,2}$", options: .regularExpression) != nil,
               sourceSignature.range(of: "^[0-9a-fA-F]{64}$", options: .regularExpression) != nil,
               exportedAt.timeIntervalSince1970.isFinite else { throw CodingError.invalidDraft("草稿词典信息或保存时间无效。") }
         try Self.validateListing(listing)
         let ids = Set(terms.map(\.id))
         guard decisions.count == terms.count, Set(decisions.map(\.termID)) == ids else { throw CodingError.invalidDraft("草稿审阅决定缺失、重复或引用了未知术语。") }
-        for decision in decisions {
+        if let overrides, !overrides.isEmpty {
+            let positions = Dictionary(uniqueKeysWithValues:terms.flatMap { t in t.occurrences.map { (OccurrenceKey($0),t.id) } })
+            guard Set(overrides.map(\.key)).count == overrides.count,
+                  overrides.allSatisfy({ positions[$0.key] == $0.decision.termID }) else { throw CodingError.invalidDraft("行决定位置无效。") }
+        }
+        for decision in decisions + (overrides ?? []).map(\.decision) {
             if let source = decision.baselineSourceName {
                 guard !source.isEmpty, source.utf8.count <= 1024, !source.contains("/"), !source.contains("\\"),
                       decision.state == .accepted || decision.state == .modified, decision.note.hasPrefix("沿用上轮签核") else {
@@ -131,7 +140,16 @@ public struct DraftPack: Codable, Sendable {
             guard let dict = value as? [String: Any], Set(dict.keys).isSubset(of: allowed), (required ?? allowed).isSubset(of: Set(dict.keys)) else { throw CodingError.invalidDraft("草稿文件格式不正确，含未知字段或缺少必填字段。") }; return dict
         }
         func array(_ value: Any?) throws -> [Any] { guard let values = value as? [Any] else { throw CodingError.invalidDraft("草稿记录格式有误。") }; return values }
-        let top = try object(JSONSerialization.jsonObject(with: data), allowed: ["schemaVersion", "exportedAt", "dictionaryVersion", "sourceSignature", "sourceFilename", "columnOverrides", "selectedMetaColumns", "terms", "decisions"])
+        let required:Set<String> = ["schemaVersion", "exportedAt", "dictionaryVersion", "sourceSignature", "sourceFilename", "columnOverrides", "selectedMetaColumns", "terms", "decisions"]
+        let top = try object(JSONSerialization.jsonObject(with:data),allowed:required.union(["fingerprint","overrides"]),required:required)
+        var records = try array(top["decisions"])
+        if let entries = top["overrides"] {
+            for entry in try array(entries) {
+                let item = try object(entry,allowed:["key","decision","isException"])
+                _ = try object(item["key"] as Any,allowed:["sheet","row","column"])
+                records.append(item["decision"] as Any)
+            }
+        }
         for value in try array(top["columnOverrides"]) { _ = try object(value, allowed: ["sheetName", "columnIndex", "codingType"]) }
         for value in try array(top["selectedMetaColumns"]) { _ = try object(value, allowed: ["sheetName", "columnIndex"]) }
         for value in try array(top["terms"]) {
@@ -144,7 +162,7 @@ public struct DraftPack: Codable, Sendable {
                 }
             }
         }
-        for value in try array(top["decisions"]) {
+        for value in records {
             _ = try object(value, allowed: ["termID", "state", "lltCode", "ptCode", "primarySOCCode", "note", "updatedAt", "baselineSourceName", "baselineDictionaryVersion"], required: ["termID", "state", "note", "updatedAt"])
         }
     }
@@ -157,7 +175,7 @@ extension DictionaryIdentity {
 extension DraftPack {
     /// v1 PROCEDURE was shared by SH and PR. Validate old IDs before changing them.
     func separatingProcedureDomains() throws -> Self {
-        guard terms.contains(where:{ $0.codingType == .procedure }) else { return self }
+        guard schemaVersion == 1, terms.contains(where:{ $0.codingType == .procedure }) else { return self }
         var mapping = [ColumnReference:CodingType]()
         for term in terms where term.codingType == .procedure {
             for o in term.occurrences {

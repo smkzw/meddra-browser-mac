@@ -55,6 +55,37 @@ final class EDCRegressionTests: XCTestCase {
             total += listing.occurrenceCount
             let session = try CodingSession(listing: listing, reader: reader)
             try await session.suggestBatch()
+            let tables = await session.sheetTables()
+            XCTAssertEqual(tables.flatMap(\.rows).filter { $0.termID != nil }.count,listing.occurrenceCount)
+            XCTAssertEqual(tables.map(\.originalOrderIndex),tables.map(\.originalOrderIndex).sorted())
+            if i == 0 {
+                let ids = await session.aiEligibleIDs
+                XCTAssertEqual(ids.count,480)
+                XCTAssertEqual(tables.flatMap(\.rows).count,1807)
+                XCTAssertEqual(tables.flatMap(\.rows).filter { $0.coding?.triage == .aiPending }.count,683)
+            }
+            if i == 3 {
+                let width = tables.map { $0.columns.count }.max()!
+                XCTAssertEqual(width,63)
+                // Stress fixture only. The UI keeps the five native schemas separate.
+                let allRows = tables.flatMap(\.rows).filter { $0.termID != nil }.map { row in
+                    SheetRowHandle(originalRowNumber:row.originalRowNumber,
+                        cells:row.cells + Array(repeating:"",count:width-row.cells.count),termIDs:row.termIDs,coding:row.coding)
+                }
+                XCTAssertEqual(allRows.count,4534)
+                let specs = (0..<width).map { SheetColumnSpec(index:$0,title:"",tooltip:"",oid:nil,isSensitive:false) }
+                var combined = SheetTableModel(name:"stress",order:0,columns:specs,headerRows:[1],rows:allRows)
+                combined.indexCoding()
+                let all = Set(allRows.map { $0.cells[0].isEmpty ? ColumnFilterSpec.blank : $0.cells[0] })
+                V24Tests.measure(combined,filters:[.init(columnKey:"raw.0",selectedValues:all)],key:"term")
+                for table in tables {
+                    let values = Set(table.rows.map { $0.cells[0].isEmpty ? ColumnFilterSpec.blank : $0.cells[0] })
+                    V24Tests.measure(table,filters:[.init(columnKey:"raw.0",selectedValues:values)],key:"term")
+                }
+            }
+            let excel = try await session.exportClinicalExcel(to:temp.appending(path:"test.xlsx"))
+            XCTAssertEqual(excel.sheetCount,tables.count)
+            XCTAssertEqual(excel.codedRows+excel.blankRows,tables.flatMap(\.rows).count)
             _ = try await session.exportBundle(to: temp.appending(path: "bundle"), scope: .all)
             let mapping = selected.map { c -> [String: Any] in
                 let end = verified.summaries.first { $0.name == c.sheetName }?.headerRows.max() ?? 0

@@ -43,6 +43,8 @@ public enum SourceKind: Sendable, Equatable {
     case local, unmatched, nonCurrent, conflict, compound, ambiguous, saved, inherited, manual, aiMatch, aiSuggestion
 }
 public struct AIBatchResult: Sendable {
+    public internal(set) var metrics = BatchMetrics()
+    public internal(set) var diagnostic: String?
     public internal(set) var matched = 0, attention = 0, skipped = 0, failed = 0
     public internal(set) var firstError:String?
     public var message:String {

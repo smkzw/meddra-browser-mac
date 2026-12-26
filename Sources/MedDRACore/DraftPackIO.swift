@@ -56,7 +56,7 @@ extension DraftPack {
         func emit(_ data:Data) throws { try Task.checkCancellation();guard data.count<=maximumBytes-bytes else { throw CodingError.invalidDraft("草稿包超过 64 MB") };try file.write(contentsOf:data);bytes += data.count }
         func text(_ text:String) throws { try emit(Data(text.utf8)) }
         func field<T:Encodable>(_ key:String,_ value:T) throws { try text("\""+key+"\":");try emit(encoder.encode(value));try text(",") }
-        try text("{");try field("schemaVersion",1);try field("exportedAt",CodingSession.now())
+        try text("{");try field("schemaVersion",2);try field("overrides",snapshot.overrides);if let fp=snapshot.fingerprint { try field("fingerprint",fp) };try field("exportedAt",CodingSession.now())
         try field("dictionaryVersion",snapshot.dictionary.version);try field("sourceSignature",snapshot.dictionary.sourceSignature)
         try field("sourceFilename",snapshot.sourceFilename);try field("columnOverrides",snapshot.columnOverrides);try field("selectedMetaColumns",snapshot.selectedMetaColumns)
         try text("\"terms\":[")
@@ -75,7 +75,7 @@ extension DraftPack {
         try cursor.take(123)
         while true {
             let key=try decoder.decode(String.self,from:cursor.value())
-            guard allowed.contains(key),seen.insert(key).inserted else { throw CodingError.invalidDraft("草稿未知或重复字段") }
+            guard allowed.union(["fingerprint","overrides"]).contains(key),seen.insert(key).inserted else { throw CodingError.invalidDraft("草稿未知或重复字段") }
             try cursor.take(58)
             if key=="terms" {
                 terms=try cursor.array(ListingTerm.self,decoder:decoder) { bytes in try validateRecord(bytes,kind:"term") }
@@ -84,9 +84,11 @@ extension DraftPack {
             } else { fields[key]=try cursor.value() }
             cursor.whitespace();if cursor.at<data.count,data[cursor.at]==125 { cursor.at += 1;break };try cursor.take(44)
         }
-        cursor.whitespace();guard cursor.at==data.count,seen==allowed else { throw CodingError.invalidDraft("草稿字段缺失或尾部内容无效") }
+        cursor.whitespace();guard cursor.at==data.count,allowed.isSubset(of:seen) else { throw CodingError.invalidDraft("草稿字段缺失或尾部内容无效") }
         func field<T:Decodable>(_ key:String,_ type:T.Type) throws -> T { try decoder.decode(type,from:fields[key]!) }
         var pack=DraftPack(schemaVersion:try field("schemaVersion",Int.self),exportedAt:try field("exportedAt",Date.self),dictionaryVersion:try field("dictionaryVersion",String.self),sourceSignature:try field("sourceSignature",String.self),sourceFilename:try field("sourceFilename",String.self),columnOverrides:try field("columnOverrides",[ColumnOverride].self),selectedMetaColumns:try field("selectedMetaColumns",[ColumnReference].self),terms:terms,decisions:decisions)
+        pack.fingerprint = try fields["fingerprint"].map { try decoder.decode(String.self,from:$0) }
+        pack.overrides = try fields["overrides"].map { try decoder.decode([ScopedDecision].self,from:$0) }
         // Validate the small configuration object with the same fixed schema as Data decoding.
         var config=fields;config["terms"]=Data("[]".utf8);config["decisions"]=Data("[]".utf8)
         var configBytes=Data("{".utf8)

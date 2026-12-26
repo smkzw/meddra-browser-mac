@@ -3,6 +3,7 @@ import Foundation
 public struct SavedDecision: Codable, Equatable, Sendable, Identifiable {
     public let domain: CodingType, normalizedRawTerm: String, dictionaryVersion: String
     public let lltCode: UInt32, ptCode: UInt32, socCode: UInt32, rationale: String, updatedAt: Date
+    public internal(set) var sourceSignature: String?
     public var id: String { dictionaryVersion + ":" + ListingTerm.key(normalizedRawTerm, domain) }
 }
 
@@ -54,7 +55,7 @@ public actor DecisionStore {
         guard !raw.isEmpty else { throw CodingError.invalidTerm }
         let row = SavedDecision(
             domain: domain, normalizedRawTerm: raw, dictionaryVersion: reader.dictionaryVersion,
-            lltCode: lltCode, ptCode: pt.code, socCode: soc.code, rationale: rationale, updatedAt: Date())
+            lltCode: lltCode, ptCode: pt.code, socCode: soc.code, rationale: rationale, updatedAt: Date(), sourceSignature: DictionaryIdentity(reader:reader).sourceSignature)
         var all = try read()
         all[row.id] = row
         try persist(all)
@@ -70,11 +71,17 @@ public actor DecisionStore {
         let incoming = try decode(data)
         try persist(read().merging(incoming) { old, new in old.updatedAt > new.updatedAt ? old : new })
     }
-    func index(for version: String) throws -> [String: SavedDecision] {
+    func incompatibleKeys(for dictionary: DictionaryIdentity) throws -> Set<String> {
+        Set(try list().compactMap { d in
+            guard d.dictionaryVersion != dictionary.version || d.sourceSignature != dictionary.sourceSignature else { return nil }
+            return ListingTerm.key(d.normalizedRawTerm,d.domain)
+        })
+    }
+    func index(for dictionary: DictionaryIdentity) throws -> [String: SavedDecision] {
         var result = [String: SavedDecision]()
         for d in try list() {
             let key = ListingTerm.key(d.normalizedRawTerm, d.domain)
-            if result[key] == nil || d.dictionaryVersion == version { result[key] = d }
+            if d.dictionaryVersion == dictionary.version && d.sourceSignature == dictionary.sourceSignature { result[key] = d }
         }
         return result
     }

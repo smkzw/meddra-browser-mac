@@ -84,9 +84,10 @@ public struct CodingBaseline: Sendable {
             catch { throw CodingError.invalidDraft("上轮草稿内容损坏或不符合受控草稿格式，请核对文件。") }
             version = pack.dictionaryVersion
             let decisions = Dictionary(uniqueKeysWithValues: pack.decisions.map { ($0.termID, $0) })
+            let overrides = Dictionary(uniqueKeysWithValues:(pack.overrides ?? []).map { ($0.key,$0.decision) })
             for term in pack.terms {
-                guard let d = decisions[term.id], d.state == .accepted || d.state == .modified, let code = d.lltCode else { continue }
                 for o in term.occurrences {
+                guard let d = overrides[OccurrenceKey(o)] ?? decisions[term.id], d.state == .accepted || d.state == .modified, let code = d.lltCode else { continue }
                     var projection = o.projection(for: term.codingType)
                     if term.codingType == .procedure { projection.fields["DOMAIN"] = o.sourceDomain }
                     records.append(PriorRecord(raw: term.rawTerm, type: term.codingType, sheet: o.sheet,

@@ -145,6 +145,29 @@ public actor AuditEngine {
         lookup = Dictionary(uniqueKeysWithValues: result.enumerated().map { ($1.id, $0) })
     }
 
+    init(effective:[EffectiveOccurrence], reader:Mdx2Reader) throws {
+        self.reader = reader
+        dictionary = DictionaryIdentity(reader:reader)
+        let batch = UUID(), engine = SearchEngine(reader:reader)
+        var result = [AuditRow]()
+        for item in effective {
+            try Task.checkCancellation()
+            let o = item.occurrence, row = item.row, decision = item.decision
+            let id = ReviewRowID(batch:batch,sheet:o.sheet,row:o.row,group:"\(row.domain.rawValue).\(o.column)")
+            var fields = [(String,AuditField,String)]()
+            if row.status.exportable {
+                for (level,code) in [(TermLevel.llt,decision.lltCode),(.pt,decision.ptCode),(.soc,decision.primarySOCCode)] {
+                    guard let code else { throw CodingError.invalidTerm }
+                    fields.append((String(describing:level).uppercased()+"CODE",
+                        AuditField(prefix:"",level:level,code:true,reported:false),String(code)))
+                }
+            }
+            result.append(Self.check(id,row.domain,row.rawTerm,fields,o.projection(for:row.domain).fields,engine))
+        }
+        rows = result
+        lookup = Dictionary(uniqueKeysWithValues:result.enumerated().map { ($1.id,$0) })
+    }
+
     private static func check(
         _ id: ReviewRowID, _ domain: CodingType, _ raw: String, _ values: [(String, AuditField, String)],
         _ context: [String: String], _ engine: SearchEngine

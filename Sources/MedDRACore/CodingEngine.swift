@@ -81,6 +81,8 @@ public struct CodingSnapshot: Sendable {
     public let items: [CodingItem]
     public let summary: CodingSummary
     public let diffSummary: CodingDiffSummary?
+    var fingerprint: String?
+    var overrides = [ScopedDecision]()
 }
 public struct SuggestionProgress: Sendable { public let completed: Int; public let total: Int }
 public struct AcceptanceSkip: Sendable { public let termID: String; public let reasonZh: String }
@@ -97,7 +99,11 @@ public actor CodingSession {
     public nonisolated let unsaved = UnsavedFlag()
     public private(set) var lastAIBatch:AIBatchResult?
     public nonisolated let dictionary: DictionaryIdentity
-    private let listing: ListingExtraction
+    private var listing: ListingExtraction
+    private var fingerprint: String?
+    private var overrides = [OccurrenceKey:ScopedDecision]()
+    private var undoRows = [[OccurrenceKey:ScopedDecision]]()
+    private var batchTask: Task<AIBatchResult,Error>?
     private let occurrenceTotal: Int
     private let reader: Mdx2Reader
     private var active: DictionaryIdentity?
@@ -108,6 +114,7 @@ public actor CodingSession {
     private var requests = [String:Task<AIRecommendation?,Error>]()
     private var requestIDs = [String:UUID]()
     private func cancelRequests() {
+        batchTask?.cancel()
         requests.values.forEach { $0.cancel() }
         requests.removeAll()
         requestIDs.removeAll()
@@ -128,7 +135,7 @@ public actor CodingSession {
     static func now() -> Date { Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970 * 1000) / 1000) }
     public init(listing: ListingExtraction, reader: Mdx2Reader) throws {
         try DraftPack.validateListing(listing)
-        self.listing = listing; self.occurrenceTotal = listing.occurrenceCount; self.reader = reader; dictionary = DictionaryIdentity(reader: reader)
+        fingerprint = listing.source?.fingerprint; self.listing = listing; self.occurrenceTotal = listing.occurrenceCount; self.reader = reader; dictionary = DictionaryIdentity(reader: reader)
         termsByID = Dictionary(uniqueKeysWithValues: listing.terms.map { ($0.id, $0) })
         stateCounts = [.pending:listing.terms.count]
         let now = Self.now()
@@ -144,6 +151,12 @@ public actor CodingSession {
         for decision in draft.decisions {
             guard let term = indexedTerms[decision.termID] else { throw CodingError.invalidTerm }
             try Self.validateDecision(decision, term: term, reader: reader)
+        }
+        fingerprint = draft.fingerprint
+        for entry in draft.overrides ?? [] {
+            guard let term = indexedTerms[entry.decision.termID] else { throw CodingError.invalidTerm }
+            try Self.validateDecision(entry.decision,term:term,reader:reader)
+            overrides[entry.key] = entry
         }
         listing = extraction; self.occurrenceTotal = extraction.occurrenceCount; self.reader = reader; dictionary = DictionaryIdentity(reader: reader)
         termsByID = Dictionary(uniqueKeysWithValues: extraction.terms.map { ($0.id, $0) })
@@ -188,7 +201,7 @@ public actor CodingSession {
     public func snapshot() -> CodingSnapshot {
         let items = listing.terms.map { CodingItem(term: $0, suggestion: suggestions[$0.id], decision: decisions[$0.id]!, diff: diffs[$0.id]) }
         return CodingSnapshot(sourceFilename: listing.sourceFilename, dictionary: dictionary, status: status,
-                              columnOverrides: listing.columnOverrides, selectedMetaColumns: listing.selectedMetaColumns, items: items, summary: summary, diffSummary: diffSummary)
+                              columnOverrides: listing.columnOverrides, selectedMetaColumns: listing.selectedMetaColumns, items: items, summary: summary, diffSummary: diffSummary, fingerprint:fingerprint, overrides:Array(overrides.values))
     }
     public func suggestBatch(chunkSize: Int = 20, candidateLimit: Int = 12, store:DecisionStore? = nil, client:LLMClient? = nil,
                              progress: @escaping @Sendable (SuggestionProgress) -> Void = { _ in }) async throws {
@@ -196,7 +209,8 @@ public actor CodingSession {
         cancelRequests()
         generation += 1; let taskGeneration = generation
         prepareRows()
-        let index = try await store?.index(for:dictionary.version) ?? [:]
+        let index = try await store?.index(for:dictionary) ?? [:]
+        let incompatible = try await store?.incompatibleKeys(for:dictionary) ?? []
         let engine = SearchEngine(reader: reader), size = min(max(1, chunkSize), 200), total = listing.terms.count
         progress(SuggestionProgress(completed: 0, total: total))
         for offset in stride(from: 0, to: total, by: size) {
@@ -232,6 +246,8 @@ public actor CodingSession {
                     if let (_,_,soc) = try? Self.validatedCodes(llt:saved.lltCode,pt:saved.ptCode,reader:reader), soc.code == saved.socCode {
                         savedMatches[id] = saved
                     } else { decisionConflicts.insert(id) }
+                } else if let term = termsByID[id], incompatible.contains(ListingTerm.key(response.plan.normalized,term.codingType)) {
+                    decisionConflicts.insert(id)
                 }
                 updateRow(id)
                 exactCount += (eligible(id) ? 1:0) - (oldExact ? 1:0)
@@ -276,6 +292,14 @@ public actor CodingSession {
     @discardableResult
     public func applyDecision(termID: String, input: DecisionInput) throws -> CodingRowDelta {
         try requireCurrentDictionary()
+        let decision = try makeDecision(termID:termID,input:input)
+        if let term = termsByID[termID] {
+            undoRows.removeAll()
+            for key in term.occurrences.map(OccurrenceKey.init) where overrides[key]?.isException == false { overrides[key] = nil }
+        }
+        return setDecision(decision)
+    }
+    private func makeDecision(termID:String,input:DecisionInput) throws -> CodingDecision {
         guard let term = termsByID[termID] else { throw CodingError.invalidTerm }
         var llt: UInt32?, pt: UInt32?, soc: UInt32?
         if input.state == .accepted || input.state == .modified {
@@ -285,7 +309,7 @@ public actor CodingSession {
         let decision = CodingDecision(termID: termID, state: input.state, lltCode: llt, ptCode: pt, primarySOCCode: soc, note: input.note, updatedAt: Self.now())
         try Self.validateDecision(decision, term: term, reader: reader)
         try Task.checkCancellation()
-        return setDecision(decision)
+        return decision
     }
     private func checkedScope(_ scope:CodingScope?) throws -> CodingScope {
         if let scope {
@@ -526,7 +550,7 @@ extension CodingSession {
 extension CodingSession {
     public func saveDecision(id:String,to store:DecisionStore) async throws {
         try requireCurrentDictionary()
-        guard let term = termsByID[id], let d = decisions[id], let code = d.lltCode,
+        guard !overrides.values.contains(where: { $0.decision.termID == id }),let term = termsByID[id], let d = decisions[id], let code = d.lltCode,
               d.state == .modified || d.state == .accepted else { throw CodingError.invalidDecision("请先选定编码") }
         try await store.save(domain:term.codingType,rawTerm:term.rawTerm,lltCode:code,rationale:d.note,reader:reader)
     }
@@ -630,18 +654,13 @@ extension CodingSession {
 
     private func exportSnapshot(_ scope:CodingScope) -> CodingSnapshot {
         prepareRows()
-        let items = listing.terms.filter(scope.contains).map { term -> CodingItem in
-            let row = rows[term.id]!
-            var decision = decisions[term.id]!
-            if row.status == .matched && decision.state == .pending {
-                decision = CodingDecision(termID:term.id,state:.accepted,lltCode:row.llt?.code,ptCode:row.pt?.code,
-                    primarySOCCode:row.soc?.code,note:savedMatches[term.id]?.rationale ?? "",updatedAt:decision.updatedAt)
-                decision.automaticSource = row.source
-            }
-            return CodingItem(term:term,suggestion:suggestions[term.id],decision:decision,diff:diffs[term.id])
+        let items = effectiveOccurrenceSnapshot(scope:scope).map { effective -> CodingItem in
+            let id = effective.row.id, source = termsByID[id]!
+            let term = ListingTerm(id:id,rawTerm:source.rawTerm,codingType:source.codingType,occurrences:[effective.occurrence])
+            return CodingItem(term:term,suggestion:suggestions[id],decision:effective.decision,diff:diffs[id])
         }
         let c = statistics(scope:scope)
-        let summary = CodingSummary(totalTerms:items.count,occurrenceCount:items.reduce(0){$0+$1.term.occurrences.count},
+        let summary = CodingSummary(totalTerms:Set(items.map { $0.term.id }).count,occurrenceCount:items.reduce(0){$0+$1.term.occurrences.count},
             pending:c[.attention,default:0],accepted:c[.matched,default:0],modified:c[.adjusted,default:0],rejected:c[.ignored,default:0],
             querySplit:c[.query,default:0],eligibleExact:0,withWarnings:c[.attention,default:0])
         let sheets = Set(items.flatMap { $0.term.occurrences.map(\.sheet) })
@@ -715,37 +734,341 @@ extension CodingSession {
         return updateRow(id)
     }
 
+    private func eligibleRows(_ id: String) -> Int {
+        guard rows[id]?.triage == .aiPending, decisions[id]?.state == .pending,
+              requests[id] == nil, suggestions[id] != nil else { return 0 }
+        return termsByID[id]?.occurrences.filter { overrides[OccurrenceKey($0)] == nil }.count ?? 0
+    }
+    public var aiEligibleIDs: [String] { listing.terms.map(\.id).filter { eligibleRows($0) > 0 } }
+
     @discardableResult
     public func supplementAI(
-        _ client: LLMClient,
+        _ client: LLMClient, confirmed: Bool = false,
+        onBatch: @escaping @MainActor @Sendable ([CodingRowDelta], AIBatchProgress) -> Void = { _,_ in },
         onUpdate: @escaping @MainActor @Sendable (CodingRowDelta?, SuggestionProgress) -> Void = { _,_ in }
     ) async throws -> AIBatchResult {
         try requireCurrentDictionary()
-        let ticket = generation
-        let ids = listing.terms.filter { rows[$0.id]?.status == .attention }.map(\.id)
+        guard batchTask == nil else { throw CodingError.superseded }
+        let task = Task { try await runPackets(client,confirmed:confirmed,onBatch:onBatch,onUpdate:onUpdate) }
+        batchTask = task
+        defer { batchTask = nil }
+        return try await withTaskCancellationHandler(operation:{ try await task.value },onCancel:{ task.cancel() })
+    }
+
+    private func runPackets(_ client: LLMClient,confirmed:Bool,
+        onBatch: @escaping @MainActor @Sendable ([CodingRowDelta], AIBatchProgress) -> Void,
+        onUpdate: @escaping @MainActor @Sendable (CodingRowDelta?, SuggestionProgress) -> Void
+    ) async throws -> AIBatchResult {
+        try Task.checkCancellation()
+        try requireCurrentDictionary()
+        let ticket = generation, ids = aiEligibleIDs
         var result = AIBatchResult()
-        if !ids.isEmpty { await onUpdate(nil,.init(completed:0,total:ids.count)) }
-        var stop = false
-        for (i,id) in ids.enumerated() {
-            try Task.checkCancellation()
-            guard generation == ticket else { throw CodingError.superseded }
-            var delta:CodingRowDelta?
-            do {
-                if !stop && rows[id]?.status == .attention { delta = try await requestAI(id:id,client:client) }
-                switch delta?.row.sourceKind {
-                case .aiMatch: result.matched += 1
-                case .aiSuggestion: result.attention += 1
-                default: result.skipped += 1
-                }
-            } catch let error as LLMClient.Failure {
-                result.failed += 1
-                if result.firstError == nil { result.firstError = error.localizedDescription }
-                stop = ![.invalid,.verification,.tooLarge].contains(error)
-            }
-            guard generation == ticket else { throw CodingError.superseded }
-            await onUpdate(delta,.init(completed:i+1,total:ids.count))
+        guard !ids.isEmpty else { lastAIBatch = result; return result }
+        let start = ProcessInfo.processInfo.systemUptime
+        let epoch = try await client.authorizeBatch(confirmed:confirmed)
+        try Task.checkCancellation()
+        guard generation == ticket else { throw CodingError.superseded }
+        typealias Job = BatchScheduler.Item
+        typealias Packet = BatchScheduler.Packet
+        let model = client.preset.model
+        var scheduler = BatchScheduler(model:model,long:ids.contains { (termsByID[$0]?.rawTerm.count ?? 0) > 80 })
+        let inputs = ids.enumerated().compactMap { i,id -> Job? in
+            guard eligibleRows(id) > 0, let term = termsByID[id], term.rawTerm.utf8.count <= 4096 else { result.skipped += 1; return nil }
+            return Job(id,id:String(i+1),domain:termsByID[id]!.codingType.rawValue,raw:termsByID[id]!.rawTerm,
+                decision:decisions[id]!,hits:suggestions[id]!.hits,reader:reader)
         }
+        var queue = scheduler.pack(inputs), second = [Job]()
+        var deltas = [CodingRowDelta](), filled = 0, last = -1.0
+        func flush(_ force: Bool) async {
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            guard force || elapsed-last >= 0.15 else { return }
+            last = elapsed
+            let count = result.matched + result.attention + result.failed + result.skipped
+            let progress = AIBatchProgress(completedUnique:count,totalUnique:ids.count,backfilledRows:filled,elapsedSeconds:elapsed)
+            let changes = deltas
+            deltas.removeAll()
+            await onBatch(changes,progress)
+            await MainActor.run {
+                let p = SuggestionProgress(completed:count,total:ids.count)
+                if changes.isEmpty { onUpdate(nil,p) }
+                for change in changes { onUpdate(change,p) }
+            }
+        }
+        await flush(true)
+        typealias Response = (Packet,Result<(Data,Int,Int), Error>)
+        do {
+            try await withThrowingTaskGroup(of:Response.self) { group in
+                var active = 0, stopped = false
+                while !queue.isEmpty || active > 0 || !second.isEmpty {
+                    try Task.checkCancellation()
+                    guard generation == ticket else { throw CodingError.superseded }
+                    if active == 0 && queue.isEmpty {
+                        queue = scheduler.pack(second)
+                        second.removeAll()
+                    }
+                    while !queue.isEmpty && active < scheduler.limit {
+                        var packet = queue.removeFirst()
+                        let pending = packet.items.filter { eligibleRows($0.key) > 0 && decisions[$0.key] == $0.decision }
+                        result.skipped += packet.items.count - pending.count
+                        if pending.isEmpty { continue }
+                        packet = Packet(items:pending,retry:packet.retry,fallback:packet.fallback)
+                        if packet.items[0].input.round == 1 { result.metrics.firstPackets += 1 }
+                        else { result.metrics.secondPackets += 1 }
+                        active += 1
+                        result.metrics.peak = max(result.metrics.peak,active)
+                        group.addTask { [packet] in
+                            do { return (packet,.success(try await client.packet(packet.prompt(),ticket:epoch))) }
+                            catch { return (packet,.failure(error)) }
+                        }
+                    }
+                    if active == 0 { continue }
+                    guard let (packet,response) = try await group.next() else { break }
+                    active -= 1
+                    try Task.checkCancellation()
+                    guard ticket == generation else { throw CodingError.superseded }
+                    var answers = [String:BatchScheduler.Answer](), ttft = 0, ms = 0
+                    switch response {
+                    case .success(let (data,first,duration)):
+                        result.metrics.firstTokenMS.append(first)
+                        result.metrics.packetMS.append(duration)
+                        ttft = first; ms = duration
+                        answers = BatchScheduler.answers(data)
+                        if !answers.isEmpty { scheduler.success() }
+                    case .failure(let error):
+                        guard let failure = error as? LLMClient.Failure else { throw error }
+                        if !stopped, case .http(let n) = failure, [503,504,429].contains(n),
+                           let delay = scheduler.delay(retry:packet.retry) {
+                            result.metrics.backoffs += 1
+                            try await Task.sleep(for:.seconds(delay))
+                            var retry = packet
+                            retry.retry += 1
+                            queue.insert(retry,at:0)
+                            continue
+                        }
+                        if ![.invalid,.tooLarge,.verification].contains(failure) {
+                            result.failed += packet.items.count
+                            result.firstError = failure.localizedDescription
+                            result.diagnostic = failure.diagnostic
+                            stopped = true
+                            result.skipped += queue.reduce(0){ $0+$1.items.count } + second.count
+                            queue.removeAll(); second.removeAll()
+                            continue
+                        }
+                    }
+                    var bad = [Job]()
+                    for item in packet.items {
+                        let id = item.key, input = item.input, count = eligibleRows(id)
+                        guard count > 0, decisions[id] == item.decision else { result.skipped += 1; continue }
+                        guard let a = answers[input.id] else { bad.append(item); continue }
+                        if let keyword = a.keyword {
+                            guard !stopped, input.round == 1 else { result.skipped += 1; continue }
+                            var options = SearchOptions()
+                            options.levels = [.llt]; options.includeSMQ = false; options.limit = 12
+                            let recall = SearchEngine(reader:reader).search(keyword,options:options)
+                            let next = Job(id,id:input.id,domain:input.domain,raw:input.term,decision:item.decision,
+                                           hits:recall.hits,reader:reader,round:2)
+                            guard recall.compoundAlert == nil, !next.input.candidates.isEmpty else { result.skipped += 1; continue }
+                            second.append(next)
+                            continue
+                        }
+                        guard let code = a.lltCode, input.candidates.contains(where: { $0.first == code }),
+                              let (term,_,_) = try? Self.validatedCodes(llt:UInt32(code),pt:nil,reader:reader)
+                        else { bad.append(item); continue }
+                        let warning = item.hits.contains {
+                            ($0.term.code == term.code && $0.clinicalWarning != nil) ||
+                            $0.clinicalWarning?.type == .crossSOC || ($0.score >= 90 && $0.term.primarySOC != term.primarySOC)
+                        }
+                        aiResults[id] = AIRecommendation(llt:term,confidence:a.confidence,
+                            rationale:String(sanitizedVerbatim(a.rationale ?? "").prefix(240)),modelName:model,
+                            firstTokenMS:ttft,totalMS:ms,recallWarning:warning || input.term != termsByID[id]?.rawTerm)
+                        let delta = updateRow(id)
+                        deltas.append(delta)
+                        filled += count
+                        if delta.row.sourceKind == .aiMatch { result.matched += 1 }
+                        else { result.attention += 1 }
+                    }
+                    if !bad.isEmpty {
+                        if packet.fallback || stopped {
+                            result.failed += bad.count
+                            result.firstError = result.firstError ?? LLMClient.Failure.verification.localizedDescription
+                        } else {
+                            result.metrics.splits += 1
+                            let mid = bad.count/2
+                            for part in [bad.prefix(mid),bad.dropFirst(mid)] where !part.isEmpty {
+                                queue.append(Packet(items:Array(part),retry:packet.retry,fallback:part.count == 1))
+                            }
+                        }
+                    }
+                    await flush(false)
+                }
+            }
+        } catch {
+            if generation == ticket { await flush(true); lastAIBatch = result }
+            throw error
+        }
+        try Task.checkCancellation()
+        guard generation == ticket else { throw CodingError.superseded }
+        await flush(true)
         lastAIBatch = result
         return result
+    }
+}
+
+extension CodingSession {
+    public func makeCodingAudit() async throws -> AuditEngine {
+        try requireCurrentDictionary()
+        let effective = effectiveOccurrenceSnapshot(), ticket = generation, revision = viewRevision
+        let task = Task.detached { [reader] in try AuditEngine(effective:effective,reader:reader) }
+        let audit = try await withTaskCancellationHandler(operation:{ try await task.value },onCancel:{ task.cancel() })
+        guard generation == ticket, revision == viewRevision else { throw CodingError.superseded }
+        return audit
+    }
+    public func bindOriginal(_ source: ListingExtraction) throws {
+        try requireCurrentDictionary()
+        guard let fingerprint, source.source?.fingerprint == fingerprint, source.columnOverrides == listing.columnOverrides,
+              source.selectedMetaColumns == listing.selectedMetaColumns, source.terms == listing.terms
+        else { throw CodingError.invalidDraft("原文件指纹、位置或原话不一致，请重新导入。") }
+        listing = source
+        viewRevision &+= 1
+    }
+
+    public func applyDecision(termID:String,input:DecisionInput,scope:RowOverrideScope,expectedRevision:UInt64? = nil) throws {
+        try requireCurrentDictionary()
+        guard expectedRevision == nil || expectedRevision == viewRevision else { throw CodingError.superseded }
+        if input.state == .modified && substantiveRationale(from:input.note).isEmpty {
+            throw CodingError.invalidDecision("人工改码请填写审阅依据。")
+        }
+        let decision = try makeDecision(termID:termID,input:input)
+        let term = termsByID[termID]!
+        let selected: [ListingOccurrence], single: Bool, overwrite: Bool
+        switch scope {
+        case .allMatchingInSheet(let name,let id,let replace):
+            guard id == termID else { throw CodingError.invalidTerm }
+            selected = term.occurrences.filter { $0.sheet == name }
+            single = false; overwrite = replace
+        case .singleRow(let name,let row):
+            selected = term.occurrences.filter { $0.sheet == name && $0.row == row }
+            guard selected.count == 1 else { throw CodingError.invalidTerm }
+            single = true; overwrite = true
+        }
+        guard !selected.isEmpty else { throw CodingError.invalidTerm }
+        undoRows.append(overrides)
+        if undoRows.count > 20 { undoRows.removeFirst() }
+        for o in selected {
+            let key = OccurrenceKey(o)
+            if !overwrite && overrides[key]?.isException == true { continue }
+            overrides[key] = ScopedDecision(key:key,decision:decision,isException:single)
+        }
+        markScopedEdit()
+    }
+    private func markScopedEdit() {
+        editRevision &+= 1; viewRevision &+= 1
+        unsaved.update(true); pageCache.removeAll()
+    }
+    public func undoRowOverride() throws {
+        try requireCurrentDictionary()
+        guard let prior = undoRows.popLast() else { return }
+        overrides = prior
+        markScopedEdit()
+    }
+
+    public func effectiveOccurrenceSnapshot(scope:CodingScope = .all) -> [EffectiveOccurrence] {
+        prepareRows()
+        var output = [EffectiveOccurrence]()
+        for term in listing.terms where scope.contains(term) {
+            let id = term.id, base = rows[id]!
+            var group = decisions[id]!
+            if base.status == .matched && group.state == .pending {
+                group = CodingDecision(termID:id,state:.accepted,lltCode:base.llt?.code,ptCode:base.pt?.code,
+                    primarySOCCode:base.soc?.code,note:savedMatches[id]?.rationale ?? "",updatedAt:group.updatedAt)
+                group.automaticSource = base.source
+            }
+            for o in term.occurrences {
+                let entry = overrides[OccurrenceKey(o)]
+                var row = base
+                if let d = entry?.decision {
+                    let state: CodingStatus
+                    switch d.state {
+                    case .pending: state = .attention
+                    case .querySplit: state = .query
+                    case .rejected: state = .ignored
+                    case .accepted,.modified: state = .adjusted
+                    }
+                    func name(_ code:UInt32?,_ level:TermLevel) -> CodingName? {
+                        code.flatMap { reader.term(code:$0,level:level) }.map(CodingName.init)
+                    }
+                    row = CodingRowSummary(id:id,domain:term.codingType,rawTerm:term.rawTerm,occurrenceCount:base.occurrenceCount,
+                        sourceKind:.manual,reasonKind:nil,status:state,risk:state == .attention ? .p2 : .ok,source:d.state.labelZh,
+                        llt:name(d.lltCode,.llt),pt:name(d.ptCode,.pt),soc:name(d.primarySOCCode,.soc),sameNameCodes:[],
+                        samePTDuplicateCount:0,change:base.change)
+                }
+                output.append(.init(occurrence:o,row:row,decision:entry?.decision ?? group,isException:entry?.isException ?? false))
+            }
+        }
+        return output
+    }
+    public func uniqueRows(sheetName:String? = nil) -> [CodingRowSummary] {
+        let grouped = Dictionary(grouping:effectiveOccurrenceSnapshot().filter { sheetName == nil || $0.occurrence.sheet == sheetName },by:{ $0.row.id })
+        return listing.terms.compactMap { term in
+            guard let group = grouped[term.id], let first = group.first?.row else { return nil }
+            let mixed = group.contains { $0.row.status != first.status || $0.row.llt != first.llt }
+            return CodingRowSummary(id:first.id,domain:first.domain,rawTerm:first.rawTerm,occurrenceCount:group.count,
+                sourceKind:mixed ? .conflict:first.sourceKind,reasonKind:first.reasonKind,status:mixed ? .attention:first.status,
+                risk:mixed ? .p0:first.risk,source:mixed ? "多种决定":first.source,llt:mixed ? nil:first.llt,
+                pt:mixed ? nil:first.pt,soc:mixed ? nil:first.soc,sameNameCodes:first.sameNameCodes,
+                samePTDuplicateCount:first.samePTDuplicateCount,change:first.change)
+        }
+    }
+    public func triageCounts(unique:Bool,sheetName:String? = nil) -> [CodingTriageBucket:Int] {
+        let summaries = unique ? uniqueRows(sheetName:sheetName) :
+            effectiveOccurrenceSnapshot().filter { sheetName == nil || $0.occurrence.sheet == sheetName }.map(\.row)
+        return Dictionary(grouping:summaries,by: \.triage).mapValues(\.count)
+    }
+    public func sheetTables(targetColumns:[String:Int] = [:]) -> [SheetTableModel] {
+        let effective = Dictionary(uniqueKeysWithValues:effectiveOccurrenceSnapshot().map { (OccurrenceKey($0.occurrence),$0) })
+        return (listing.sheetStore?.sheets ?? []).map { sheet in
+            var table = sheet
+            let column = targetColumns[sheet.sheetName] ?? listing.columnOverrides.first { $0.sheetName == sheet.sheetName }?.columnIndex
+            if let column {
+                for i in table.rows.indices {
+                    let o = ListingOccurrence(sheet:sheet.sheetName,column:column,row:table.rows[i].originalRowNumber,metadata:[])
+                    let entry = effective[OccurrenceKey(o)]
+                    table.rows[i].coding = entry?.row
+                    table.rows[i].isException = entry?.isException ?? false
+                }
+            }
+            table.indexCoding()
+            return table
+        }
+    }
+}
+
+extension CodingSession {
+    public func exportClinicalExcel(to url:URL,targets:[String:Int] = [:]) async throws -> ExcelExportReceipt {
+        try requireCurrentDictionary()
+        guard url.isFileURL, url.pathExtension.lowercased() == "xlsx", !FileManager.default.fileExists(atPath:url.path) else {
+            throw ListingError.invalidFile("请选择新文件名，不可覆盖已有文件。")
+        }
+        let rows = effectiveOccurrenceSnapshot(), revision = viewRevision, ticket = generation
+        let folder = url.deletingLastPathComponent().appending(path:".meddra-"+UUID().uuidString)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let temp = folder.appending(path:"verified.xlsx")
+        let task = Task.detached(priority:.userInitiated) { [listing,reader] in
+            try ClinicalExcelExporter.write(listing,rows:rows,reader:reader,to:temp,targets:targets)
+        }
+        let receipt = try await withTaskCancellationHandler(operation:{ try await task.value },onCancel:{ task.cancel() })
+        try Task.checkCancellation()
+        try requireCurrentDictionary()
+        guard revision == viewRevision, ticket == generation else { throw CodingError.superseded }
+        guard renamex_np(temp.path,url.path,UInt32(RENAME_EXCL)) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        return .init(url:url,sheetCount:receipt.sheetCount,codedRows:receipt.codedRows,blankRows:receipt.blankRows,generatedFromText:receipt.generatedFromText)
+    }
+}
+
+extension CodingSession {
+    public func tableSnapshot(targetColumns:[String:Int]) -> (revision:UInt64,tables:[SheetTableModel],unique:[CodingRowSummary]) {
+        let tables = sheetTables(targetColumns:targetColumns)
+        return (viewRevision,tables,uniqueRows())
     }
 }

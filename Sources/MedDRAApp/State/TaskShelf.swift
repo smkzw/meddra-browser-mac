@@ -290,19 +290,19 @@ extension AppState {
       }
     }
     let task = Task { [weak self] in
-      try await session.supplementAI(client) { [weak self] delta, progress in
+      try await session.supplementAI(client, onBatch: { [weak self] deltas, progress in
         guard let self, self.coding.session === session,
           generation == self.coding.suggestionGeneration, self.activeReader === reader
         else { return }
-        if let delta { self.coding.apply(delta, reader: reader) }
-        self.coding.suggestionProgress = .init(completed: progress.completed, total: progress.total)
-      }
+        self.coding.applyBatch(deltas, progress, reader: reader)
+      })
     }
     coding.supplementTask = task
     let result = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
     guard coding.session === session, generation == coding.suggestionGeneration,
       activeReader === reader
     else { throw CodingError.superseded }
+    await coding.refreshTables()
     lastAIBatch = result
     showToast(result.message, severity: result.failed == 0 ? .ok : .p2)
     return result

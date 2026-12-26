@@ -126,10 +126,10 @@ final class LLMClientTests: XCTestCase {
       #"{"lltCode":"10051608","confidence":0.5}"#, "invalid",
       #"{"lltCode":"10051608","confidence":0.98}"#,
     ] {
-      StubHTTP.reset([ordinary(answer)])
+      StubHTTP.reset(catalog + [ordinary(packet(answer)),ordinary(packet(answer))])
       try await session.suggestBatch(client: client())
-      XCTAssertEqual(StubHTTP.bodies.count, 1)
-      XCTAssertFalse(String(decoding: StubHTTP.bodies[0], as: UTF8.self).contains("SECRET"))
+      XCTAssertEqual(StubHTTP.bodies.count, answer.contains("10051608") ? 2 : 3)
+      XCTAssertFalse(String(decoding: StubHTTP.bodies[1], as: UTF8.self).contains("SECRET"))
       let rows = await session.summaries(scope: .all)
       XCTAssertEqual(rows[1].status, answer.contains("0.98") ? .matched : .attention)
       let coded = try await session.exportCodedCSV()
@@ -152,7 +152,7 @@ final class LLMClientTests: XCTestCase {
     let budgets = try StubHTTP.bodies.map {
       (try JSONSerialization.jsonObject(with: $0) as? [String: Any])?["max_tokens"] as? Int
     }
-    XCTAssertEqual(budgets, [2048, 2048, 2048, 4096, 2048])
+    XCTAssertEqual(budgets, [16384, 16384, 16384, 16384, 16384])
     StubHTTP.reset(Array(repeating: .body(429, "application/json", ""), count: 6))
     for _ in 0..<2 {
       do {
@@ -225,16 +225,16 @@ extension LLMClientTests {
     let app = AppState(prefsStore: PreferencesStore(ephemeral: true), cache: dir)
     app.activeReader = reader
     app.aiClient = client()
-    StubHTTP.reset([
-      stream(#"{"keyword":"恶心","confidence":0.99}"#),
-      ordinary(#"{"lltCode":"10000100","confidence":0.99}"#),
+    StubHTTP.reset(catalog + [
+      stream(packet(#"{"keyword":"恶心","confidence":0.99}"#)),
+      ordinary(packet(#"{"lltCode":"10000100","confidence":0.99}"#)),
     ])
     let doc = try ListingParser.parse(
       data: Data("AETERM,SITEID\n呕吐,PRIVATE\nxyzxyzxyz,PRIVATE".utf8), filename: "synthetic.csv")
     app.coding.document = doc
     await app.applyColumnMapping(
       overrides: doc.suggestedColumns, metaColumns: doc.suggestedMetaColumns)
-    XCTAssertEqual(StubHTTP.bodies.count, 2)
+    XCTAssertEqual(StubHTTP.bodies.count, 3)
     XCTAssertEqual(app.coding.lastDelta?.index, 1)
     XCTAssertEqual(app.coding.lastDelta?.row.source, "AI 匹配")
     XCTAssertEqual(app.coding.rowSummaries.map(\.status), [.matched, .matched])
@@ -297,13 +297,20 @@ extension LLMClientTests {
   }
 
   private var catalog: [StubHTTP.Reply] {
-    [
-      .body(
-        200, "application/json",
-        #"{"data":[{"id":"glm","status":"unloaded"},{"id":"qwen-image"},{"id":"qwen","status":{"value":"unloaded"}},{"id":"deepseek"},{"id":"lingsante","status":"loaded"},{"id":"glm:fast"},{"id":"inkling"},{"id":"deepseek-x"}]}"#
-      ),
-      .body(200, "application/json", #"{"models":{"glm:fast":{"status":"loaded"}}}"#),
-    ]
+    [.body(200,"application/json",#"""
+    {"data":[
+      {"id":"qwen","meta":{"llamaswap":{"type":"selector","targets":["DGX/q"]}},"status":{"value":"unloaded"}},
+      {"id":"lingsante","meta":{"llamaswap":{"type":"selector","targets":["DGX/l"]}},"status":{"value":"unloaded"}},
+      {"id":"deepseek","meta":{"llamaswap":{"type":"model"}},"status":{"value":"loaded"}},
+      {"id":"glm","meta":{"llamaswap":{"type":"model"}},"status":{"value":"loaded"}},
+      {"id":"glm:fast","meta":{"llamaswap":{"type":"alias","modelID":"glm"}}},
+      {"id":"inkling","meta":{"llamaswap":{"type":"model"}},"status":{"value":"unloaded"}},
+      {"id":"deepseek-x","meta":{"llamaswap":{"type":"model"}},"status":{"value":"unloaded"}},
+      {"id":"qwen-image"}]}
+    """#)]
+  }
+  private func packet(_ answer:String) -> String {
+    #"{"items":[{"id":"1","# + answer.dropFirst() + "]}"
   }
   func testCatalogAndEviction() async throws {
     for model in DGXModel.all {
@@ -316,9 +323,12 @@ extension LLMClientTests {
       XCTAssertEqual(c.models, DGXModel.all.map(\.id))
       XCTAssertEqual(c.status["qwen"], .resident)
       let first = try await ai.probeFirstToken()
-      if !model.isAlwaysResident && model.id != "glm:fast" {
+      XCTAssertEqual(c.status["deepseek"],.resident)
+      XCTAssertEqual(c.status["lingsante"],.onDemandWake)
+      XCTAssertEqual(c.status["glm:fast"],.onDemandSwitch)
+      if !model.isAlwaysResident {
         XCTAssertEqual(first, .requiresConfirmation)
-        XCTAssertEqual(StubHTTP.bodies.count, 4)
+        XCTAssertEqual(StubHTTP.bodies.count, 2)
         StubHTTP.reset(catalog + [stream("OK")])
         _ = try await ai.probeFirstToken(confirmedEviction: true)
       }
@@ -375,7 +385,8 @@ extension LLMClientTests {
         XCTFail()
       } catch {
         XCTAssertEqual(error as? LLMClient.Failure, .http(n))
-        XCTAssertTrue(error.localizedDescription.contains(String(n)))
+        XCTAssertFalse(error.localizedDescription.contains(String(n)))
+        XCTAssertEqual((error as? LLMClient.Failure)?.diagnostic,"HTTP \(n)")
         XCTAssertFalse(error.localizedDescription.contains("sensitive"))
       }
     }
@@ -414,16 +425,17 @@ extension LLMClientTests {
     XCTAssertEqual(accepted.decision.state, .accepted)
     let high = try QuickCoding("血小板升高", reader: reader)
     _ = try await high.run()
-    StubHTTP.reset([ordinary(answer.replacingOccurrences(of: "0.89", with: "0.90"))])
+    StubHTTP.reset(catalog + [ordinary(packet(answer.replacingOccurrences(of: "0.89", with: "0.90")))])
     let result = try await high.session.supplementAI(client())
     XCTAssertEqual(result.matched, 1)
     let csv = try await high.session.exportCodedCSV()
     XCTAssertTrue(String(decoding: csv, as: UTF8.self).contains("AI 匹配"))
-    StubHTTP.reset([.body(401, "text/plain", "private")])
+    StubHTTP.reset(catalog + [.body(401, "text/plain", "private")])
     let failed = try await runFailureBatch(reader)
-    XCTAssertEqual(failed.failed, 1)
-    XCTAssertEqual(failed.skipped, 1)
-    XCTAssertTrue(failed.firstError?.contains("401") == true)
+    XCTAssertEqual(failed.failed, 2)
+    XCTAssertEqual(failed.skipped, 0)
+    XCTAssertFalse(failed.firstError?.contains("401") == true)
+    XCTAssertEqual(failed.diagnostic,"HTTP 401")
   }
 
   private func runFailureBatch(_ reader: Mdx2Reader) async throws -> AIBatchResult {
@@ -458,12 +470,12 @@ extension LLMClientTests {
     for _ in 0..<100 where StubHTTP.bodies.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
     let queued = Task { try await second.probeCatalog() }
     try await Task.sleep(nanoseconds: 50_000_000)
-    XCTAssertEqual(StubHTTP.bodies.count, 1)
+    XCTAssertEqual(StubHTTP.bodies.count, 2)
     held.cancel()
     do { _ = try await held.value; XCTFail() } catch is CancellationError {}
     let result = try await queued.value
     XCTAssertEqual(result.models.count, 7)
-    XCTAssertEqual(StubHTTP.bodies.count, 3)
+    XCTAssertEqual(StubHTTP.bodies.count, 2)
   }
 
   func testRiskCannotAutoExportAfterKeywordRecall() async throws {
@@ -505,5 +517,97 @@ extension LLMClientTests {
     XCTAssertEqual(StubHTTP.bodies.count, 1)
     XCTAssertNil(app.coding.session)
     XCTAssertNil(app.lastAIBatch)
+  }
+}
+
+extension LLMClientTests {
+  func testV24DamagedSubsetOnlyAndStablePrompt() async throws {
+    let reader = try V22Tests().licensed()
+    let run = try QuickCoding("血小板升高\n多处关节疼痛\n血小板降低",reader:reader)
+    _ = try await run.run()
+    let ids = await run.session.aiEligibleIDs
+    XCTAssertEqual(ids.count,3)
+    let first = #"{"items":[{"id":"3","lltCode":"99999999","confidence":0.9},{"id":"1","lltCode":"10051608","confidence":0.95},{"id":"2","keyword":"x","confidence":0.2},{"id":"2","keyword":"x","confidence":0.2}]}"#
+    StubHTTP.reset(catalog + [ordinary(first),ordinary("bad"),ordinary("bad")])
+    let result = try await run.session.supplementAI(client())
+    XCTAssertEqual(result.metrics.splits,1)
+    XCTAssertEqual(result.matched,1)
+    XCTAssertEqual(result.failed,2)
+    let packets = try StubHTTP.bodies.dropFirst().map { data -> [String] in
+      let request = try XCTUnwrap(JSONSerialization.jsonObject(with:data) as? [String:Any])
+      XCTAssertEqual(request["reasoning_effort"] as? String,"low")
+      XCTAssertEqual(request["max_tokens"] as? Int,8192)
+      let messages = try XCTUnwrap(request["messages"] as? [[String:String]])
+      XCTAssertEqual(messages.first?["content"],BatchScheduler.system)
+      let raw = try XCTUnwrap(messages.last?["content"])
+      let body = try XCTUnwrap(JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any])
+      return try XCTUnwrap(body["items"] as? [[String:Any]]).compactMap { $0["id"] as? String }
+    }
+    XCTAssertEqual(packets.first,["1","2","3"])
+    XCTAssertEqual(packets.dropFirst().flatMap { $0 }.sorted(),["2","3"])
+  }
+
+  func testV24ManualOnlyAndIncompleteCatalog() async throws {
+    for model in ["lingsante","deepseek-x","glm","glm:fast","inkling"] {
+      var preset = LLMPreset.dgx
+      preset.model = model
+      let ai = LLMClient(enabled:true,preset:preset,apiKey:"test",protocolClasses:[StubHTTP.self])
+      StubHTTP.reset([])
+      do { _ = try await ai.authorizeBatch(confirmed:false); XCTFail() }
+      catch LLMClient.Failure.confirmation {}
+      XCTAssertTrue(StubHTTP.bodies.isEmpty)
+    }
+    let raw = #"{"data":[{"id":"qwen","meta":{"llamaswap":{"type":"selector","targets":["DGX/q","other"]}}},{"id":"glm:fast","meta":{"llamaswap":{"type":"alias","modelID":"glm:fast"}}},{"id":"deepseek","status":{"value":"unloaded"},"meta":{"llamaswap":{"type":"model"}}}]}"#
+    StubHTTP.reset([.body(200,"application/json",raw)])
+    let states = try await client().probeCatalog().status
+    XCTAssertEqual(states["qwen"],.unknown)
+    XCTAssertEqual(states["glm:fast"],.unknown)
+    XCTAssertEqual(states["deepseek"],.onDemandSwitch)
+  }
+}
+
+extension LLMClientTests {
+  func testV24RetriesGatewayAndCapsSharedInflight() async throws {
+    let reader = try V22Tests().licensed()
+    let run = try QuickCoding("血小板升高",reader:reader)
+    _ = try await run.run()
+    let answer = packet(#"{"lltCode":"10051608","confidence":0.98}"#)
+    StubHTTP.reset(catalog + [.body(503,"text/plain",""),.body(504,"text/plain",""),stream(answer)])
+    let batch = try await run.session.supplementAI(client())
+    XCTAssertEqual(batch.matched,1)
+    XCTAssertEqual(batch.metrics.backoffs,2)
+    XCTAssertEqual(Set(StubHTTP.bodies.dropFirst()).count,1)
+    StubHTTP.reset(Array(repeating:.hold,count:7))
+    let clients = (0..<7).map { _ in client() }
+    let tasks = clients.map { ai in Task { try await ai.probeCatalog() } }
+    for _ in 0..<100 where StubHTTP.bodies.count < 4 { try await Task.sleep(for:.milliseconds(5)) }
+    try await Task.sleep(for:.milliseconds(40))
+    XCTAssertEqual(StubHTTP.bodies.count,4)
+    for task in tasks { task.cancel() }
+    for task in tasks {
+      do { _ = try await task.value; XCTFail() } catch is CancellationError {}
+    }
+  }
+  func testV24OnDemandApprovalExpiresAndDeepseekUsesLow() async throws {
+    var preset = LLMPreset.dgx
+    preset.model = "deepseek"
+    let ai = LLMClient(enabled:true,preset:preset,apiKey:"test",effort:"none",protocolClasses:[StubHTTP.self])
+    let reader = try V22Tests().licensed()
+    let run = try QuickCoding("血小板升高",reader:reader)
+    _ = try await run.run()
+    let response = packet(#"{"lltCode":"10051608","confidence":0.98}"#)
+    let cold = #"{"data":[{"id":"deepseek","meta":{"llamaswap":{"type":"model"}},"status":{"value":"unloaded"}}]}"#
+    StubHTTP.reset([.body(200,"application/json",cold),stream(response),.body(200,"application/json",cold)])
+    do { _ = try await run.session.supplementAI(ai); XCTFail() } catch LLMClient.Failure.confirmation {}
+    var task: Task<AIBatchResult,Error>?
+    ai.withConfirmedLoad { task = Task { try await run.session.supplementAI(ai) } }
+    let batch = try await task?.value
+    XCTAssertEqual(batch?.matched,1)
+    do { _ = try await ai.authorizeBatch(confirmed:false); XCTFail() } catch LLMClient.Failure.confirmation {}
+    XCTAssertEqual(StubHTTP.bodies.count,3)
+    let body = try XCTUnwrap(JSONSerialization.jsonObject(with:StubHTTP.bodies[1]) as? [String:Any])
+    XCTAssertEqual(body["reasoning_effort"] as? String,"low")
+    XCTAssertEqual(body["max_tokens"] as? Int,8192)
+    XCTAssertNil(body["chat_template_kwargs"])
   }
 }

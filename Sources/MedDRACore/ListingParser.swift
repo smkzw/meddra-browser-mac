@@ -86,11 +86,12 @@ public struct SheetSummary: Sendable {
     public var requiresHeaderConfirmation: Bool { !headersVerified && columns.contains { $0.oid == nil || $0.name.hasPrefix("列") } }
 }
 struct ListingRow: Sendable { let number: Int; let cells: [Int: String] }
-struct ParsedSheet: Sendable { let summary: SheetSummary; let rows: [ListingRow] }
+struct ParsedSheet: Sendable { let summary: SheetSummary; let rows: [ListingRow]; var headers = [ListingRow](); var part: String? }
 public struct ListingDocument: Sendable {
     public let sourceFilename: String
     let sheets: [ParsedSheet]
     let limits: ImportLimits
+    var source: WorkbookSource?
     var workbookData: Data? = nil
     public var summaries: [SheetSummary] { sheets.map(\.summary) }
     public var suggestedColumns: [ColumnOverride] { defaultCodingSelection() }
@@ -134,6 +135,8 @@ public struct ListingExtraction: Sendable {
     public let columnOverrides: [ColumnOverride]
     public let selectedMetaColumns: [ColumnReference]
     public let terms: [ListingTerm]
+    public internal(set) var sheetStore: SheetStore?
+    public internal(set) var source: WorkbookSource?
     public var occurrenceCount: Int { terms.reduce(0) { $0 + $1.occurrences.count } }
 }
 
@@ -229,7 +232,9 @@ public enum ListingParser {
     public static func parse(url: URL, limits: ImportLimits = ImportLimits()) throws -> ListingDocument {
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
         guard (attributes[.size] as? NSNumber)?.intValue ?? Int.max <= limits.maxUncompressedBytes else { throw ListingError.limitExceeded("文件超过 512 MB 或指定导入上限") }
-        return try parse(data: Data(contentsOf: url, options: .mappedIfSafe), filename: url.lastPathComponent, limits: limits)
+        var doc = try parse(data: Data(contentsOf: url), filename: url.lastPathComponent, limits: limits)
+        doc.source = doc.source.map { WorkbookSource($0.bytes,url:url) }
+        return doc
     }
     public static func parse(data: Data, filename: String, limits: ImportLimits = ImportLimits()) throws -> ListingDocument {
         guard data.count <= limits.maxUncompressedBytes else { throw ListingError.limitExceeded("文件超过导入上限") }
@@ -244,7 +249,7 @@ public enum ListingParser {
             sheets = [try collector.finish()]
         default: throw ListingError.invalidFile("仅支持 XLSX、XLSM、CSV 或 TSV 文件")
         }
-        return ListingDocument(sourceFilename: (filename as NSString).lastPathComponent, sheets: sheets, limits: limits, workbookData: ["xlsx","xlsm"].contains(ext) ? data : nil)
+        return ListingDocument(sourceFilename: (filename as NSString).lastPathComponent, sheets: sheets, limits: limits, source:WorkbookSource(data,url:nil), workbookData: ["xlsx","xlsm"].contains(ext) ? data : nil)
     }
     /// Complete only selected sheets before the caller confirms their final column mapping.
     public static func prepareSelection(_ document:ListingDocument, sheetNames:Set<String>) throws -> ListingDocument {
@@ -252,7 +257,7 @@ public enum ListingParser {
         guard let data=document.workbookData else { return document }
         let selected=try XLSXParser.read(data,limits:document.limits,projection:Dictionary(uniqueKeysWithValues:sheetNames.map { ($0,Set<Int>()) }),headersOnly:true)
         let byName=Dictionary(uniqueKeysWithValues:selected.map { ($0.summary.name,$0) })
-        return ListingDocument(sourceFilename:document.sourceFilename,sheets:document.sheets.map { byName[$0.summary.name] ?? $0 },limits:document.limits,workbookData:data)
+        return ListingDocument(sourceFilename:document.sourceFilename,sheets:document.sheets.map { byName[$0.summary.name] ?? $0 },limits:document.limits,source:document.source,workbookData:data)
     }
     public static func extract(_ document: ListingDocument, columnOverrides: [ColumnOverride]? = nil,
                                selectedMetaColumns: [ColumnReference]? = nil) throws -> ListingExtraction {
@@ -310,7 +315,7 @@ public enum ListingParser {
             }
         }
         let terms = order.map { ListingTerm(id: $0, rawTerm: raws[$0]!.0, codingType: raws[$0]!.1, occurrences: occurrences[$0]!) }
-        return ListingExtraction(sourceFilename: document.sourceFilename, columnOverrides: targets, selectedMetaColumns: metas, terms: terms)
+        return ListingExtraction(sourceFilename: document.sourceFilename, columnOverrides: targets, selectedMetaColumns: metas, terms: terms, sheetStore:try SheetStore(projected,order:document.summaries.map(\.name),terms:terms),source:document.source)
     }
     // Validate UTF-8 without materializing the entire decoded file. GB18030 also keeps
     // CSV punctuation outside multibyte sequences, so tokenization can operate on bytes.
@@ -434,7 +439,7 @@ final class SheetCollector {
         guard row.number > lastRow, row.number <= limits.maxRowsPerSheet else { throw ListingError.limitExceeded("工作表行号无效、重复或超过上限") }
         lastRow = row.number
         if !initialized {
-            if row.cells.values.allSatisfy({ $0.isEmpty }) { return }
+            if firstRows.isEmpty && row.cells.values.allSatisfy({ $0.isEmpty }) { return }
             firstRows.append(row)
             if firstRows.count == 8 { initialize() }
         } else { store(row) }
@@ -550,7 +555,7 @@ final class SheetCollector {
         }
         privateIndices=Set(columns.filter(\.isSensitive).map(\.index))
         rows=rows.map { ListingRow(number:$0.number,cells:$0.cells.filter { !privateIndices.contains($0.key) }) }
-        headerSource.removeAll()
+
         headersVerified=true
     }
     func finish(complete:Bool = true) throws -> ParsedSheet {
@@ -565,7 +570,7 @@ final class SheetCollector {
             }
             columns[i].suspectedLabResults = lab
         }
-        return ParsedSheet(summary: SheetSummary(name: name, columns: columns, headerRows: headerRows, dataRowCount: rows.count,isDirectory:directory,headersVerified:headersVerified,rowCountIsComplete:complete), rows: rows)
+        return ParsedSheet(summary: SheetSummary(name: name, columns: columns, headerRows: headerRows, dataRowCount: rows.count,isDirectory:directory,headersVerified:headersVerified,rowCountIsComplete:complete), rows: rows, headers:headerSource.filter { headerRows.contains($0.number) })
     }
 }
 
