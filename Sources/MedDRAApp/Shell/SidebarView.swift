@@ -462,11 +462,14 @@ struct SidebarView: View {
                         .fill(appState.isAIConfigured ? palette.semantic(.p3).fg : palette.inkMuted)
                         .frame(width: 6, height: 6)
                     Text(appState.aiStatusSummary)
-                        .font(AppPalette.microFont())
-                        .foregroundStyle(palette.inkMuted)
+                        .font(AppPalette.microFont(weight: .medium))
+                        .foregroundStyle(palette.inkBody)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 2)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(palette.inkMuted)
                 }
                 .contentShape(Rectangle())
             }

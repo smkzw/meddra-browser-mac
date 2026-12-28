@@ -33,6 +33,17 @@ struct ProjectOverviewView: View {
                     mismatchBanner
                 }
 
+                if !appState.isAIConfigured {
+                    AIUnconfiguredNoticeStrip(
+                        badgeText: "未配置 AI · 仅本地词典匹配",
+                        detailText: "项目清单导入与本地词典匹配照常可用，未命中原话保留待人工确认。",
+                        actionTitle: "前往配置 AI",
+                        accessibilityIDPrefix: "projectOverview.aiUnconfigured"
+                    ) {
+                        appState.openAISettings()
+                    }
+                }
+
                 kpiRow
 
                 subToolbar

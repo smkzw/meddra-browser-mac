@@ -33,16 +33,17 @@ func columnFilterIsActive(_ spec: ColumnFilterSpec?) -> Bool {
     return !(spec.containsText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
 }
 
-func codingTriageDotColor(_ bucket: CodingTriageBucket, palette: AppPalette) -> NSColor {
+func codingTriageDotColor(_ bucket: CodingTriageBucket, palette: AppPalette, isAIConfigured: Bool = true) -> NSColor {
     switch bucket {
     case .localConfirmed: return palette.nsSemantic(.ok).fg
-    case .aiMatched, .aiPending, .aiSuggestion: return palette.nsSemantic(.p3).fg
+    case .aiPending: return isAIConfigured ? palette.nsSemantic(.p3).fg : palette.nsInkMuted
+    case .aiMatched, .aiSuggestion: return palette.nsSemantic(.p3).fg
     case .manualAttention: return palette.nsSemantic(.p1).fg
     case .manualAdjusted: return palette.nsPrimary
     }
 }
 
-func codingTriageBadgeStyle(_ row: CodingRowSummary, palette: AppPalette) -> (text: String, fg: NSColor, bg: NSColor, border: NSColor) {
+func codingTriageBadgeStyle(_ row: CodingRowSummary, palette: AppPalette, isAIConfigured: Bool = true) -> (text: String, fg: NSColor, bg: NSColor, border: NSColor) {
     switch row.triage {
     case .localConfirmed:
         let s = palette.nsSemantic(.ok)
@@ -60,6 +61,9 @@ func codingTriageBadgeStyle(_ row: CodingRowSummary, palette: AppPalette) -> (te
         let s = palette.nsSemantic(.p3)
         return ("AI 待复核", s.fg, s.bg, s.border)
     case .aiPending:
+        if !isAIConfigured {
+            return ("待人工确认", palette.nsInkBody, palette.nsDataSubtle, palette.nsBorderStrong)
+        }
         let s = palette.nsSemantic(.p3)
         return ("待 AI 辨析", s.fg, s.bg, s.border)
     case .manualAdjusted:
@@ -991,6 +995,7 @@ struct DualFrozenCodingTableRepresentable: NSViewRepresentable {
     let language: TermLanguage
     let palette: AppPalette
     let isLocked: Bool
+    var isAIConfigured: Bool = true
     var triageBuckets: Set<CodingTriageBucket> = []
     var searchQuery: String = ""
     var drillTermID: String? = nil
@@ -1035,6 +1040,7 @@ struct DualFrozenCodingTableRepresentable: NSViewRepresentable {
     var onUndoReviewRow: (() -> Void)? = nil
     var onBatchQueryRows: (([(originalRowNumber: Int, termID: String?)]) -> Void)? = nil
     var onBatchIgnoreRows: (([(originalRowNumber: Int, termID: String?)]) -> Void)? = nil
+    var onOpenAISettings: (() -> Void)? = nil
 
     func makeCoordinator() -> DualCodingTableCoordinator {
         DualCodingTableCoordinator(parent: self)
@@ -1118,6 +1124,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
     private var lastIsDark: Bool = false
     private var lastLanguage: TermLanguage = .bilingual
     private var lastIsLocked: Bool = false
+    private var lastIsAIConfigured: Bool = true
     private var lastWorkbenchMode: WorkbenchMode = .coding
     private var lastScrollNonce: UUID?
     private var lastPulseNonce: UUID?
@@ -1130,6 +1137,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         self.lastIsDark = parent.palette.isDark
         self.lastLanguage = parent.language
         self.lastIsLocked = parent.isLocked
+        self.lastIsAIConfigured = parent.isAIConfigured
         self.lastWorkbenchMode = parent.workbenchMode
     }
 
@@ -1175,6 +1183,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         let paletteChanged = lastIsDark != next.palette.isDark
         let langChanged = lastLanguage != next.language
         let lockChanged = lastIsLocked != next.isLocked
+        let aiConfigChanged = lastIsAIConfigured != next.isAIConfigured
         let modeChanged = lastWorkbenchMode != next.workbenchMode
         let sheetChanged = lastSheetName != next.table.sheetName || table.targetColumnIndex != next.table.targetColumnIndex
         let densityChanged = lastCompactDensity != next.compactRowDensity
@@ -1208,6 +1217,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
         lastEffectiveFrozen = container.effectiveFrozen
         lastLanguage = next.language
         lastIsLocked = next.isLocked
+        lastIsAIConfigured = next.isAIConfigured
         lastWorkbenchMode = next.workbenchMode
 
         if needColumnRebuild {
@@ -1216,7 +1226,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             container.layoutSubtreeIfNeeded()
         }
 
-        if rowOrderChanged || sheetChanged || paletteChanged || langChanged || lockChanged || densityChanged || modeChanged || needColumnRebuild {
+        if rowOrderChanged || sheetChanged || paletteChanged || langChanged || lockChanged || aiConfigChanged || densityChanged || modeChanged || needColumnRebuild {
             rebuildRowLookup()
             container.leftTableView.reloadData()
             container.rightTableView.reloadData()
@@ -1716,7 +1726,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                     v.dot.layer?.backgroundColor = pal.nsInkMuted.withAlphaComponent(0.28).cgColor
                 }
             } else if let coding {
-                v.dot.layer?.backgroundColor = codingTriageDotColor(coding.triage, palette: pal).cgColor
+                v.dot.layer?.backgroundColor = codingTriageDotColor(coding.triage, palette: pal, isAIConfigured: parent.isAIConfigured).cgColor
             } else {
                 v.dot.layer?.backgroundColor = pal.nsInkMuted.withAlphaComponent(0.28).cgColor
             }
@@ -1750,6 +1760,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 workbenchMode: parent.workbenchMode,
                 language: parent.language,
                 compact: compact,
+                isAIConfigured: parent.isAIConfigured,
                 palette: pal,
                 subColor: subColor,
                 onLLTMouseDown: { [weak self] in
@@ -1850,6 +1861,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 coding: coding,
                 showButtons: showButtons,
                 isLocked: parent.isLocked,
+                isAIConfigured: parent.isAIConfigured,
                 palette: pal,
                 onRecode: { [weak self] in
                     guard let self, let coding else { return }
@@ -1970,6 +1982,18 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 add("标记待质疑", enabled: !locked) { [weak self] in
                     self?.parent.onReviewQuery?(item.originalRowNumber, sub)
                 }
+                add(parent.isAIConfigured ? "发起 AI 复核" : "发起 AI 复核（需配置 AI）", enabled: !locked && !sub.rawTerm.isEmpty) { [weak self] in
+                    guard let self else { return }
+                    if self.parent.isAIConfigured {
+                        if let tid = item.termID {
+                            self.parent.onRequestAI(tid)
+                        } else {
+                            self.parent.onOpenAISettings?()
+                        }
+                    } else {
+                        self.parent.onOpenAISettings?()
+                    }
+                }
                 add("撤销上次处置", enabled: !locked && parent.onUndoReviewRow != nil) { [weak self] in
                     self?.parent.onUndoReviewRow?()
                 }
@@ -2029,9 +2053,18 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 self?.parent.onRecodeRow(item.originalRowNumber, coding.id, item.isException)
             }
         }
-        add("发起 AI 辅助辨析", enabled: canRequestAI) { [weak self] in
-            guard canRequestAI else { return }
-            self?.parent.onRequestAI(coding.id)
+        add(
+            parent.workbenchMode == .review
+                ? (parent.isAIConfigured ? "发起 AI 复核" : "发起 AI 复核（需配置 AI）")
+                : (parent.isAIConfigured ? "发起 AI 辅助辨析" : "发起 AI 辅助辨析（需配置 AI）"),
+            enabled: canRequestAI
+        ) { [weak self] in
+            guard let self, canRequestAI else { return }
+            if !self.parent.isAIConfigured, let openSettings = self.parent.onOpenAISettings {
+                openSettings()
+            } else {
+                self.parent.onRequestAI(coding.id)
+            }
         }
         if parent.workbenchMode == .coding {
             add("标记待质疑", enabled: !locked) { [weak self] in
@@ -2247,7 +2280,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             if let currentCode { onCopyCode?(currentCode) }
         }
 
-        func configure(row: SheetRowHandle, workbenchMode: WorkbenchMode, language: TermLanguage, compact: Bool, palette: AppPalette, subColor: NSColor, onLLTMouseDown: @escaping () -> Void, onCopyCode: @escaping (UInt32) -> Void) {
+        func configure(row: SheetRowHandle, workbenchMode: WorkbenchMode, language: TermLanguage, compact: Bool, isAIConfigured: Bool = true, palette: AppPalette, subColor: NSColor, onLLTMouseDown: @escaping () -> Void, onCopyCode: @escaping (UInt32) -> Void) {
             self.onCopyCode = onCopyCode
             topConstraint?.constant = compact ? 7.5 : 7
             subLabel.isHidden = compact
@@ -2328,8 +2361,16 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
                 codePill.isHidden = false
                 codePill.configure(title: String(llt.code), font: .monospacedSystemFont(ofSize: 10.5, weight: .medium), palette: palette, style: .codeChip)
             } else {
-                lltButton.text = coding.sourceKind == .compound ? "复合待拆" : (coding.source.isEmpty ? "待辨析" : coding.source)
-                lltButton.baseColor = coding.risk == .p0 ? palette.nsSemantic(.p0).fg : (coding.triage == .aiPending ? palette.nsSemantic(.p3).fg : palette.nsSemantic(.p1).fg)
+                if coding.sourceKind == .compound {
+                    lltButton.text = "复合待拆"
+                    lltButton.baseColor = palette.nsSemantic(.p1).fg
+                } else if !isAIConfigured && coding.triage == .aiPending {
+                    lltButton.text = "待人工确认"
+                    lltButton.baseColor = palette.nsInkBody
+                } else {
+                    lltButton.text = coding.source.isEmpty ? "待辨析" : coding.source
+                    lltButton.baseColor = coding.risk == .p0 ? palette.nsSemantic(.p0).fg : (coding.triage == .aiPending ? palette.nsSemantic(.p3).fg : palette.nsSemantic(.p1).fg)
+                }
                 lltButton.isInteractive = false
                 lltButton.onMouseDown = nil
                 currentCode = nil
@@ -2470,7 +2511,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             }
         }
 
-        func configure(coding: CodingRowSummary?, showButtons: Bool, isLocked: Bool, palette: AppPalette, onRecode: @escaping () -> Void, onQuery: @escaping () -> Void) {
+        func configure(coding: CodingRowSummary?, showButtons: Bool, isLocked: Bool, isAIConfigured: Bool = true, palette: AppPalette, onRecode: @escaping () -> Void, onQuery: @escaping () -> Void) {
             self.onRecode = onRecode
             self.onQuery = onQuery
             guard let coding else {
@@ -2491,7 +2532,7 @@ final class DualCodingTableCoordinator: NSObject, NSTableViewDataSource, NSTable
             } else {
                 recodeBtn.isHidden = true
                 queryBtn.isHidden = true
-                let style = codingTriageBadgeStyle(coding, palette: palette)
+                let style = codingTriageBadgeStyle(coding, palette: palette, isAIConfigured: isAIConfigured)
                 badgeBox.isHidden = false
                 badgeLabel.stringValue = style.text
                 badgeLabel.textColor = style.fg

@@ -2683,6 +2683,250 @@ final class ContrastAuditTests: XCTestCase {
         XCTAssertTrue(qv.contains("（手术史）"))
         XCTAssertTrue(qv.contains("（既往病史）"))
     }
+
+    @MainActor
+    func testV251UnconfiguredAIBadgesContrastAndEndpoints() async throws {
+        #if !INTERNAL_DGX
+        XCTAssertEqual(EndpointID.allCases, [.cms, .custom])
+        XCTAssertEqual(EndpointID.allCases.map(\.title), ["CMS 网关（默认 · GLM-5.3 Flash）", "通用可配置网关"])
+        #endif
+        XCTAssertEqual(LLMPreset.customEfforts, ["none", "minimal", "low", "medium", "high", "xhigh", "max"])
+
+        for scheme in [ColorScheme.light, .dark] {
+            let p = AppPalette(scheme: scheme)
+            let name = scheme == .dark ? "Dark" : "Light"
+            let surface = NSColor(p.dataSurface)
+            let subtle = NSColor(p.dataSubtle)
+            let canvas = NSColor(p.canvas)
+            let chrome = composite(NSColor(p.chromeBg), over: canvas)
+            let sidebarCardBg = composite(
+                scheme == .dark
+                    ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.04)
+                    : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.03),
+                over: chrome
+            )
+            let pairs: [(String, NSColor, NSColor)] = [
+                ("unconfigured.inkBody/dataSubtle", p.nsInkBody, subtle),
+                ("unconfigured.inkPrimary/dataSurface", p.nsInkPrimary, surface),
+                ("unconfigured.inkMuted/dataSubtle", p.nsInkMuted, subtle),
+                ("sidebarStatus.inkBody/cardBg", p.nsInkBody, sidebarCardBg)
+            ]
+            for (label, fg, bg) in pairs {
+                let ratio = contrastRatio(fg, over: bg)
+                XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(name) \(label) ratio=\(String(format: "%.2f", ratio))")
+            }
+            XCTAssertNotEqual(p.nsInkBody, p.nsSemantic(.p0).fg)
+            XCTAssertNotEqual(p.nsInkBody, p.nsSemantic(.p1).fg)
+            XCTAssertEqual(codingTriageDotColor(.aiPending, palette: p, isAIConfigured: false), p.nsInkMuted)
+        }
+
+        let dir = CodingEngineTests().root()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let reader = try makeBlindFixReader(in: dir)
+        let resolver = CredentialResolver(file: dir.appending(path: "absent/.env"), environment: [:], lookup: { _ in nil })
+        let app = AppState(prefsStore: .init(ephemeral: true), cache: dir, credentialResolver: resolver)
+        app.aiEnabled = true
+        app.activeReader = reader
+        XCTAssertFalse(app.isAIConfigured)
+        XCTAssertEqual(app.aiStatusSummary, "未配置 AI")
+        XCTAssertNotNil(app.aiUnconfiguredReason)
+
+        // Coding triage badge neutral copy when AI is unconfigured
+        let doc = try ListingParser.parse(data: Data("AETERM,SITEID\nxyzxyzxyz,A\n头痛,A\n".utf8), filename: "unconf.csv")
+        app.coding.document = doc
+        await app.applyColumnMapping(overrides: doc.suggestedColumns, metaColumns: [])
+        let pendingRow = try XCTUnwrap(app.coding.rowSummaries.first { $0.triage == .aiPending })
+        let lightPal = AppPalette(scheme: .light)
+        let badge = codingTriageBadgeStyle(pendingRow, palette: lightPal, isAIConfigured: false)
+        XCTAssertEqual(badge.text, "待人工确认")
+        XCTAssertNotEqual(badge.fg, lightPal.nsSemantic(.p0).fg)
+        XCTAssertNotEqual(badge.fg, lightPal.nsSemantic(.p1).fg)
+
+        // CodingTableRepresentable context menu shows 需配置 AI when unconfigured
+        let codingRep = CodingTableRepresentable(
+            rows: [pendingRow],
+            structureToken: 0,
+            delta: nil,
+            selectedTermID: pendingRow.id,
+            selectedRowIDs: [],
+            pendingScrollRowID: nil,
+            scrollRequestNonce: nil,
+            sortColumn: .source,
+            sortAscending: true,
+            language: .zh,
+            palette: lightPal,
+            isLocked: false,
+            isAIConfigured: false,
+            canInheritRow: { _ in false },
+            onSelectRow: { _ in },
+            onMultiSelectChange: { _ in },
+            onClickLLT: { _ in },
+            onDoubleClickLLT: { _ in },
+            onCopyCode: { _ in },
+            onCopyRaw: { _ in },
+            onCopyVerbatimAndCoding: { _ in },
+            onAcceptDisplayed: { _, _ in },
+            onRequestAI: { _ in },
+            onApplyInherited: { _ in },
+            onBatchQuery: { _ in },
+            onBatchIgnore: { _ in },
+            onExportSelected: { _ in },
+            onCopyBatchFormatted: { _ in },
+            onRecode: { _ in },
+            onQuery: { _ in },
+            onIgnore: { _ in },
+            onClearDecision: { _ in },
+            onSaveDecision: { _ in },
+            onLocateInTree: { _ in },
+            onSortChange: { _ in },
+            onClearPendingScroll: {}
+        )
+        let codingMenu = codingRep.makeCoordinator().buildContextMenu(for: pendingRow)
+        codingMenu.update()
+        XCTAssertTrue(codingMenu.items.contains { $0.title.contains("需配置 AI") })
+
+        // DualFrozenCodingTableRepresentable coding + review menus show 需配置 AI and invoke onOpenAISettings
+        let sheet = try XCTUnwrap(app.coding.sheetTables.first)
+        var openedSettingsCount = 0
+        for mode in [WorkbenchMode.coding, .review] {
+            let dual = DualFrozenCodingTableRepresentable(
+                table: sheet,
+                visibleRowIndices: Array(sheet.rows.indices),
+                tableRevision: 1,
+                filters: [],
+                sort: .original,
+                hiddenColumnIndices: [],
+                savedColumnWidths: [:],
+                occurrenceCountByTerm: [:],
+                freezeCodingColumns: true,
+                expandCodingColumns: false,
+                compactRowDensity: false,
+                frozenPaneWidth: 400,
+                selectedOriginalRow: sheet.rows.first?.originalRowNumber,
+                selectedOriginalRows: [],
+                scrollRequestNonce: nil,
+                scrollRequestRowNumber: nil,
+                pendingFilterPopoverColumnKey: nil,
+                language: .zh,
+                palette: lightPal,
+                isLocked: false,
+                isAIConfigured: false,
+                workbenchMode: mode,
+                onSelectRow: { _, _ in },
+                onMultiSelectRows: { _ in },
+                onClickLLT: { _, _ in },
+                onDoubleClickLLT: { _, _ in },
+                onCopyText: { _, _ in },
+                onCycleSort: { _ in },
+                onSetSort: { _, _ in },
+                onApplyFilter: { _, _ in },
+                onClearPendingFilterPopover: {},
+                onClearRowScrollRequest: {},
+                onFrozenWidthChange: { _ in },
+                onFreezeWidthReset: {},
+                onSaveColumnWidth: { _, _ in },
+                onFilterSameVerbatim: { _ in },
+                onLocateInUniqueView: { _ in },
+                onAcceptDisplayed: { _, _ in },
+                onRecodeRow: { _, _, _ in },
+                onRequestAI: { _ in },
+                onQueryRow: { _, _ in },
+                onIgnoreRow: { _, _ in },
+                onClearDecisionRow: { _, _ in },
+                onSaveDecision: { _ in },
+                onLocateInTree: { _ in },
+                onOpenAISettings: { openedSettingsCount += 1 }
+            )
+            let container = DualFrozenContainerView(frame: NSRect(x: 0, y: 0, width: 1120, height: 500))
+            let coord = dual.makeCoordinator()
+            coord.container = container
+            container.leftTableView.delegate = coord
+            container.leftTableView.dataSource = coord
+            container.rightTableView.delegate = coord
+            container.rightTableView.dataSource = coord
+            coord.syncData(from: dual)
+            let menu = try XCTUnwrap(coord.buildContextMenu(forVisibleRow: 0, clickedTable: container.leftTableView, clickedColumnIndex: 0))
+            menu.update()
+            let item = try XCTUnwrap(menu.items.first { $0.title.contains("需配置 AI") })
+            XCTAssertTrue(item.isEnabled)
+            if let action = item.action {
+                _ = (item.target as AnyObject?)?.perform(action, with: item)
+            }
+        }
+        XCTAssertEqual(openedSettingsCount, 2)
+
+        // AuditTableRepresentable context menu shows 需配置 AI when unconfigured
+        let auditDoc = try ListingParser.parse(data: Data("AETERM,LLTCODE\n头痛,10019211\n".utf8), filename: "a.csv")
+        let audit = try AuditEngine(document: auditDoc, reader: reader)
+        let auditRow = try XCTUnwrap(audit.rows.first)
+        let auditRep = AuditTableRepresentable(
+            rows: [auditRow],
+            resolutions: [:],
+            suggestions: [:],
+            reader: reader,
+            revision: 0,
+            selectedID: auditRow.id,
+            language: .zh,
+            palette: lightPal,
+            isAIConfigured: false,
+            onSelect: { _ in },
+            onAcceptSuggested: { _, _ in },
+            onConfirmOriginal: { _ in },
+            onRecode: { _ in },
+            onRequestAI: { _ in },
+            onQuery: { _ in },
+            onSaveDecision: { _ in },
+            onUndoResolution: { _ in },
+            onLocateInTree: { _ in },
+            onCopyVerbatimAndFindings: { _ in },
+            onCopyOriginalCode: { _ in }
+        )
+        let auditMenu = auditRep.makeCoordinator().buildContextMenu(for: auditRow, resolution: nil, aiSuggestion: nil)
+        auditMenu.update()
+        XCTAssertTrue(auditMenu.items.contains { $0.title.contains("需配置 AI") })
+
+        // Render all affected views in Light & Dark without crashes
+        let proj = StudyProject(studyCode: "SYN-REL01", name: "测试项目", dictionary: DictionaryIdentity(reader: reader))
+        let savedProj = try await app.saveProject(proj)
+        app.coding.document = doc
+        app.endpointID = .custom
+        app.aiCustomURL = "https://example.invalid/v1"
+        app.aiCustomModel = "test-model"
+        app.effortByModel["test-model"] = "medium"
+        XCTAssertEqual(app.effortByModel["test-model"], "medium")
+        app.effortByModel.removeValue(forKey: "test-model")
+        XCTAssertNil(app.effortByModel["test-model"])
+
+        for scheme in [ColorScheme.light, .dark] {
+            let p = AppPalette(scheme: scheme)
+            let views: [(String, CGSize, AnyView)] = [
+                ("SettingsCMS", CGSize(width: 960, height: 680), AnyView(SettingsView(appState: app))),
+                ("ProjectOverview", CGSize(width: 1120, height: 720), AnyView(ProjectOverviewView(appState: app, project: savedProj))),
+                ("ColumnMapper", CGSize(width: 820, height: 640), AnyView(ColumnMapperSheet(appState: app))),
+                ("CodingWorkspace", CGSize(width: 1180, height: 760), AnyView(CodingWorkspaceView(appState: app))),
+                ("AuditWorkbench", CGSize(width: 1180, height: 760), AnyView(AuditWorkbenchView(appState: app))),
+                ("QuickCode", CGSize(width: 1180, height: 760), AnyView(QuickCodeView(appState: app))),
+                ("SidebarNarrow", CGSize(width: 208, height: 520), AnyView(SidebarView(appState: app)))
+            ]
+            for (_, size, content) in views {
+                let host = NSHostingView(
+                    rootView: content
+                        .environment(\.palette, p)
+                        .environment(\.colorScheme, scheme)
+                        .frame(width: size.width, height: size.height)
+                )
+                host.frame = NSRect(origin: .zero, size: size)
+                host.layoutSubtreeIfNeeded()
+                XCTAssertEqual(host.bounds.width, size.width, accuracy: 0.5)
+            }
+        }
+
+        // openAISettings navigates directly to .ai
+        app.openAISettings()
+        XCTAssertEqual(app.activeTab, .settings)
+        XCTAssertEqual(app.settingsSection, .ai)
+    }
 }
 
 private enum coordSheetNameHolder {

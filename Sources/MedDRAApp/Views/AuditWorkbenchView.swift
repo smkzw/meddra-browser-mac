@@ -147,6 +147,18 @@ struct AuditWorkbenchView: View {
                 )
                 .accessibilityIdentifier("audit.viewModes")
 
+                if !appState.isAIConfigured {
+                    AIUnconfiguredBadge(
+                        text: "未配置 AI",
+                        compact: false,
+                        height: AppPalette.toolbarControlHeight,
+                        accessibilityID: "audit.aiUnconfiguredBadge",
+                        helpText: "当前未配置 AI，点击前往配置"
+                    ) {
+                        appState.openAISettings()
+                    }
+                }
+
                 if let audit = appState.audit, !appState.auditSourceFilename.isEmpty, appState.auditViewMode != .cutoffDiff {
                     DocumentSwitcherCapsule(
                         appState: appState,
@@ -421,6 +433,7 @@ struct AuditWorkbenchView: View {
                                 selectedID: appState.auditSelectedRowID,
                                 language: appState.language,
                                 palette: palette,
+                                isAIConfigured: appState.isAIConfigured,
                                 onSelect: { id in
                                     appState.auditSelectedRowID = id
                                     queryNoteDraft = appState.auditResolutions[id]?.note ?? ""
@@ -749,9 +762,10 @@ struct AuditWorkbenchView: View {
 
                     HStack(spacing: 8) {
                         SecondaryActionButton(
-                            title: aiRequestingRowID == row.id ? "复核中…" : "发起 AI 复核",
+                            title: aiRequestingRowID == row.id ? "复核中…" : (appState.isAIConfigured ? "发起 AI 复核" : "AI 复核 · 需配置 AI"),
                             icon: "sparkles",
                             compact: true,
+                            tint: appState.isAIConfigured ? nil : palette.inkBody,
                             isEnabled: !row.rawTerm.isEmpty && aiRequestingRowID != row.id
                         ) {
                             triggerAuditAI(row: row)

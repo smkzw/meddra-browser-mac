@@ -50,6 +50,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
     let language: TermLanguage
     let palette: AppPalette
     let isLocked: Bool
+    var isAIConfigured: Bool = true
     var exceptionCountsByTermID: [String: Int] = [:]
     let canInheritRow: (String) -> Bool
 
@@ -826,11 +827,18 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 case .ignored:
                     badgeText = "已忽略"; fg = pal.nsInkMuted; bg = pal.nsDataSubtle; border = pal.nsBorderSubtle
                 case .attention:
-                    let sev = item.risk.severity
-                    let s = pal.nsSemantic(sev)
-                    badgeText = CodingSourceDisplay.label(item)
-                    if item.sourceKind == .local, badgeText != item.source, item.reasonKind != .exact { subText = item.source }
-                    fg = s.fg; bg = s.bg; border = s.border
+                    if !parent.isAIConfigured && item.triage == .aiPending {
+                        badgeText = "待人工确认"
+                        fg = pal.nsInkBody
+                        bg = pal.nsDataSubtle
+                        border = pal.nsBorderStrong
+                    } else {
+                        let sev = item.risk.severity
+                        let s = pal.nsSemantic(sev)
+                        badgeText = CodingSourceDisplay.label(item)
+                        if item.sourceKind == .local, badgeText != item.source, item.reasonKind != .exact { subText = item.source }
+                        fg = s.fg; bg = s.bg; border = s.border
+                    }
                 }
 
                 if let badgeText {
@@ -896,7 +904,7 @@ struct CodingTableRepresentable: NSViewRepresentable {
                 guard !locked else { return }
                 self?.parent.onRecode(item.id)
             }
-            add("发起 AI 辅助辨析", enabled: canRequestAI) { [weak self] in
+            add(parent.isAIConfigured ? "发起 AI 辅助辨析" : "发起 AI 辅助辨析（需配置 AI）", enabled: canRequestAI) { [weak self] in
                 guard canRequestAI else { return }
                 self?.parent.onRequestAI(item.id)
             }

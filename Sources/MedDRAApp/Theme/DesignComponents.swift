@@ -1229,3 +1229,107 @@ struct AppearanceSegmentedControl: View {
         .overlay(trackShape.strokeBorder(palette.borderSubtle, lineWidth: 0.75))
     }
 }
+
+// MARK: - REL-01 Neutral Unconfigured AI Badges & Notice Strip (KV v1.1 + VIS-01 + GEOM-01)
+struct AIUnconfiguredBadge: View {
+    @Environment(\.palette) private var palette
+    @State private var hovering = false
+
+    let text: String
+    var compact: Bool = false
+    var height: CGFloat = AppPalette.toolbarControlHeight
+    var accessibilityID: String? = nil
+    var helpText: String? = nil
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        let shape = Capsule()
+        let content = HStack(spacing: 5) {
+            Circle()
+                .fill(palette.inkMuted)
+                .frame(width: 6, height: 6)
+            Text(text)
+                .font(compact ? AppPalette.microFont(weight: .medium) : AppPalette.compactFont(weight: .medium))
+                .foregroundStyle(palette.inkBody)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, compact ? 8 : 10)
+        .frame(height: height)
+        .background(action != nil && hovering ? palette.rowHover : palette.dataSubtle, in: shape)
+        .overlay(shape.strokeBorder(palette.borderStrong, lineWidth: 0.85))
+        .fixedSize(horizontal: true, vertical: false)
+
+        if let action {
+            let btn = Button(action: action) {
+                content
+            }
+            .buttonStyle(NonDimmingPlainButtonStyle())
+            .onHover { hovering = $0 }
+            .help(helpText ?? "当前未配置 AI，点击前往配置")
+            if let accessibilityID {
+                btn.accessibilityIdentifier(accessibilityID)
+            } else {
+                btn
+            }
+        } else if let accessibilityID {
+            content
+                .accessibilityIdentifier(accessibilityID)
+        } else {
+            content
+        }
+    }
+}
+
+struct AIUnconfiguredNoticeStrip: View {
+    @Environment(\.palette) private var palette
+    @State private var hoveringAction = false
+
+    var badgeText: String = "未配置 AI · 仅本地词典匹配"
+    var detailText: String? = nil
+    var actionTitle: String = "前往配置 AI"
+    var accessibilityIDPrefix: String = "aiUnconfigured"
+    let onConfigure: () -> Void
+
+    var body: some View {
+        let containerShape = RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
+        let actionShape = Capsule()
+        HStack(spacing: 8) {
+            AIUnconfiguredBadge(
+                text: badgeText,
+                compact: true,
+                height: 24,
+                accessibilityID: "\(accessibilityIDPrefix).badge"
+            )
+            if let detailText, !detailText.isEmpty {
+                Text(detailText)
+                    .font(AppPalette.microFont())
+                    .foregroundStyle(palette.inkMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 6)
+            Button(action: onConfigure) {
+                HStack(spacing: 4) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text(actionTitle)
+                        .font(AppPalette.microFont(weight: .semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(palette.inkPrimary)
+                .padding(.horizontal, 9)
+                .frame(height: 24)
+                .background(hoveringAction ? palette.rowHover : palette.dataSurface, in: actionShape)
+                .overlay(actionShape.strokeBorder(palette.borderStrong, lineWidth: 0.85))
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(NonDimmingPlainButtonStyle())
+            .onHover { hoveringAction = $0 }
+            .accessibilityIdentifier("\(accessibilityIDPrefix).action")
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 36)
+        .background(palette.dataSubtle, in: containerShape)
+        .overlay(containerShape.strokeBorder(palette.borderSubtle, lineWidth: 0.85))
+    }
+}

@@ -114,6 +114,7 @@ struct AuditTableRepresentable: NSViewRepresentable {
     let selectedID: ReviewRowID?
     let language: TermLanguage
     let palette: AppPalette
+    var isAIConfigured: Bool = true
     let onSelect: (ReviewRowID) -> Void
     let onAcceptSuggested: (AuditRow, AuditSuggestedTarget) -> Void
     let onConfirmOriginal: (AuditRow) -> Void
@@ -492,7 +493,7 @@ struct AuditTableRepresentable: NSViewRepresentable {
             add("修改编码…") { [weak self] in
                 self?.parent.onRecode(item)
             }
-            add("发起 AI 复核", enabled: !item.rawTerm.isEmpty) { [weak self] in
+            add(parent.isAIConfigured ? "发起 AI 复核" : "发起 AI 复核（需配置 AI）", enabled: !item.rawTerm.isEmpty) { [weak self] in
                 self?.parent.onRequestAI(item)
             }
             add("标记待质疑") { [weak self] in

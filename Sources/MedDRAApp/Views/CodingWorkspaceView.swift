@@ -505,7 +505,7 @@ struct CodingWorkspaceView: View {
         let eligibleAI = appState.coding.aiEligibleUniqueCount
         return CleanDropdownButton {
             if eligibleAI > 0 {
-                Button("AI 批量辨析 (\(eligibleAI) 条唯一)") {
+                Button(appState.isAIConfigured ? "AI 批量辨析 (\(eligibleAI) 条唯一)" : "AI 批量辨析（需配置 AI）") {
                     triggerAIBatch()
                 }
                 .disabled(isLocked || appState.coding.isSuggesting)
@@ -563,7 +563,7 @@ struct CodingWorkspaceView: View {
                 appState.chooseBaselineFile()
             }
             .disabled(isLocked || appState.coding.isBaselineBusy)
-            Button("重新本地匹配 / AI 辨析") {
+            Button(appState.isAIConfigured ? "重新本地匹配 / AI 辨析" : "重新本地词典匹配") {
                 Task { await appState.runBatchSuggestions() }
             }
             .disabled(isLocked || appState.coding.isSuggesting)
@@ -637,6 +637,25 @@ struct CodingWorkspaceView: View {
                     Text("不修改原文件 · 隐私字段自动跳过")
                         .font(AppPalette.microFont())
                         .foregroundStyle(palette.inkMuted)
+
+                    if !appState.isAIConfigured {
+                        HStack(spacing: 8) {
+                            AIUnconfiguredBadge(text: "未配置 AI · 仅本地词典匹配", compact: true, height: 24)
+                            Button {
+                                appState.openAISettings()
+                            } label: {
+                                Text("前往配置 AI")
+                                    .font(AppPalette.microFont(weight: .semibold))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .padding(.horizontal, 9)
+                                    .frame(height: 24)
+                                    .background(palette.dataSurface, in: Capsule())
+                                    .overlay(Capsule().strokeBorder(palette.borderStrong, lineWidth: 0.85))
+                            }
+                            .buttonStyle(NonDimmingPlainButtonStyle())
+                            .accessibilityIdentifier("coding.empty.configureAIButton")
+                        }
+                    }
                 }
                 .padding(.horizontal, 36)
                 .padding(.vertical, 32)
@@ -739,9 +758,20 @@ struct CodingWorkspaceView: View {
                 .background(palette.rowSelected, in: RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous))
             }
 
+            if !isReviewMode && !appState.isAIConfigured {
+                AIUnconfiguredNoticeStrip(
+                    badgeText: "未配置 AI · 仅本地词典匹配",
+                    detailText: "本地词典匹配已完成，未命中项保留待人工确认，可随时配置 AI 批量补齐。",
+                    actionTitle: "前往配置 AI",
+                    accessibilityIDPrefix: "coding.aiUnconfigured"
+                ) {
+                    appState.openAISettings()
+                }
+            }
+
             if appState.coding.isSuggesting {
                 aiRunningStrip
-            } else if let batch = appState.lastAIBatch {
+            } else if let batch = appState.lastAIBatch, !batch.requiresConfiguration {
                 aiCompletionStrip(batch)
             }
 
@@ -821,6 +851,7 @@ struct CodingWorkspaceView: View {
                                     language: appState.language,
                                     palette: palette,
                                     isLocked: isLocked,
+                                    isAIConfigured: appState.isAIConfigured,
                                     triageBuckets: isReviewMode ? [] : appState.coding.triageFilter.buckets,
                                     searchQuery: appState.coding.tableSearch.trimmingCharacters(in: .whitespacesAndNewlines),
                                     drillTermID: appState.coding.drillTermID,
@@ -1019,6 +1050,9 @@ struct CodingWorkspaceView: View {
                                     },
                                     onBatchIgnoreRows: { targets in
                                         batchApplyRowDecisions(sheetName: sheet.sheetName, targets: targets, state: .rejected, note: "", toast: "已批量忽略")
+                                    },
+                                    onOpenAISettings: {
+                                        appState.openAISettings()
                                     }
                                 )
                             }
@@ -1057,6 +1091,7 @@ struct CodingWorkspaceView: View {
                                 language: appState.language,
                                 palette: palette,
                                 isLocked: isLocked,
+                                isAIConfigured: appState.isAIConfigured,
                                 exceptionCountsByTermID: uniqueExceptionCounts,
                                 canInheritRow: { rowID in
                                     appState.coding.diffSummary != nil
@@ -1509,6 +1544,27 @@ struct CodingWorkspaceView: View {
             reviewCapsule(filter: .query, count: queryCount, dotColor: palette.semantic(.p1).fg)
             reviewCapsule(filter: .resolved, count: resolvedCount, dotColor: palette.primary)
 
+            if !appState.isAIConfigured {
+                AIUnconfiguredBadge(
+                    text: "未配置 AI",
+                    compact: false,
+                    height: AppPalette.toolbarControlHeight,
+                    accessibilityID: "workbench.review.aiUnconfiguredBadge",
+                    helpText: "当前未配置 AI，点击前往配置"
+                ) {
+                    appState.openAISettings()
+                }
+                SecondaryActionButton(
+                    title: "AI 复核 · 需配置 AI",
+                    icon: "sparkles",
+                    compact: true,
+                    tint: palette.inkBody
+                ) {
+                    appState.openAISettings()
+                }
+                .accessibilityIdentifier("workbench.review.aiActionButton")
+            }
+
             Spacer(minLength: 6)
 
             let searchShape = RoundedRectangle(cornerRadius: AppPalette.toolbarControlRadius, style: .continuous)
@@ -1529,7 +1585,7 @@ struct CodingWorkspaceView: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(width: 200, height: AppPalette.toolbarControlHeight)
+            .frame(width: 170, height: AppPalette.toolbarControlHeight)
             .background(palette.dataSurface, in: searchShape)
             .overlay(searchShape.strokeBorder(palette.borderStrong, lineWidth: 0.85))
         }
@@ -1737,11 +1793,15 @@ struct CodingWorkspaceView: View {
                 triageCapsule(filter: .fastPass, count: fastCount, dotColor: palette.textAccent, tooltip: "高速语义核对自动确定，已通过本地词典核验")
             }
             #endif
+            let showManualOnlyLabel = !appState.isAIConfigured && aiMatched == 0 && aiSuggestion == 0
             triageCapsule(
                 filter: .aiAssisted,
                 count: aiTotal,
-                dotColor: palette.semantic(.p3).fg,
-                tooltip: "待辨析 \(aiPending) · AI 已确定（已过词典核验）\(aiMatched) · 建议复核 \(aiSuggestion)"
+                dotColor: showManualOnlyLabel ? palette.inkMuted : palette.semantic(.p3).fg,
+                tooltip: showManualOnlyLabel
+                    ? "未配置 AI · 本地未命中原话（\(aiPending) 条），可人工改码或在配置 AI 后批量辨析"
+                    : "待辨析 \(aiPending) · AI 已确定（已过词典核验）\(aiMatched) · 建议复核 \(aiSuggestion)",
+                titleOverride: showManualOnlyLabel ? "待人工确认" : nil
             )
             triageCapsule(filter: .manualAttention, count: manualAtt, dotColor: palette.semantic(.p1).fg, tooltip: "复合事件、非现行 LLT、词典冲突、歧义及待质疑或已忽略记录")
             if manualAdj > 0 || appState.coding.triageFilter == .manualAdjusted {
@@ -1750,14 +1810,19 @@ struct CodingWorkspaceView: View {
 
             if eligibleAI > 0 {
                 SecondaryActionButton(
-                    title: appState.coding.isSuggesting ? "辨析中…" : "AI 批量辨析 (\(eligibleAI) 条唯一)",
+                    title: appState.coding.isSuggesting
+                        ? "辨析中…"
+                        : (appState.isAIConfigured ? "AI 批量辨析 (\(eligibleAI) 条唯一)" : "AI 批量辨析 · 需配置 AI"),
                     icon: "sparkles",
                     compact: true,
+                    tint: appState.isAIConfigured ? nil : palette.inkBody,
                     isEnabled: !isLocked && !appState.coding.isSuggesting
                 ) {
                     triggerAIBatch()
                 }
-                .help("本地已确定项不会重复发送；按唯一原话批量辨析并自动回填至原表记录。")
+                .help(appState.isAIConfigured
+                      ? "本地已确定项不会重复发送；按唯一原话批量辨析并自动回填至原表记录。"
+                      : "当前未配置 AI，点击前往设置配置后即可批量辨析。")
                 .accessibilityIdentifier("coding.aiBatchAttention")
             }
 
@@ -1791,7 +1856,7 @@ struct CodingWorkspaceView: View {
         }
     }
 
-    private func triageCapsule(filter: CodingTriageFilter, count: Int, dotColor: Color?, tooltip: String) -> some View {
+    private func triageCapsule(filter: CodingTriageFilter, count: Int, dotColor: Color?, tooltip: String, titleOverride: String? = nil) -> some View {
         let active = appState.coding.triageFilter == filter
             || (filter == .aiAssisted && appState.coding.triageFilter.isSubFilter)
         return Button {
@@ -1803,7 +1868,7 @@ struct CodingWorkspaceView: View {
                         .fill(dotColor)
                         .frame(width: 6, height: 6)
                 }
-                Text(filter.labelZh)
+                Text(titleOverride ?? filter.labelZh)
                     .font(AppPalette.compactFont(weight: active ? .semibold : .medium))
                     .lineLimit(1)
                 Text("\(count)")
@@ -1987,8 +2052,11 @@ struct CodingWorkspaceView: View {
     }
 
     private var subTriageChipBar: some View {
-        HStack(spacing: 8) {
-            filterChip(label: "分流：\(appState.coding.triageFilter.labelZh)", onClick: nil) {
+        let label = (appState.coding.triageFilter == .aiPendingOnly && !appState.isAIConfigured)
+            ? "待人工确认"
+            : appState.coding.triageFilter.labelZh
+        return HStack(spacing: 8) {
+            filterChip(label: "分流：\(label)", onClick: nil) {
                 appState.coding.triageFilter = .all
             }
             Spacer()
@@ -2050,7 +2118,10 @@ struct CodingWorkspaceView: View {
             }
 
             if appState.coding.triageFilter.isSubFilter {
-                filterChip(label: appState.coding.triageFilter.labelZh, onClick: nil) {
+                let chipLabel = (appState.coding.triageFilter == .aiPendingOnly && !appState.isAIConfigured)
+                    ? "待人工确认"
+                    : appState.coding.triageFilter.labelZh
+                filterChip(label: chipLabel, onClick: nil) {
                     appState.coding.triageFilter = .all
                 }
             }
@@ -2388,6 +2459,23 @@ struct CodingWorkspaceView: View {
                     }
                 }
 
+                SecondaryActionButton(
+                    title: appState.isAIConfigured ? "发起 AI 复核" : "AI 复核 · 需配置 AI",
+                    icon: "sparkles",
+                    compact: true,
+                    tint: appState.isAIConfigured ? nil : palette.inkBody,
+                    isEnabled: !isLocked && !sub.rawTerm.isEmpty
+                ) {
+                    if !appState.isAIConfigured {
+                        appState.openAISettings()
+                    } else if let termID = handle.termID {
+                        triggerSingleAI(rowID: termID)
+                    } else {
+                        appState.showToast("当前审核行无关联原话术语，暂不支持单条 AI 复核", severity: .p2)
+                    }
+                }
+                .accessibilityIdentifier("workbench.review.inspectorAIButton")
+
                 if let qRec = activeQueryForSelectedRow {
                     Divider().overlay(palette.borderSubtle)
                     HStack(spacing: 6) {
@@ -2595,9 +2683,12 @@ struct CodingWorkspaceView: View {
 
                 HStack(spacing: 6) {
                     SecondaryActionButton(
-                        title: aiRequestingRowID == row.id ? "辨析中…" : "AI 辅助辨析",
+                        title: aiRequestingRowID == row.id
+                            ? "辨析中…"
+                            : (appState.isAIConfigured ? "AI 辅助辨析" : "AI 辅助辨析 · 需配置 AI"),
                         icon: "sparkles",
                         compact: true,
+                        tint: appState.isAIConfigured ? nil : palette.inkBody,
                         isEnabled: !isLocked && aiRequestingRowID != row.id && row.sourceKind != .compound
                     ) {
                         triggerSingleAI(rowID: row.id)

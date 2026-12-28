@@ -36,6 +36,7 @@ struct SettingsView: View {
     @State private var lastProbeIsError = false
     @State private var invalidCustomURL: String? = nil
     @State private var invalidCustomModel: String? = nil
+    @State private var pendingCustomEffort: String? = nil
     @FocusState private var customURLFocused: Bool
     @FocusState private var customModelFocused: Bool
 
@@ -399,6 +400,28 @@ struct SettingsView: View {
                                 .accessibilityIdentifier("settings.ai.enabledToggle")
                         }
 
+                        if !appState.isAIConfigured {
+                            let noticeShape = RoundedRectangle(cornerRadius: AppPalette.radiusSM, style: .continuous)
+                            HStack(spacing: 8) {
+                                AIUnconfiguredBadge(text: "未配置 AI", compact: true, height: 22)
+                                Text(appState.aiUnconfiguredReason ?? "未配置 AI")
+                                    .font(AppPalette.compactFont(weight: .medium))
+                                    .foregroundStyle(palette.inkBody)
+                                    .lineLimit(1)
+                                Text("· 本地词典查阅、快捷编码与批量本地匹配均可正常离线使用。")
+                                    .font(AppPalette.microFont())
+                                    .foregroundStyle(palette.inkMuted)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(palette.dataSubtle, in: noticeShape)
+                            .overlay(noticeShape.strokeBorder(palette.borderSubtle, lineWidth: 0.85))
+                            .accessibilityIdentifier("settings.ai.unconfiguredNotice")
+                        }
+
                         Divider().overlay(palette.borderSubtle)
 
                         // Endpoint preset selector
@@ -472,7 +495,13 @@ struct SettingsView: View {
                                         .foregroundStyle(palette.inkPrimary)
                                         .highContrastPlaceholder("输入模型名称，如 glm-5.3-flash", isEmpty: appState.aiCustomModel.isEmpty, font: AppPalette.codeFont(size: 12))
                                         .focused($customModelFocused)
-                                        .onChange(of: appState.aiCustomModel) { _, _ in invalidCustomModel = nil }
+                                        .onChange(of: appState.aiCustomModel) { _, next in
+                                            invalidCustomModel = nil
+                                            let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            if let pending = pendingCustomEffort, !trimmed.isEmpty, appState.effortByModel[trimmed] == nil {
+                                                appState.effortByModel[trimmed] = pending
+                                            }
+                                        }
                                         .padding(.horizontal, 10)
                                         .frame(height: AppPalette.formControlHeight)
                                         .background(palette.dataSurface, in: RoundedRectangle(cornerRadius: AppPalette.formControlRadius, style: .continuous))
@@ -483,6 +512,57 @@ struct SettingsView: View {
                                         .font(AppPalette.microFont(weight: .medium))
                                         .foregroundStyle(palette.semantic(.p0).fg)
                                         .padding(.leading, 96)
+                                }
+                            }
+
+                            let trimmedCustomModel = appState.aiCustomModel.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let currentEffort: String? = trimmedCustomModel.isEmpty ? pendingCustomEffort : appState.effortByModel[trimmedCustomModel]
+                            HStack(alignment: .top, spacing: 12) {
+                                Text("思考深度")
+                                    .font(AppPalette.bodyFont(weight: .medium))
+                                    .foregroundStyle(palette.inkPrimary)
+                                    .frame(width: 84, alignment: .leading)
+                                    .padding(.top, 7)
+
+                                VStack(alignment: .leading, spacing: 5) {
+                                    CleanDropdownButton {
+                                        Button {
+                                            pendingCustomEffort = nil
+                                            if !trimmedCustomModel.isEmpty {
+                                                appState.effortByModel.removeValue(forKey: trimmedCustomModel)
+                                            }
+                                        } label: {
+                                            HStack {
+                                                Text("默认（省略，由网关决定）")
+                                                if currentEffort == nil { Image(systemName: "checkmark") }
+                                            }
+                                        }
+                                        Divider()
+                                        ForEach(LLMPreset.customEfforts, id: \.self) { level in
+                                            Button {
+                                                pendingCustomEffort = level
+                                                if !trimmedCustomModel.isEmpty {
+                                                    appState.effortByModel[trimmedCustomModel] = level
+                                                }
+                                            } label: {
+                                                HStack {
+                                                    Text("\(effortLabel(level))（\(level)）")
+                                                    if currentEffort == level { Image(systemName: "checkmark") }
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        FormDropdownLabel(
+                                            title: currentEffort.map { "\(effortLabel($0))（\($0)）" } ?? "默认（省略）",
+                                            active: currentEffort != nil,
+                                            expand: true
+                                        )
+                                    }
+                                    .accessibilityIdentifier("settings.ai.customEffortPicker")
+
+                                    Text("可选；默认省略不发送，支持按模型单独保存思考深度。")
+                                        .font(AppPalette.microFont())
+                                        .foregroundStyle(palette.inkMuted)
                                 }
                             }
                         } else if appState.endpointID == .cms {
@@ -732,7 +812,11 @@ struct SettingsView: View {
 
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
-                                    SeverityBadge(severity: credentialBadgeSeverity, text: appState.credentialStatus)
+                                    if appState.aiApiKey.isEmpty && appState.credentialSource == .missing {
+                                        AIUnconfiguredBadge(text: appState.credentialStatus, compact: true, height: 22)
+                                    } else {
+                                        SeverityBadge(severity: credentialBadgeSeverity, text: appState.credentialStatus)
+                                    }
                                     if appState.credentialSource == .keychainOverride {
                                         GhostActionButton("恢复环境自动识别", icon: "arrow.uturn.backward") {
                                             do {
@@ -791,7 +875,7 @@ struct SettingsView: View {
                                 title: appState.aiTesting ? "测试中…" : "测试连通",
                                 icon: "bolt.horizontal",
                                 form: true,
-                                isEnabled: appState.aiEnabled && !appState.aiTesting
+                                isEnabled: appState.isAIConfigured && !appState.aiTesting
                             ) {
                                 runTwoStageProbe()
                             }
@@ -801,14 +885,14 @@ struct SettingsView: View {
                                 title: "刷新状态",
                                 icon: "arrow.clockwise",
                                 form: true,
-                                isEnabled: appState.aiEnabled && !appState.aiTesting
+                                isEnabled: appState.isAIConfigured && !appState.aiTesting
                             ) {
                                 refreshCatalogOnly()
                             }
                             .accessibilityIdentifier("settings.ai.modelsButton")
 
-                            if !appState.aiEnabled {
-                                Text("开启 AI 辅助后可测试连通与刷新状态")
+                            if !appState.isAIConfigured, let reason = appState.aiUnconfiguredReason {
+                                Text("\(reason)，完成配置后可测试连通与刷新状态")
                                     .font(AppPalette.microFont())
                                     .foregroundStyle(palette.inkMuted)
                             }

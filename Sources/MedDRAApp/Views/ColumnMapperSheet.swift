@@ -340,6 +340,23 @@ struct ColumnMapperSheet: View {
                 Spacer()
             }
 
+            if !appState.isAIConfigured {
+                Divider().overlay(palette.borderSubtle)
+                AIUnconfiguredNoticeStrip(
+                    badgeText: "未配置 AI · 仅本地词典匹配",
+                    detailText: "本地词典匹配将照常执行，未命中项可人工改码或稍后配置 AI 补齐。",
+                    actionTitle: "前往配置 AI",
+                    accessibilityIDPrefix: "mapper.aiUnconfigured"
+                ) {
+                    appState.coding.cancelColumnMapper()
+                    dismiss()
+                    appState.openAISettings()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background(palette.canvas)
+            }
+
             Divider().overlay(palette.borderSubtle)
 
             // Footer: ERR-01 clickable missing-column hints + single amber CTA

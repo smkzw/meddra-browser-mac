@@ -82,6 +82,18 @@ struct QuickCodeView: View {
                         ToolbarDropdownLabel(title: "默认分类：\(appState.quickDomain.labelZh)")
                     }
                     .accessibilityIdentifier("quick.domainPicker")
+
+                    if !appState.isAIConfigured {
+                        AIUnconfiguredBadge(
+                            text: "未配置 AI · 仅本地词典匹配",
+                            compact: false,
+                            height: AppPalette.toolbarControlHeight,
+                            accessibilityID: "quick.aiUnconfiguredBadge",
+                            helpText: "点击前往设置配置 AI 辅助"
+                        ) {
+                            appState.openAISettings()
+                        }
+                    }
                 }
             } trailing: {
                 HStack(spacing: 8) {
@@ -269,7 +281,7 @@ struct QuickCodeView: View {
                     Text("原话 / 域").frame(minWidth: 160, maxWidth: 230, alignment: .leading)
                     Text("LLT / PT · 主 SOC").frame(maxWidth: .infinity, alignment: .leading)
                     Text("状态 / 来源").frame(width: 112, alignment: .leading)
-                    Text("操作").frame(width: 108, alignment: .trailing)
+                    Text("操作").frame(width: 196, alignment: .trailing)
                 }
                 .font(AppPalette.compactFont(weight: .semibold))
                 .foregroundStyle(palette.inkMuted)
@@ -351,9 +363,12 @@ struct QuickCodeView: View {
                             appState.copyToPasteboard(String(llt.code), toastMessage: "已复制代码 \(String(llt.code))")
                         }
                     } else {
-                        Text(row.source.isEmpty ? "未命中" : row.source)
+                        let missingText = (!appState.isAIConfigured && row.triage == .aiPending)
+                            ? "待人工确认"
+                            : (row.source.isEmpty ? "未命中" : row.source)
+                        Text(missingText)
                             .font(AppPalette.compactFont())
-                            .foregroundStyle(row.risk == .p0 ? palette.semantic(.p0).fg : palette.semantic(.p1).fg)
+                            .foregroundStyle(!appState.isAIConfigured && row.triage == .aiPending ? palette.inkBody : (row.risk == .p0 ? palette.semantic(.p0).fg : palette.semantic(.p1).fg))
                             .lineLimit(1)
                     }
                 }
@@ -389,19 +404,52 @@ struct QuickCodeView: View {
                 } else if row.status == .ignored {
                     Text("已忽略").font(AppPalette.microFont()).foregroundStyle(palette.inkMuted)
                 } else {
-                    let cleanSource = CodingSourceDisplay.label(row)
-                    Button {
-                        openQuickRecode(for: row)
-                    } label: {
-                        SeverityBadge(severity: row.risk.severity, text: cleanSource.isEmpty ? "需关注" : cleanSource)
+                    if !appState.isAIConfigured && row.triage == .aiPending {
+                        Button {
+                            openQuickRecode(for: row)
+                        } label: {
+                            AIUnconfiguredBadge(text: "待人工确认", compact: true, height: 22)
+                        }
+                        .buttonStyle(.plain)
+                        .help("未配置 AI，请人工确认或修改编码")
+                    } else {
+                        let cleanSource = CodingSourceDisplay.label(row)
+                        Button {
+                            openQuickRecode(for: row)
+                        } label: {
+                            SeverityBadge(severity: row.risk.severity, text: cleanSource.isEmpty ? "需关注" : cleanSource)
+                        }
+                        .buttonStyle(.plain)
+                        .help("点击修改编码")
                     }
-                    .buttonStyle(.plain)
-                    .help("点击修改编码")
                 }
             }
             .frame(width: 112, alignment: .leading)
 
             HStack(spacing: 4) {
+                if canRequestQuickAI(row) {
+                    if appState.isAIConfigured {
+                        GhostActionButton("AI 辨析", icon: "sparkles", isEnabled: aiRequestingID != row.id) {
+                            requestQuickAI(for: row)
+                        }
+                    } else {
+                        Button {
+                            appState.openAISettings()
+                        } label: {
+                            Text("需配置 AI")
+                                .font(AppPalette.microFont(weight: .medium))
+                                .foregroundStyle(palette.inkBody)
+                                .padding(.horizontal, 7)
+                                .frame(height: 24)
+                                .background(palette.dataSubtle, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(palette.borderStrong, lineWidth: 0.85))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .buttonStyle(NonDimmingPlainButtonStyle())
+                        .help("未配置 AI，点击前往设置")
+                        .accessibilityIdentifier("quick.row.aiNeedsConfig")
+                    }
+                }
                 GhostActionButton("改码") {
                     openQuickRecode(for: row)
                 }
@@ -409,26 +457,18 @@ struct QuickCodeView: View {
                     saveQuickDecision(for: row, toGlobal: false)
                 }
             }
-            .frame(width: 118, alignment: .trailing)
+            .frame(width: 196, alignment: .trailing)
         }
         .padding(.horizontal, 14)
         .frame(height: 54)
         .background(isSelected ? palette.rowSelected : (index % 2 == 1 ? palette.dataSubtle.opacity(0.35) : palette.dataSurface))
         .contentShape(Rectangle())
         .contextMenu {
-            let canRequestAI = row.risk != .p0
-                && row.risk != .p1
-                && row.sourceKind != .compound
-                && row.sourceKind != .nonCurrent
-                && row.sourceKind != .saved
-                && row.sourceKind != .ambiguous
-                && row.sourceKind != .manual
-                && row.sourceKind != .inherited
-                && (row.status == .matched || row.status == .attention)
+            let canRequestAI = canRequestQuickAI(row)
             Button("修改编码…") {
                 openQuickRecode(for: row)
             }
-            Button("发起 AI 辅助辨析") {
+            Button(appState.isAIConfigured ? "发起 AI 辅助辨析" : "发起 AI 辅助辨析（需配置 AI）") {
                 requestQuickAI(for: row)
             }
             .disabled(!canRequestAI)
@@ -481,6 +521,18 @@ struct QuickCodeView: View {
             appState.inspect(term: term)
             withAnimation(.easeOut(duration: 0.16)) { showInspector = true }
         }
+    }
+
+    private func canRequestQuickAI(_ row: CodingRowSummary) -> Bool {
+        row.risk != .p0
+            && row.risk != .p1
+            && row.sourceKind != .compound
+            && row.sourceKind != .nonCurrent
+            && row.sourceKind != .saved
+            && row.sourceKind != .ambiguous
+            && row.sourceKind != .manual
+            && row.sourceKind != .inherited
+            && (row.status == .matched || row.status == .attention)
     }
 
     private func requestQuickAI(for row: CodingRowSummary) {
