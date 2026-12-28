@@ -394,6 +394,7 @@ public final class AuditEngine: Sendable {
     public func undo() async { try? await session.undoRowOverride() }
 
     public func proposeAI(rowID:ReviewRowID,client:LLMClient) async throws -> AIRecommendation? {
+        guard client.enabled else { return nil }
         guard let i = lookup[rowID], !rows[i].rawTerm.isEmpty else { throw CodingError.invalidTerm }
         let row = rows[i], revision = await editRevision
         var options = SearchOptions()

@@ -40,12 +40,14 @@ struct SettingsView: View {
     @FocusState private var customModelFocused: Bool
 
     private var appVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.5.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.5.1"
     }
 
+    #if INTERNAL_DGX
     private var selectedDGXModel: DGXModel? {
         DGXModel.find(appState.modelID) ?? DGXModel.find(LLMPreset.dgx.model)
     }
+    #endif
 
     var body: some View {
         VStack(spacing: 0) {
@@ -100,7 +102,7 @@ struct SettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("MedDRAVerifySeedCatalogProbe"))) { note in
             guard let probe = note.object as? DisplayModelCatalog else { return }
-            if appState.endpointID == .dgx || (appState.endpointID == .cms && probe.models == [LLMPreset.cmsModel]) {
+            if appState.endpointID != .cms || probe.models == [LLMPreset.cmsModel] {
                 catalogProbe = probe
                 appState.aiAvailableModels = probe.models
                 appState.aiTestStatus = "测通成功 · 目录 \(probe.elapsedMS) ms · 首字 456 ms"
@@ -297,21 +299,20 @@ struct SettingsView: View {
     }
 
     private func endpointTitle(_ id: EndpointID) -> String {
-        switch id {
-        case .cms: return "CMS 网关（默认 · GLM-5.3 Flash）"
-        case .dgx: return "DGX 集群（内网 · DeepSeek Low）"
-        case .custom: return "自定义"
-        }
+        id.title
     }
 
     private func endpointSubtitle(_ id: EndpointID) -> String? {
         switch id {
         case .cms: return "默认直连 CMS 网关，固定模型 glm-5.3-flash，自动识别本机环境密钥"
+        #if INTERNAL_DGX
         case .dgx: return "内网直连 DGX 集群，默认 deepseek，自动识别本机环境密钥"
+        #endif
         case .custom: return "仅接受 HTTPS 接口地址，按地址隔离系统钥匙串密钥"
         }
     }
 
+    #if INTERNAL_DGX
     private func staticBaselineStatus(for model: DGXModel) -> ModelStatus {
         switch model.group {
         case .resident: return .resident
@@ -345,6 +346,7 @@ struct SettingsView: View {
         case .alternate: return "按需切模，约需 1–3 分钟，将暂时替换当前主力模型"
         }
     }
+    #endif
 
     private func effortLabel(_ effort: String) -> String {
         switch effort {
@@ -362,7 +364,7 @@ struct SettingsView: View {
     private var credentialBadgeSeverity: SeverityLevel {
         if !appState.aiApiKey.isEmpty { return .p3 }
         switch appState.credentialSource {
-        case .envFile, .sharedEnvFile, .environment: return .ok
+        case .envFile, .environment: return .ok
         case .keychainOverride: return .p3
         case .missing: return .p2
         case .permissionError: return .p0
@@ -370,9 +372,11 @@ struct SettingsView: View {
     }
 
     private var aiSection: some View {
+        #if INTERNAL_DGX
         let residentModels = DGXModel.all.filter { $0.group == .resident }
         let medicalModels = DGXModel.all.filter { $0.group == .medical }
         let alternateModels = DGXModel.all.filter { $0.group == .alternate }
+        #endif
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -544,6 +548,7 @@ struct SettingsView: View {
                                 Spacer()
                             }
                         } else {
+                            #if INTERNAL_DGX
                             HStack(spacing: 12) {
                                 Text("接口地址")
                                     .font(AppPalette.bodyFont(weight: .medium))
@@ -670,8 +675,10 @@ struct SettingsView: View {
                                     Spacer()
                                 }
                             }
+                            #endif
                         }
 
+                        #if INTERNAL_DGX
                         if !TwoStageCodingOrchestrator.externalDistribution && appState.endpointID != .custom {
                             Divider().overlay(palette.borderSubtle)
 
@@ -711,6 +718,7 @@ struct SettingsView: View {
                                 }
                             }
                         }
+                        #endif
 
                         Divider().overlay(palette.borderSubtle)
 
@@ -868,9 +876,13 @@ struct SettingsView: View {
                                             let isCurrent = appState.modelID == m
                                             let stColor = Self.modelStatusColor(for: st, isCurrent: isCurrent, palette: palette)
                                             Button {
+                                                #if INTERNAL_DGX
                                                 if DGXModel.find(m) != nil {
                                                     appState.modelID = m
                                                 }
+                                                #else
+                                                if appState.endpointID == .custom { appState.aiCustomModel = m }
+                                                #endif
                                             } label: {
                                                 HStack(spacing: 5) {
                                                     Text(m)
@@ -1114,7 +1126,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("· 词典目录严格只读，本地词典缓存独立保存在系统缓存目录。")
                         Text("· 未开启 AI 时全程离线；开启后仅发送脱敏原话、域与最多 12 个本地候选。")
-                        Text("· 自动读取本机环境与共享只读环境文件密钥，或使用系统钥匙串覆盖密钥；均不写入偏好设置或日志。")
+                        Text("· CMS 网关可读取本机环境变量或个人配置文件中的密钥。手填密钥可保存到系统钥匙串，密钥不写入偏好设置或日志。")
                         Text("· 默认导出的编码 Excel 仅在原表最右侧追加 6 个纯临床 MedDRA 编码列并保留原表格式与公式；另可按需导出 16 列 WHODrug 互通 CSV。")
                     }
                     .font(AppPalette.compactFont())
@@ -1132,7 +1144,7 @@ struct SettingsView: View {
 
     // MARK: - Single-GET Safe Endpoint Probe (user-initiated only)
     private func runTwoStageProbe() {
-        guard appState.aiEnabled else { return }
+        guard appState.isAIConfigured else { appState.aiTestStatus = appState.aiUnconfiguredReason; return }
         if appState.endpointID == .custom {
             let urlStr = appState.aiCustomURL.trimmingCharacters(in: .whitespacesAndNewlines)
             if urlStr.isEmpty || !urlStr.lowercased().hasPrefix("https://") || URL(string: urlStr) == nil {
@@ -1242,7 +1254,7 @@ struct SettingsView: View {
     }
 
     private func refreshCatalogOnly() {
-        guard appState.aiEnabled else { return }
+        guard appState.isAIConfigured else { appState.aiTestStatus = appState.aiUnconfiguredReason; return }
         aiDiagnosticGen &+= 1
         let gen = aiDiagnosticGen
         let rev = appState.aiConfigRevision

@@ -12,10 +12,12 @@ private final class StubHTTP: URLProtocol {
     case pending(String)
   }
   static let lock = NSLock()
+  static var paths = [String]()
   static var queue = [Reply](), requests = [Data](), stopped = 0
   static func reset(_ replies: [Reply]) {
     lock.withLock {
       requests = []
+      paths = []
       queue = replies
       stopped = 0
     }
@@ -36,6 +38,7 @@ private final class StubHTTP: URLProtocol {
       }
     }
     let reply = Self.lock.withLock { () -> Reply in
+      Self.paths.append(request.url?.path ?? "")
       Self.requests.append(body)
       return Self.queue.isEmpty ? .body(400, "application/json", "") : Self.queue.removeFirst()
     }
@@ -91,9 +94,13 @@ private final class StubHTTP: URLProtocol {
 
 final class LLMClientTests: XCTestCase {
   private var qwen: LLMPreset {
+    #if INTERNAL_DGX
     var preset = LLMPreset.dgx
     preset.model = "qwen"
     return preset
+    #else
+    LLMPreset(name: "Test", baseURL: URL(string: "https://gateway.invalid/v1")!, model: "qwen")
+    #endif
   }
   private func client(_ enabled: Bool = true, key: String = "test-only") -> LLMClient {
     LLMClient(
@@ -222,7 +229,11 @@ final class LLMClientTests: XCTestCase {
     let status = try await ai.testConnection()
     XCTAssertEqual(status.model, "qwen")
     let list = try await ai.models()
+    #if INTERNAL_DGX
     XCTAssertEqual(list, DGXModel.all.map(\.id))
+    #else
+    XCTAssertEqual(list, ["qwen"])
+    #endif
   }
 }
 
@@ -263,6 +274,7 @@ extension LLMClientTests {
     let reader = try helper.fixture(dir)
     let app = AppState(prefsStore: PreferencesStore(ephemeral: true), cache: dir)
     app.activeReader = reader
+    app.aiEnabled = true
     app.aiClient = client()
     StubHTTP.reset(catalog + [
       stream(packet(#"{"keyword":"恶心","confidence":0.99}"#)),
@@ -313,16 +325,22 @@ extension LLMClientTests {
     XCTAssertTrue(app.aiEnabled && app.aiClient.enabled)
     XCTAssertEqual(app.currentAIPreset, .cms)
     XCTAssertNil(app.aiEnabledExplicit)
+    #if INTERNAL_DGX
     app.endpointID = .dgx
     XCTAssertEqual(app.currentAIPreset, .dgx)
     XCTAssertFalse(app.aiClient.enabled)
     app.aiApiKey = "synthetic"
+    #endif
     app.endpointID = .custom
     app.aiCustomURL = "https://a.invalid"
     app.aiApiKey = "synthetic"
     app.aiCustomURL = "https://b.invalid"
     XCTAssertFalse(app.aiClient.enabled)
+    #if INTERNAL_DGX
     app.endpointID = .dgx
+    #else
+    app.endpointID = .cms
+    #endif
     app.aiEnabled = false
     XCTAssertFalse(app.aiClient.enabled)
     XCTAssertEqual(app.aiEnabledExplicit, false)
@@ -352,6 +370,7 @@ extension LLMClientTests {
   private func packet(_ answer:String) -> String {
     #"{"items":[{"id":"1","# + answer.dropFirst() + "]}"
   }
+  #if INTERNAL_DGX
   func testCatalogAndEviction() async throws {
     for model in DGXModel.all {
       var preset = LLMPreset.dgx
@@ -393,6 +412,7 @@ extension LLMClientTests {
       }
     }
   }
+  #endif
 }
 
 extension LLMClientTests {
@@ -488,6 +508,7 @@ extension LLMClientTests {
     let reader = try V22Tests().licensed()
     let app = AppState(prefsStore: .init(ephemeral: true))
     app.activeReader = reader
+    app.aiEnabled = true
     app.aiClient = client()
     let doc = try ListingParser.parse(
       data: Data("AETERM,AELLTCD\n血小板升高,10019211".utf8), filename: "test.csv")
@@ -514,7 +535,11 @@ extension LLMClientTests {
     held.cancel()
     do { _ = try await held.value; XCTFail() } catch is CancellationError {}
     let result = try await queued.value
+    #if INTERNAL_DGX
     XCTAssertEqual(result.models.count, 7)
+    #else
+    XCTAssertEqual(result.models, ["qwen"])
+    #endif
     XCTAssertEqual(StubHTTP.bodies.count, 2)
   }
 
@@ -544,6 +569,7 @@ extension LLMClientTests {
     let reader = try V22Tests().licensed()
     let app = AppState(prefsStore: .init(ephemeral: true))
     app.activeReader = reader
+    app.aiEnabled = true
     app.aiClient = client()
     let q = try QuickCoding("多处关节疼痛\n血小板升高", reader: reader)
     _ = try await q.run()
@@ -588,6 +614,7 @@ extension LLMClientTests {
     XCTAssertEqual(packets.dropFirst().flatMap { $0 }.sorted(),["2","3"])
   }
 
+  #if INTERNAL_DGX
   func testV24ManualOnlyAndIncompleteCatalog() async throws {
     for model in ["lingsante","deepseek-x","glm","glm:fast","inkling"] {
       var preset = LLMPreset.dgx
@@ -605,6 +632,7 @@ extension LLMClientTests {
     XCTAssertEqual(states["glm:fast"],.unknown)
     XCTAssertEqual(states["deepseek"],.onDemandSwitch)
   }
+  #endif
 }
 
 extension LLMClientTests {
@@ -632,6 +660,7 @@ extension LLMClientTests {
       do { _ = try await task.value; XCTFail() } catch is CancellationError {}
     }
   }
+  #if INTERNAL_DGX
   func testV24OnDemandApprovalExpiresAndDeepseekUsesLow() async throws {
     var preset = LLMPreset.dgx
     preset.model = "deepseek"
@@ -654,6 +683,7 @@ extension LLMClientTests {
     XCTAssertEqual(body["max_tokens"] as? Int,32_768)
     XCTAssertNil(body["chat_template_kwargs"])
   }
+  #endif
 }
 
 extension LLMClientTests {
@@ -725,7 +755,11 @@ extension LLMClientTests {
       ("deepseek", nil, .xhigh, "max", 65_536),
     ]
     for (model, user, policy, wire, tokens) in cases {
+      #if INTERNAL_DGX
       var preset = LLMPreset.dgx
+      #else
+      var preset = qwen
+      #endif
       preset.model = model
       let ai = LLMClient(enabled: true, preset: preset, apiKey: "test", effort: user,
                          batchPolicy: .init(effort: policy), protocolClasses: [StubHTTP.self])
@@ -786,6 +820,7 @@ extension LLMClientTests {
 }
 
 extension LLMClientTests {
+  #if INTERNAL_DGX
   func testQwenManualReviewRequiresCatalogAndSingleConfirmation() async throws {
     let ai = client(), reader = try V22Tests().licensed()
     let blocked = StubHTTP.Reply.body(200,"application/json",
@@ -813,6 +848,7 @@ extension LLMClientTests {
     try await retry?.value
     XCTAssertEqual(StubHTTP.bodies.map(\.isEmpty),[false,true])
   }
+  #endif
 
   func testPrivacyHeadersCannotReachFacetsDraftOrInference() async throws {
     let headers = ["护照号码","身份证","姓名","护照","受试者首字母","电子信箱","邮箱","EMAIL","TEL","PHONE",
@@ -921,8 +957,10 @@ extension LLMClientTests {
     XCTAssertEqual(BatchScheduler(model: LLMPreset.cmsModel, policy: .init(concurrency: 6)).width, 4)
     XCTAssertEqual(LLMClient().limits.total, 90)
     XCTAssertEqual(LLMClient().limits.idle, 45)
+    #if INTERNAL_DGX
     XCTAssertGreaterThanOrEqual(LLMClient(preset: .dgx).limits.firstToken, 240)
     XCTAssertEqual(LLMClient(preset: .dgx).limits.idle, 60)
+    #endif
     let text = (1...8).map { "合成待核词\($0)" }.joined(separator: "\n")
     let run = try QuickCoding(text, reader: V22Tests().licensed())
     _ = try await run.run()
@@ -983,6 +1021,7 @@ extension LLMClientTests {
   }
 }
 
+#if INTERNAL_DGX
 private actor StubJudge: Stage1CandidateJudge {
   let pause:Duration, advice:Advice
   var calls = 0
@@ -997,6 +1036,7 @@ private actor StubJudge: Stage1CandidateJudge {
     }
   }
 }
+#endif
 
 extension LLMClientTests {
   @MainActor func testOverlapAndTailFlushWhileFirstRoundStillRunning() async throws {
@@ -1018,6 +1058,7 @@ extension LLMClientTests {
     }
   }
 
+  #if INTERNAL_DGX
   func testJudgeBypassMarginTimeoutAndCancellation() async throws {
     let reader = try V22Tests().licensed(), identity = DictionaryIdentity(reader:reader)
     let calibration = TwoStageCodingOrchestrator.Calibration(dictionary:identity,confidence:0.95,margin:0.5)
@@ -1072,6 +1113,7 @@ extension LLMClientTests {
       XCTAssertEqual(result.metrics.firstPackets,manual ? 0 : 1)
     }
   }
+  #endif
 }
 
 extension LLMClientTests {
@@ -1081,6 +1123,7 @@ extension LLMClientTests {
     defer { try? FileManager.default.removeItem(at:dir) }
     let app = AppState(prefsStore:.init(ephemeral:true),cache:dir)
     app.activeReader = reader
+    app.aiEnabled = true
     app.aiClient = client()
     let run = try QuickCoding("血小板升高\n多处关节疼痛",reader:reader)
     _ = try await run.run()
@@ -1102,6 +1145,7 @@ extension LLMClientTests {
   }
 }
 
+#if INTERNAL_DGX
 extension LLMClientTests {
   private func clefAnswer(_ valid: Double, _ split: Double) -> String {
     #"{"answers":{"M1_valid":{"type":"noul","noul":\#(valid)},"M1_split":{"type":"noul","noul":\#(split)}}}"#
@@ -1332,6 +1376,7 @@ extension LLMClientTests {
     XCTAssertEqual(result.matched,0)
   }
 }
+#endif
 
 extension LLMClientTests {
   func testQualifierLossCannotPassEitherAIPipeline() {
@@ -1346,6 +1391,7 @@ extension LLMClientTests {
     XCTAssertTrue(ClinicalLinguistics.preservesQualifiers("指标升高",llt:"指标高",pt:"指标升高",english:[]))
   }
 
+  #if INTERNAL_DGX
   func testClefKeywordGrayOrUnavailableOnlyThenUsesCMSRoundTwo() async throws {
     let reader = try V22Tests().licensed()
     for reply in [StubHTTP.Reply.network(-1009),.body(200,"application/json",clefAnswer(0.89,0.11))] {
@@ -1364,9 +1410,11 @@ extension LLMClientTests {
       XCTAssertNil(result.firstError)
     }
   }
+  #endif
 }
 
 extension LLMClientTests {
+  #if INTERNAL_DGX
   func testHybridTopOnePassSplitOrDistinctPTChoice() async throws {
     let reader = try V22Tests().licensed()
     for (valid,split,winner,accepted) in [
@@ -1435,6 +1483,7 @@ extension LLMClientTests {
       }
     }
   }
+  #endif
 
   func testTemporalSiteAndRateGuards() {
     func passes(_ raw:String,_ name:String,_ domain:CodingType = .ae,_ english:String = "") -> Bool {
@@ -1462,6 +1511,7 @@ extension LLMClientTests {
   }
 }
 
+#if INTERNAL_DGX
 extension LLMClientTests {
   func testInitialSamePTBypassAndChoiceFailureDrain() async throws {
     let reader = try V22Tests().licensed()
@@ -1508,6 +1558,7 @@ extension LLMClientTests {
     }
   }
 }
+#endif
 
 extension LLMClientTests {
   func testGenericLesionMustPreserveAnatomicalSite() {
@@ -1535,6 +1586,7 @@ extension LLMClientTests {
   }
 }
 
+#if INTERNAL_DGX
 extension LLMClientTests {
   func testBothAIStagesKeepSiteFreeNoduleAsSuggestionOnly() async throws {
     let reader = try V22Tests().licensed()
@@ -1561,4 +1613,137 @@ extension LLMClientTests {
       XCTAssertEqual(rows.first?.triage,.aiSuggestion)
     }
   }
+}
+#endif
+
+extension LLMClientTests {
+  @MainActor func testEmptySandboxLocalImportAuditAndQuickWithoutTraffic() async throws {
+    let helper = CodingEngineTests(), dir = helper.root()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let reader = try helper.fixture(dir)
+    let resolver = CredentialResolver(file: dir.appending(path: "absent/.env"), environment: [:], lookup: { _ in nil })
+    let app = AppState(prefsStore: .init(ephemeral: true), cache: dir, credentialResolver: resolver)
+    XCTAssertFalse(app.isAIConfigured)
+    XCTAssertEqual(app.aiAvailabilityState, .disabled)
+    app.openAISettings()
+    XCTAssertEqual(app.settingsSection, .ai)
+    XCTAssertEqual(app.activeRootSheet, .settings)
+    app.activeRootSheet = nil
+    app.aiEnabled = true
+    XCTAssertEqual(app.aiAvailabilityState, .missingCMSKey)
+    XCTAssertFalse(app.aiClient.enabled)
+    app.activeReader = reader
+    StubHTTP.reset([])
+    let offline = client(key: "")
+    app.aiClient = offline
+    let doc = try ListingParser.parse(data: Data("AETERM,SITEID\n呕吐,A\nxyzxyzxyz,A".utf8), filename: "synthetic.csv")
+    app.coding.document = doc
+    await app.applyColumnMapping(overrides: doc.suggestedColumns, metaColumns: [])
+    XCTAssertEqual(app.coding.rowSummaries.map(\.triage), [.localConfirmed, .aiPending])
+    XCTAssertTrue(app.coding.lastAIBatchFailedIDs.isEmpty)
+    XCTAssertNil(app.lastAIBatch)
+    XCTAssertFalse(app.coding.isSuggesting)
+    XCTAssertFalse(app.coding.supplementingAI)
+    XCTAssertEqual(app.toast?.severity, .ok)
+    let session = try XCTUnwrap(app.coding.session)
+    let id = try XCTUnwrap(app.coding.rowSummaries.last?.id)
+    let single = try await app.requestAI(termID: id)
+    XCTAssertNil(single)
+    let batch = try await app.runAIBatchForAttention()
+    let direct = try await session.supplementAI(offline)
+    for result in [batch, direct] {
+      XCTAssertTrue(result.requiresConfiguration)
+      XCTAssertEqual(result.failed, 0)
+      XCTAssertNil(result.firstError)
+      XCTAssertFalse(result.message.contains("失败"))
+    }
+    let rows = try await app.runQuick("呕吐\nxyzxyzxyz", domain: .ae)
+    XCTAssertEqual(rows.map(\.triage), [.localConfirmed, .aiPending])
+    let quick = try XCTUnwrap(app.quick)
+    let delta = try await quick.session.requestAI(id: rows[1].id, client: offline)
+    XCTAssertNil(delta)
+    let after = await quick.rows()
+    XCTAssertEqual(rows, after)
+    let coded = try ListingParser.parse(data: Data("AETERM,AELLTCD\n呕吐,10000100".utf8), filename: "coded.csv")
+    try await app.startAudit(document: coded)
+    let audit = try XCTUnwrap(app.audit)
+    let original = try XCTUnwrap(audit.rows.first)
+    let proposed = try await app.requestAuditAI(rowID: original.id)
+    let raw = try await audit.proposeAI(rowID: original.id, client: offline)
+    XCTAssertNil(proposed)
+    XCTAssertNil(raw)
+    XCTAssertEqual(audit.rows.first?.submittedLLT, original.submittedLLT)
+    XCTAssertFalse(app.auditHasUnsavedEdits)
+    XCTAssertTrue(app.auditSuggestions.isEmpty)
+    XCTAssertTrue(StubHTTP.bodies.isEmpty)
+    app.openAISettings()
+    XCTAssertEqual(app.settingsSection, .ai)
+    XCTAssertEqual(app.activeTab, .settings)
+  }
+
+  @MainActor func testAvailabilityAndCustomGatewayWireEffort() async throws {
+    let dir = CodingEngineTests().root()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let app = AppState(prefsStore: .init(ephemeral: true), cache: dir)
+    app.aiEnabled = true
+    app.aiApiKey = "test-api-key-placeholder"
+    XCTAssertTrue(app.isAIConfigured)
+    app.aiEnabled = false
+    XCTAssertFalse(app.isAIConfigured)
+    app.aiEnabled = true
+    app.endpointID = .custom
+    app.aiApiKey = "test-api-key-placeholder"
+    XCTAssertEqual(app.aiAvailabilityState, .incompleteGateway)
+    app.aiCustomURL = "https://other.invalid/v1"
+    app.aiCustomModel = " "
+    app.aiApiKey = "test-api-key-placeholder"
+    XCTAssertFalse(app.aiClient.enabled)
+    app.aiCustomModel = "model-x"
+    app.aiApiKey = "  "
+    XCTAssertEqual(app.aiAvailabilityState, .missingGatewayKey)
+    app.aiApiKey = "test-api-key-placeholder"
+    XCTAssertTrue(app.isAIConfigured)
+    XCTAssertNil(app.aiUnconfiguredReason)
+    #if !INTERNAL_DGX
+    let ai = LLMClient(enabled: true, preset: app.currentAIPreset, apiKey: "test", effort: "medium", protocolClasses: [StubHTTP.self])
+    StubHTTP.reset([.body(200, "application/json", #"{"data":[{"id":"model-x"}]}"#), stream("OK")])
+    guard case .success = try await ai.probeConnection() else { return XCTFail() }
+    let body = try XCTUnwrap(try JSONSerialization.jsonObject(with: StubHTTP.bodies[1]) as? [String:Any])
+    XCTAssertEqual(body["reasoning_effort"] as? String, "medium")
+    #endif
+  }
+
+  #if !INTERNAL_DGX
+  @MainActor func testPublicSingleLayerDirectRecallSplitAndProgress() async throws {
+    let run = try QuickCoding("头痛\n血小板升高\n待确认表述甲\n待确认表述乙", reader: V22Tests().licensed())
+    let local = try await run.run()
+    XCTAssertEqual(local.map(\.triage), [.localConfirmed, .aiPending, .aiPending, .aiPending])
+    StubHTTP.reset([cmsCatalog, ordinary(#"{"1":["10051608",0.98],"2":"头痛","3":{"needs_split":true}}"#),
+                    ordinary(#"{"2":["10019211",0.99]}"#)])
+    let ai = LLMClient(enabled: true, apiKey: "test", protocolClasses: [StubHTTP.self])
+    var progress = [AIBatchProgress]()
+    let batch = try await run.session.supplementAI(ai, onBatch: { _, p in progress.append(p) })
+    XCTAssertEqual(StubHTTP.lock.withLock { StubHTTP.paths }, ["/v1/models", "/v1/chat/completions", "/v1/chat/completions"])
+    for data in StubHTTP.bodies.dropFirst() {
+      try checkFlashRequest(data, effort: "low")
+      XCTAssertTrue(String(decoding: data, as: UTF8.self).contains(LLMClient.efficientThinking))
+    }
+    XCTAssertEqual(batch.metrics.firstWrites, 1)
+    XCTAssertEqual(batch.metrics.secondWrites, 1)
+    XCTAssertEqual(batch.metrics.splitHolds, 1)
+    XCTAssertEqual(batch.matched + batch.attention + batch.skipped, 3)
+    XCTAssertEqual(batch.failed, 0)
+    XCTAssertEqual(progress.last?.completedUnique, 3)
+    XCTAssertEqual(progress.last?.totalUnique, 3)
+    XCTAssertFalse(batch.message.contains("快速初判"))
+    XCTAssertFalse(CodingTriageFilter.allCases.contains { $0.labelZh.contains("快速初判") })
+    let rows = await run.rows()
+    XCTAssertEqual(rows[0], local[0])
+    XCTAssertEqual(rows[1].llt?.code, 10051608)
+    XCTAssertEqual(rows[2].llt?.code, 10019211)
+    XCTAssertEqual(rows[3].triage, .manualAttention)
+    let pending = await run.session.aiEligibleIDs
+    XCTAssertTrue(pending.isEmpty)
+  }
+  #endif
 }

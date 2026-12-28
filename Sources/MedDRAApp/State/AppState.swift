@@ -960,7 +960,11 @@ final class CodingState {
                                            search:search,termID:drill)
             return indices.filter { i in
                 let row = table.rows[i]
+                #if INTERNAL_DGX
                 if mode == .coding { return triage != .fastPass || row.coding?.source == "快速匹配" }
+                #else
+                if mode == .coding { return true }
+                #endif
                 if let keys {
                     let key = OccurrenceKey(sheet:name,column:row.submitted?.id.column ?? table.targetColumnIndex ?? -1,
                                             row:row.originalRowNumber)
@@ -1042,7 +1046,9 @@ final class CodingState {
         let q = tableSearch.trimmingCharacters(in: .whitespacesAndNewlines)
         let buckets = triageFilter.buckets
         let filtered = base.filter { row in
+            #if INTERNAL_DGX
             if triageFilter == .fastPass && row.source != "快速匹配" { return false }
+            #endif
             if !buckets.isEmpty && !buckets.contains(row.triage) { return false }
             if !q.isEmpty {
                 let hitRaw = row.rawTerm.localizedCaseInsensitiveContains(q)
@@ -2137,7 +2143,11 @@ final class AppState {
     private(set) var pendingLocation: StudyQueryRecord?
     private var batchOwners = [UUID:UUID]()
     private var projectGeneration = 0
+    #if INTERNAL_DGX
     private(set) var candidatePipeline: TwoStageCodingOrchestrator?
+    #else
+    var candidatePipeline: CodingPipeline? { nil }
+    #endif
     var pendingGlobalConflict: Promotion?
     var showingProjectOverview: Bool = true
     var showNewProjectSheet: Bool = false
@@ -2162,8 +2172,9 @@ final class AppState {
         quickTask?.cancel()
         let run = try QuickCoding(text,domain:domain,reader:reader)
         quick = run
-        let task = Task { [decisionStore,aiClient,candidatePipeline] in
-            try await run.run(store:decisionStore,client:aiClient,pipeline:candidatePipeline)
+        let client = isAIConfigured ? aiClient : nil
+        let task = Task { [decisionStore,candidatePipeline] in
+            try await run.run(store:decisionStore,client:client,pipeline:candidatePipeline)
         }
         quickTask = task
         let result = try await task.value
@@ -2297,6 +2308,7 @@ final class AppState {
     @ObservationIgnored private var restoringAI = true
     private(set) var credentialSource: CredentialSource = .missing
     private(set) var aiEnabledExplicit: Bool?
+    #if INTERNAL_DGX
     private var fastTriagePreference: Bool?
     private(set) var fastTriageAvailable = false
     var enableFastTriage: Bool {
@@ -2307,6 +2319,7 @@ final class AppState {
             rebuildAIClient()
         }
     }
+    #endif
     var aiEnabled = false {
         didSet {
             guard !restoringAI else { return }
@@ -2315,6 +2328,7 @@ final class AppState {
         }
     }
     var endpointID:EndpointID = .cms { didSet { if endpointID != oldValue { resetAICredential() } } }
+    #if INTERNAL_DGX
     private var dgxModelID = LLMPreset.dgx.model
     var modelID: String {
         get { currentAIPreset.model }
@@ -2324,6 +2338,9 @@ final class AppState {
             rebuildAIClient()
         }
     }
+    #else
+    var modelID: String { currentAIPreset.model }
+    #endif
     var effortByModel = [String:String]() { didSet { rebuildAIClient() } }
     var aiCustomURL = "" { didSet { resetAICredential() } }
     var aiCustomModel = "" { didSet { rebuildAIClient() } }
@@ -2340,29 +2357,56 @@ final class AppState {
     var lastAIBatch:AIBatchResult?
     var currentAIPreset:LLMPreset {
         if endpointID == .custom {
-            return LLMPreset(name:"自定义接口",baseURL:endpointID.url(custom:aiCustomURL) ?? URL(fileURLWithPath:"/"),model:aiCustomModel.trimmingCharacters(in:.whitespacesAndNewlines))
+            return LLMPreset(name:endpointID.title,baseURL:endpointID.url(custom:aiCustomURL) ?? URL(fileURLWithPath:"/"),model:aiCustomModel.trimmingCharacters(in:.whitespacesAndNewlines))
         }
+        #if INTERNAL_DGX
         if endpointID == .cms { return .cms }
         var preset = LLMPreset.dgx
         preset.model = dgxModelID
         return preset
+        #else
+        return .cms
+        #endif
     }
     var credentialStatus:String {
         if !aiApiKey.isEmpty { return "使用临时密钥" }
         switch credentialSource {
         case .keychainOverride: return "使用钥匙串密钥"
-        case .envFile,.sharedEnvFile,.environment: return "已从本机环境自动识别密钥（可覆盖）"
+        case .envFile,.environment: return "已从本机环境自动识别密钥（可覆盖）"
         case .missing: return "未配置密钥"
         case .permissionError: return LLMClient.Failure.permission.localizedDescription
         }
     }
+    enum AIAvailabilityState: Equatable {
+        case configured, disabled, missingCMSKey, incompleteGateway, missingGatewayKey
+    }
+    var aiAvailabilityState: AIAvailabilityState {
+        guard aiEnabled else { return .disabled }
+        guard endpointID.url(custom: aiCustomURL) != nil, !modelID.isEmpty else { return .incompleteGateway }
+        if aiClient.enabled { return .configured }
+        return endpointID == .cms ? .missingCMSKey : .missingGatewayKey
+    }
+    var isAIConfigured: Bool { aiAvailabilityState == .configured }
+    var aiUnconfiguredReason: String? {
+        switch aiAvailabilityState {
+        case .configured: return nil
+        case .disabled: return "AI 辅助未开启"
+        case .missingCMSKey: return "未配置 CMS 网关密钥"
+        case .incompleteGateway: return "请填写有效的 HTTPS 接口地址和模型 ID"
+        case .missingGatewayKey: return "未填写网关密钥"
+        }
+    }
+    func openAISettings() {
+        openRootSheet(.settings, settingsSection: .ai)
+    }
     var aiStatusSummary:String {
-        guard aiEnabled else { return "AI 已关闭" }
-        guard aiClient.enabled else { return credentialStatus }
+        guard isAIConfigured else { return "未配置 AI" }
         switch endpointID {
+        #if INTERNAL_DGX
         case .dgx: return "DGX · \(currentAIPreset.model)"
+        #endif
         case .cms: return "CMS · \(LLMPreset.cmsModel)"
-        case .custom: return "自定义 · \(currentAIPreset.model)"
+        case .custom: return "通用网关 · \(currentAIPreset.model)"
         }
     }
     func handleColdLoadConfirmation(retry: @escaping () -> Void) {
@@ -2410,12 +2454,14 @@ final class AppState {
         let preset = currentAIPreset
         aiClient = LLMClient(enabled:aiEnabled,preset:preset,apiKey:key,effort:effortByModel[preset.model],
             permissionError:aiApiKey.isEmpty && credentialSource == .permissionError)
+        #if INTERNAL_DGX
         let dgx = endpointID == .custom || TwoStageCodingOrchestrator.externalDistribution ? nil : resolver?.resolve(.dgx)
-        fastTriageAvailable = dgx?.available == true
+        fastTriageAvailable = EndpointID.dgx.url() != nil && dgx?.available == true
         candidatePipeline = dgx.flatMap {
             TwoStageCodingOrchestrator.fastTriage(stage2: aiClient, endpointID: endpointID,
                                                    credential: $0, enabled: enableFastTriage)
         }
+        #endif
         if persist { savePreferences() }
     }
 
@@ -2517,11 +2563,15 @@ final class AppState {
         let allowRealInEphemeral = ProcessInfo.processInfo.environment["MEDDRA_ALLOW_REAL_CREDENTIAL_IN_EPHEMERAL"] == "1"
         resolver = credentialResolver ?? ((prefsStore.ephemeral && !allowRealInEphemeral) ? nil : CredentialResolver())
         endpointID = stored.endpointID
+        #if INTERNAL_DGX
         dgxModelID = DGXModel.find(stored.modelID)?.id ?? LLMPreset.dgx.model
+        #endif
         effortByModel = stored.effortByModel
         aiCustomURL = stored.customBaseURL
         aiCustomModel = stored.customModel
+        #if INTERNAL_DGX
         fastTriagePreference = stored.enableFastTriage
+        #endif
         aiEnabledExplicit = stored.aiEnabledExplicit
         aiEnabled = aiEnabledExplicit ?? (resolver?.resolve(endpointID,custom:aiCustomURL).available == true)
         restoringAI = false
@@ -2833,13 +2883,18 @@ final class AppState {
             pinnedItems: pinnedItems,
             historyItems: [] // Never persist free-text search history.
         )
+        #if INTERNAL_DGX
         prefs.enableFastTriage = fastTriagePreference
+        #endif
         prefs.aiEnabledExplicit = aiEnabledExplicit
         prefs.endpointID = endpointID
-        prefs.modelID = endpointID == .cms ? LLMPreset.cmsModel : dgxModelID
+        prefs.modelID = modelID
         prefs.effortByModel = effortByModel.filter {
-            $0.key == LLMPreset.cmsModel ? LLMPreset.cmsEfforts.contains($0.value)
-                : DGXModel.find($0.key)?.efforts.contains($0.value) == true
+            if $0.key == LLMPreset.cmsModel { return LLMPreset.cmsEfforts.contains($0.value) }
+            #if INTERNAL_DGX
+            if let model = DGXModel.find($0.key) { return model.efforts.contains($0.value) }
+            #endif
+            return LLMPreset.customEfforts.contains($0.value)
         }
         prefs.customBaseURL = EndpointID.custom.url(custom:aiCustomURL)?.absoluteString ?? ""
         prefs.customModel = aiCustomModel
@@ -4464,7 +4519,7 @@ final class AppState {
                 guard self.coding.suggestionGeneration == run, self.coding.session === session, self.activeIdentity == expectedIdentity else { return }
                 await self.coding.refreshFromSession(reader: reader, rebuildSuggestionsCache: true, currentIdentity: { [weak self] in self?.activeIdentity })
                 guard self.coding.suggestionGeneration == run, self.coding.session === session else { return }
-                if self.aiClient.enabled {
+                if self.isAIConfigured {
                     let startedAt = Date()
                     self.coding.aiBatchStartedAt = startedAt
                     self.coding.lastAIBatchElapsedSeconds = nil
@@ -4813,6 +4868,7 @@ final class AppState {
 
     @discardableResult
     func requestAI(termID:String) async throws -> CodingRowDelta? {
+        guard isAIConfigured else { return nil }
         guard coding.isVisible(termID) else { throw CodingError.superseded }
         guard !isCodingLocked, let session = coding.session, let reader = activeReader else { throw CodingError.superseded }
         let client = aiClient
@@ -6023,6 +6079,7 @@ extension AppState {
     }
 
     func retryFailedAIBatch() async {
+        guard isAIConfigured else { return }
         let failedSet = Set(coding.lastAIBatchFailedIDs)
         guard !failedSet.isEmpty, let session = coding.session, !coding.isSuggesting,
               let reader = activeReader, !isCodingLocked else { return }

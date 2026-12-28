@@ -45,6 +45,8 @@ public enum SourceKind: Sendable, Equatable {
     case local, unmatched, nonCurrent, conflict, compound, ambiguous, saved, inherited, manual, aiMatch, aiSuggestion
 }
 public struct AIBatchResult: Sendable {
+    public static let unconfigured = AIBatchResult(requiresConfiguration: true)
+    public internal(set) var requiresConfiguration = false
     public internal(set) var metrics = BatchMetrics()
     public internal(set) var diagnostic: String?
     public internal(set) var matched = 0, attention = 0
@@ -53,7 +55,8 @@ public struct AIBatchResult: Sendable {
     public var skipped: Int { skippedIDs.count }
     public internal(set) var firstError:String?
     public var message:String {
-        "AI 匹配 \(matched) 条，待核 \(attention) 条，跳过 \(skipped) 条，失败 \(failed) 条" + (firstError.map { "。"+$0 } ?? "")
+        if requiresConfiguration { return "未配置 AI · 仅本地词典匹配" }
+        return "AI 匹配 \(matched) 条，待核 \(attention) 条，跳过 \(skipped) 条，失败 \(failed) 条" + (firstError.map { "。"+$0 } ?? "")
     }
 }
 public struct CodingRowSummary: Identifiable, Equatable, Sendable {

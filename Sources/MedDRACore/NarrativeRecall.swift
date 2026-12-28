@@ -1,3 +1,4 @@
+#if INTERNAL_DGX
 import Foundation
 
 /// Search hints only. Never substitute a hint for the verbatim or feed it to stage zero.
@@ -37,3 +38,4 @@ enum NarrativeRecall {
         return hits
     }
 }
+#endif

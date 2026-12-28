@@ -13,16 +13,19 @@ from dmg_layout import layout
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'dist'
 NAME = 'MedDRA Browser Mac.app'
-VERSION = '2.5.0'
-BUILD_NUMBER = '8'
+VERSION = '2.5.1'
+BUILD_NUMBER = '9'
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 def run(*args, **kwargs):
     print('+', ' '.join(map(str, args)), flush=True)
     return subprocess.run(list(map(str, args)), check=True, **kwargs)
 
+# Keep the private hostname out of tracked sources, including this denylist.
+FORBIDDEN = ('spark-' + 'a321', 'DGX_HOME_API_KEY', 'DGX 集群', '/v1/systemone', 'sk-')
+
 def scan(folder):
-    allowed_shared = ('/Users/Shared/PersonalAppData/MedDRA', '/Users/Shared/PersonalAppData/ai.env')
+    allowed_shared = ('/Users/Shared/PersonalAppData/MedDRA',)
     for p in folder.rglob('*'):
         if p.is_symlink():
             if p.name != 'Applications' or os.readlink(p) != '/Applications':
@@ -33,6 +36,8 @@ def scan(folder):
         if p.is_file():
             content = p.read_bytes()
             for encoding in ('utf-8', 'utf-16le', 'utf-16be'):
+                if any(marker.encode(encoding) in content for marker in FORBIDDEN):
+                    raise RuntimeError(f'Forbidden Release marker ({encoding}): {p}')
                 scrubbed = content
                 for ok in allowed_shared:
                     scrubbed = scrubbed.replace(ok.encode(encoding), b'')
@@ -114,9 +119,11 @@ def verify_bundle_permissions(app: Path):
 
 def build(arch):
     run('python3', ROOT / 'scripts/sync_tokens.py', '--check', cwd=ROOT)
-    # Debug paths are excluded at compilation, not patched out of signed binaries.
+    # Keep Release optimization per file. Whole-module codegen on Swift 6.4.4
+    # produced a forbidden three-byte sequence in an arm64 instruction.
+    # Always scan the signed bytes, including machine code and assets.
     command = ['swift', 'build', '-c', 'release', '--product', 'MedDRAApp',
-               '-Xswiftc', '-gnone', '-Xswiftc', '-debug-prefix-map', '-Xswiftc', f'{ROOT}=/src/MedDRA']
+               '-Xswiftc', '-no-whole-module-optimization', '-Xswiftc', '-gnone', '-Xswiftc', '-debug-prefix-map', '-Xswiftc', f'{ROOT}=/src/MedDRA']
     for target in (['arm64', 'x86_64'] if arch == 'universal' else ['arm64']):
         command += ['--arch', target]
     run(*command, cwd=ROOT)

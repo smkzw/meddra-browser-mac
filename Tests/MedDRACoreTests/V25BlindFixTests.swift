@@ -142,7 +142,9 @@ import XCTest
         XCTAssertThrowsError(try QuickCoding("\n头痛\n\n恶心\tBAD",reader:reader)) {
             XCTAssertTrue($0.localizedDescription.contains("第 4 行"))
         }
+        #if INTERNAL_DGX
         XCTAssertFalse(DGXModel.Group.alternate.rawValue.contains("Spark"))
+        #endif
         let file = URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let text = try String(contentsOf:file.appending(path:"Sources/MedDRAApp/State/AppState.swift"),encoding:.utf8)
         XCTAssertFalse(text.contains("载入审阅草稿包（.meddra-draft.json）"))

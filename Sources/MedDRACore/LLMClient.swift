@@ -1,17 +1,23 @@
 import Foundation
 
+#if INTERNAL_DGX
 public struct FastTriageEvidence: Sendable {
   public enum Origin: String, Sendable { case local, narrative, keyword }
   public let origin: Origin, rank, candidateCount: Int
   public let margin: Double?, split: Double
 }
+#endif
 
 public struct AIRecommendation: Sendable {
+  #if INTERNAL_DGX
   public internal(set) var fastEvidence: FastTriageEvidence? = nil
+  #endif
   public let llt: MedDRATerm, confidence: Double, rationale: String, modelName: String
   public let firstTokenMS: Int, totalMS: Int
   let recallWarning: Bool
+  #if INTERNAL_DGX
   var fastPass = false
+  #endif
 }
 public enum ModelStatus: String, Sendable {
   case resident = "常驻在线"
@@ -242,13 +248,21 @@ public actor LLMClient {
     timeouts: AITimeouts = AITimeouts()
   ) {
     key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-    self.enabled = enabled && !key.isEmpty
+    self.enabled = enabled && !key.isEmpty && !permissionError
+      && EndpointID.custom.url(custom: preset.baseURL.absoluteString) != nil
+      && !preset.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     self.preset = preset
     self.permissionError = permissionError
+    #if INTERNAL_DGX
     let model = DGXModel.find(preset.model)
+    #endif
     self.batchPolicy = batchPolicy
     let legacy = effort == "off" ? "none" : (effort == "max" && preset.model.hasPrefix("deepseek") ? "xhigh" : effort)
+    #if INTERNAL_DGX
     let selected = model?.efforts.contains(legacy ?? "") == true ? legacy : model?.defaultEffort
+    #else
+    let selected = legacy.flatMap { LLMPreset.customEfforts.contains($0) ? $0 : nil }
+    #endif
     self.effort = AIBatchPolicy().resolvedEffort(for: preset, user: preset.usesFlash ? effort : selected)
     self.batchEffort = batchPolicy.resolvedEffort(for: preset, user: self.effort)
     var adjusted = timeouts
@@ -277,9 +291,13 @@ public actor LLMClient {
   private func validateConfiguration() throws {
     if permissionError { throw Failure.permission }
     guard enabled else { throw Failure.unavailable }
+    #if INTERNAL_DGX
     guard !preset.isCMS || preset.usesFlash, preset.model != "qwen-image",
       preset.baseURL != LLMPreset.dgx.baseURL || DGXModel.find(preset.model) != nil
     else { throw Failure.modelMissing }
+    #else
+    guard !preset.isCMS || preset.usesFlash else { throw Failure.modelMissing }
+    #endif
     guard EndpointID.custom.url(custom: preset.baseURL.absoluteString) != nil, !preset.model.isEmpty
     else { throw Failure.invalidURL }
   }
@@ -403,6 +421,7 @@ public actor LLMClient {
   private func catalog(deadline: Double? = nil) async throws -> CatalogProbe {
     struct Entry: Decodable {
       let id: String?
+      #if INTERNAL_DGX
       let status: Status?, meta: Meta?
       struct Meta: Decodable {
         let llamaswap: Route?
@@ -416,6 +435,7 @@ public actor LLMClient {
         }
         struct Value: Decodable { let value: String }
       }
+      #endif
     }
     struct List: Decodable { let data: [Entry] }
     let start = now()
@@ -431,6 +451,7 @@ public actor LLMClient {
                           elapsedMS: elapsed(start), authenticated: true)
     }
     guard let list = try? JSONDecoder().decode(List.self, from: a.line) else { throw Failure.invalid }
+    #if INTERNAL_DGX
     var ids = DGXModel.all.map(\.id)
     if preset.baseURL != LLMPreset.dgx.baseURL && !ids.contains(preset.model)
       && preset.model != "qwen-image"
@@ -468,6 +489,11 @@ public actor LLMClient {
     return CatalogProbe(
       models: ids.filter { states[$0] != nil }, status: states, elapsedMS: elapsed(start),
       authenticated: true)
+    #else
+    guard list.data.contains(where: { $0.id == preset.model }) else { throw Failure.modelMissing }
+    return CatalogProbe(models: [preset.model], status: [preset.model: .resident],
+                        elapsedMS: elapsed(start), authenticated: true)
+    #endif
   }
   public func probeCatalog() async throws -> CatalogProbe {
     try await limited { try await catalog() }
@@ -538,7 +564,7 @@ public actor LLMClient {
     return (preset.model, Double(ms) / 1000)
   }
 
-  static let efficientThinking = "请高效思考，优化思考的过程与思考的量级：直奔关键临床判断点，避免重复验算与冗余发散，以最少必要推理快速产出严格准确的最终结果。"
+  static let efficientThinking = "请高效思考，优化思考的过程与思考的量级：直奔关键临床/排期决策点，避免重复验算与冗余发散，以最少必要推理快速产出严格准确的最终结果。"
 
   private func chat(_ prompt: String, probe: Bool = false, batchTransfer: Transfer? = nil, probeDeadline: Double? = nil) async throws -> StreamBody {
     let batch = batchTransfer != nil
@@ -576,7 +602,7 @@ public actor LLMClient {
       }
       do {
         let result = try await read(
-          "chat/completions", body: JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]), probe: probe,
+          "chat/completions", body: JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes]), probe: probe,
           deadline: deadline, transfer: batchTransfer ?? Transfer())
         if result.truncated && !probe {
           if batch { throw Failure.truncated }
@@ -602,8 +628,12 @@ public actor LLMClient {
     try validateConfiguration()
     let ticket = epoch
     if !confirmed && Self.approval?.consume(for:owner) != true {
+      #if INTERNAL_DGX
       guard preset.isCMS || ["qwen","deepseek"].contains(preset.model),
             try await probeCatalog().status[preset.model] == .resident else { throw Failure.confirmation }
+      #else
+      guard try await probeCatalog().status[preset.model] == .resident else { throw Failure.confirmation }
+      #endif
     }
     guard ticket == epoch else { throw CancellationError() }
     return ticket

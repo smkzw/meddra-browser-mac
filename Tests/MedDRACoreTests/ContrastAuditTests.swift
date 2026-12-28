@@ -1708,7 +1708,11 @@ final class ContrastAuditTests: XCTestCase {
 
     @MainActor
     func testV24CMSSettingsViewEndpointLockedModelAndEffortChoices() {
+        #if INTERNAL_DGX
         XCTAssertEqual(EndpointID.allCases, [.cms, .dgx, .custom])
+        #else
+        XCTAssertEqual(EndpointID.allCases, [.cms, .custom])
+        #endif
         XCTAssertEqual(LLMPreset.cmsEfforts, ["low", "medium", "high"])
         XCTAssertFalse(LLMPreset.cmsEfforts.contains("none"))
         XCTAssertFalse(LLMPreset.cmsEfforts.contains("off"))
@@ -1720,18 +1724,22 @@ final class ContrastAuditTests: XCTestCase {
         XCTAssertEqual(app.endpointID, .cms)
         XCTAssertEqual(app.currentAIPreset.baseURL.absoluteString, "https://new-api.mediportal.com.cn/v1")
         XCTAssertEqual(app.currentAIPreset.model, LLMPreset.cmsModel)
+        #if INTERNAL_DGX
         app.modelID = "deepseek"
+        #endif
         XCTAssertEqual(app.currentAIPreset.model, LLMPreset.cmsModel, "CMS must lock strictly to glm-5.3-flash")
         app.aiEnabled = false
-        XCTAssertEqual(app.aiStatusSummary, "AI 已关闭")
+        XCTAssertEqual(app.aiStatusSummary, "未配置 AI")
         app.aiEnabled = true
-        app.aiApiKey = "sk-synthetic-test"
+        app.aiApiKey = "test-api-key-placeholder"
         XCTAssertEqual(app.aiStatusSummary, "CMS · glm-5.3-flash")
 
+        #if INTERNAL_DGX
         app.endpointID = .dgx
-        app.aiApiKey = "sk-synthetic-test"
+        app.aiApiKey = "test-api-key-placeholder"
         XCTAssertEqual(app.currentAIPreset.model, "deepseek")
         XCTAssertEqual(app.aiStatusSummary, "DGX · deepseek")
+        #endif
         app.resetAICredential()
         XCTAssertFalse(SettingsView.cleanAIError(LLMClient.Failure.http(503)).contains("503"))
         XCTAssertFalse(SettingsView.cleanAIError(NSError(domain: "AI", code: 503, userInfo: [NSLocalizedDescriptionKey: "服务繁忙 [AI_HTTP_503]"])).contains("503"))
@@ -1749,16 +1757,20 @@ final class ContrastAuditTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             XCTAssertEqual(host.bounds.width, 960, accuracy: 0.5)
         }
+        #if INTERNAL_DGX
         app.endpointID = .dgx
-        let dgxHost = NSHostingView(
+        #else
+        app.endpointID = .custom
+        #endif
+        let gatewayHost = NSHostingView(
             rootView: SettingsView(appState: app)
                 .environment(\.palette, AppPalette(scheme: .light))
                 .environment(\.colorScheme, .light)
                 .frame(width: 960, height: 680)
         )
-        dgxHost.frame = NSRect(x: 0, y: 0, width: 960, height: 680)
-        dgxHost.layoutSubtreeIfNeeded()
-        XCTAssertEqual(dgxHost.bounds.width, 960, accuracy: 0.5)
+        gatewayHost.frame = NSRect(x: 0, y: 0, width: 960, height: 680)
+        gatewayHost.layoutSubtreeIfNeeded()
+        XCTAssertEqual(gatewayHost.bounds.width, 960, accuracy: 0.5)
     }
 
     @MainActor
@@ -2024,7 +2036,9 @@ final class ContrastAuditTests: XCTestCase {
         samples.append(contentsOf: BooleanOperator.uiCases.map(\.labelZh))
         samples.append(contentsOf: CodingType.allCases.map(\.chineseShortName))
         samples.append(contentsOf: ReviewTriageFilter.allCases.map(\.labelZh))
+        #if INTERNAL_DGX
         samples.append(CodingTriageFilter.fastPass.labelZh)
+        #endif
         for text in samples {
             for word in banned {
                 XCTAssertFalse(text.contains(word), "COPY-02 violation '\(word)' in '\(text)'")
@@ -2630,12 +2644,14 @@ final class ContrastAuditTests: XCTestCase {
             }
         }
 
+        #if INTERNAL_DGX
         // Verify preference preservation when AI master switch toggles off/on
         let prefBefore = app.enableFastTriage
         app.aiEnabled = false
         XCTAssertEqual(app.enableFastTriage, prefBefore)
         app.aiEnabled = true
         XCTAssertEqual(app.enableFastTriage, prefBefore)
+        #endif
 
         // Zero JEV strings anywhere in Sources/MedDRAApp
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -2647,19 +2663,22 @@ final class ContrastAuditTests: XCTestCase {
             XCTAssertFalse(text.contains("JEV"), "Found banned JEV copy in \(url.lastPathComponent)")
         }
 
-        // Verify updated two-step hybrid fast-triage disclosure copy and zero engineering jargon
         let settingsText = try String(contentsOf: root.appending(path: "Sources/MedDRAApp/Views/SettingsSheet.swift"), encoding: .utf8)
+        #if INTERNAL_DGX
         XCTAssertTrue(settingsText.contains("启用后，本机集群初判服务会收到脱敏原话、分类和本地首选术语；若首选不匹配且无需拆分，会再核对最多五个不同首选术语（PT）对应的候选；所选模型返回检索词后，查到的候选也会按同样步骤核对；初判服务不可用时，由所选模型继续处理。"))
         XCTAssertFalse(settingsText.contains("发送脱敏原话、分类与首选术语，服务不可用时自动静默跳过"))
+        #endif
         let settingsLower = settingsText.lowercased()
         for banned in ["jev", "noul", "choice", "clef"] {
             XCTAssertFalse(settingsLower.contains(banned), "Found banned engineering term '\(banned)' in SettingsSheet.swift")
         }
 
+        #if INTERNAL_DGX
         // Verify aiCompletionStrip copy presents stage1FastPass as subset of matched (never additive)
         let ws = try String(contentsOf: root.appending(path: "Sources/MedDRAApp/Views/CodingWorkspaceView.swift"), encoding: .utf8)
         XCTAssertTrue(ws.contains("（含快速初判 \\(batch.metrics.stage1FastPass) 条）"))
         XCTAssertTrue(ws.contains("含快速初判 \\(fastPassCountInScope)"))
+        #endif
         let qv = try String(contentsOf: root.appending(path: "Sources/MedDRAApp/Views/QuickCodeView.swift"), encoding: .utf8)
         XCTAssertTrue(qv.contains("（手术史）"))
         XCTAssertTrue(qv.contains("（既往病史）"))

@@ -4,18 +4,34 @@ import XCTest
 
 final class CMSConfigurationTests: XCTestCase {
   @MainActor func testPresetDefaultsMigrationAndSwitching() throws {
+    #if INTERNAL_DGX
     XCTAssertEqual(EndpointID.allCases, [.cms, .dgx, .custom])
     XCTAssertEqual(LLMPreset.builtins, [.cms, .dgx])
+    #else
+    XCTAssertEqual(EndpointID.allCases, [.cms, .custom])
+    XCTAssertEqual(EndpointID.allCases.map(\.title), ["CMS 网关（默认 · GLM-5.3 Flash）", "通用可配置网关"])
+    XCTAssertEqual(LLMPreset.builtins, [.cms])
+    #endif
     XCTAssertEqual(LLMPreset.cms.baseURL.absoluteString, "https://new-api.mediportal.com.cn/v1")
-    XCTAssertEqual(LLMPreset.dgx.baseURL.absoluteString, "https://spark-a321.tail623d86.ts.net/v1")
+
     for endpoint in ["publicCN", "publicGlobal", "unknown", "cms", "dgx"] {
       let data = try JSONSerialization.data(withJSONObject: [
-        "endpointID": endpoint, "modelID": "qwen",
+        "endpointID": endpoint, "modelID": "qwen", "enableFastTriage": true,
+        "inspectorWidth": 415, "customModel": "saved-model", "aiEnabledExplicit": false,
         "effortByModel": ["qwen": "off", "deepseek": "max", LLMPreset.cmsModel: "none"]
       ])
       let prefs = try JSONDecoder().decode(StoredPreferences.self, from: data)
+      #if INTERNAL_DGX
       XCTAssertEqual(prefs.endpointID, endpoint == "dgx" ? .dgx : .cms)
       XCTAssertEqual(prefs.modelID, endpoint == "dgx" ? "qwen" : "glm-5.3-flash")
+      #else
+      XCTAssertEqual(prefs.endpointID, .cms)
+      XCTAssertEqual(prefs.modelID, LLMPreset.cmsModel)
+      XCTAssertFalse(String(decoding: try JSONEncoder().encode(prefs), as: UTF8.self).contains("enableFastTriage"))
+      #endif
+      XCTAssertEqual(prefs.inspectorWidth, 415)
+      XCTAssertEqual(prefs.customModel, "saved-model")
+      XCTAssertEqual(prefs.aiEnabledExplicit, false)
       XCTAssertEqual(prefs.effortByModel["qwen"], "none")
       XCTAssertEqual(prefs.effortByModel["deepseek"], "xhigh")
       XCTAssertEqual(prefs.effortByModel[LLMPreset.cmsModel], "low")
@@ -23,9 +39,12 @@ final class CMSConfigurationTests: XCTestCase {
     let root = CodingEngineTests().root()
     defer { try? FileManager.default.removeItem(at: root) }
     let app = AppState(prefsStore: .init(ephemeral: true), cache: root)
+    #if INTERNAL_DGX
     app.modelID = "deepseek"
+    #endif
     XCTAssertEqual(app.modelID, "glm-5.3-flash")
     XCTAssertEqual(app.aiClient.preset, .cms)
+    #if INTERNAL_DGX
     app.endpointID = .dgx
     XCTAssertEqual(app.modelID, "deepseek")
     app.modelID = "qwen"
@@ -33,6 +52,7 @@ final class CMSConfigurationTests: XCTestCase {
     XCTAssertEqual(app.currentAIPreset, .cms)
     app.endpointID = .dgx
     XCTAssertEqual(app.modelID, "qwen")
+    #endif
     app.endpointID = .custom
     app.aiCustomURL = "https://other.invalid/v1"
     app.aiCustomModel = "a-local-model"
@@ -44,19 +64,19 @@ final class CMSConfigurationTests: XCTestCase {
     let fm = FileManager.default
     try fm.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: root) }
-    let file = root.appending(path: ".env"), shared = root.appending(path: "ai.env")
-    for (endpoint, variable) in [(EndpointID.cms, "CMS_SMK_API_KEY"), (.dgx, "DGX_HOME_API_KEY")] {
-      let other: EndpointID = endpoint == .dgx ? .cms : .dgx
-      let values = (0..<4).map { _ in UUID().uuidString }
+    let file = root.appending(path: ".env")
+    var cases = [(EndpointID.cms, "CMS_SMK_API_KEY", EndpointID.custom)]
+    #if INTERNAL_DGX
+    cases.append((.dgx, "DGX_HOME_API_KEY", .cms))
+    #endif
+    for (endpoint, variable, other) in cases {
+      let values = (0..<3).map { _ in UUID().uuidString }
       func resolver(_ env: [String:String] = [:], keychain: Bool = false) -> CredentialResolver {
-        CredentialResolver(file: file, sharedFile: shared, environment: env) {
+        CredentialResolver(file: file, environment: env) {
           keychain && $0 == endpoint.rawValue ? values[0] : nil
         }
       }
-      try Data("export \(variable)='\(values[3])'\n".utf8).write(to: shared)
-      try fm.setAttributes([.posixPermissions: 0o640], ofItemAtPath: shared.path)
-      XCTAssertEqual(resolver().resolve(endpoint).source, .sharedEnvFile)
-      XCTAssertTrue(resolver().resolve(endpoint).key == values[3])
+      XCTAssertEqual(resolver().resolve(endpoint).source, .missing)
       try Data("\(variable)=\(values[2])".utf8).write(to: file)
       try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
       XCTAssertEqual(resolver().resolve(endpoint).source, .envFile)
@@ -70,9 +90,9 @@ final class CMSConfigurationTests: XCTestCase {
       XCTAssertFalse(manual.resolve(other).available)
       XCTAssertFalse(manual.resolve(.custom, custom: "https://other.invalid/v1").available)
       XCTAssertFalse(manual.resolve(endpoint).description.contains(values[0]))
-      try fm.removeItem(at: file)
-      try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: shared.path)
+      try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
       XCTAssertEqual(resolver().resolve(endpoint).source, .permissionError)
+      try fm.removeItem(at: file)
     }
   }
 

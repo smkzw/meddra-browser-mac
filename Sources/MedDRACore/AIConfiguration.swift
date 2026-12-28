@@ -3,11 +3,28 @@ import Foundation
 import Security
 
 public enum EndpointID: String, CaseIterable, Codable, Sendable {
-  case cms, dgx, custom
+  case cms
+  #if INTERNAL_DGX
+  case dgx
+  #endif
+  case custom
+
+  public var title: String {
+    switch self {
+    case .cms: return "CMS 网关（默认 · GLM-5.3 Flash）"
+    #if INTERNAL_DGX
+    case .dgx: return "DGX 集群（内网 · DeepSeek Low）"
+    #endif
+    case .custom: return "通用可配置网关"
+    }
+  }
 
   public func url(custom: String = "") -> URL? {
     switch self {
-    case .dgx: return URL(string: "https://spark-a321.tail623d86.ts.net/v1")
+    #if INTERNAL_DGX
+    case .dgx:
+      return EndpointID.custom.url(custom: ProcessInfo.processInfo.environment["MEDDRA_INTERNAL_BASE_URL"] ?? "")
+    #endif
     case .cms: return URL(string: "https://new-api.mediportal.com.cn/v1")
     case .custom:
       guard var c = URLComponents(string: custom.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -27,6 +44,7 @@ public enum EndpointID: String, CaseIterable, Codable, Sendable {
   }
 }
 
+#if INTERNAL_DGX
 public struct DGXModel: Identifiable, Sendable {
   public enum Group: String, Sendable {
     case resident = "常驻主力"
@@ -52,6 +70,7 @@ public struct DGXModel: Identifiable, Sendable {
   ]
   public static func find(_ id: String) -> Self? { all.first { $0.id == id } }
 }
+#endif
 
 public struct LLMPreset: Sendable, Equatable {
   public var name: String, baseURL: URL, model: String
@@ -62,9 +81,16 @@ public struct LLMPreset: Sendable, Equatable {
   }
   public static let cmsModel = "glm-5.3-flash"
   public static let cmsEfforts = ["low", "medium", "high"]
+  public static let customEfforts = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
   public static let cms = Self(name: "CMS 网关", baseURL: EndpointID.cms.url()!, model: cmsModel)
-  public static let dgx = Self(name: "DGX 集群", baseURL: EndpointID.dgx.url()!, model: "deepseek")
+  #if INTERNAL_DGX
+  public static var dgx: Self {
+    Self(name: "DGX 集群", baseURL: EndpointID.dgx.url() ?? URL(fileURLWithPath: "/"), model: "deepseek")
+  }
   public static let builtins = [cms, dgx]
+  #else
+  public static let builtins = [cms]
+  #endif
 
   // Match the host too, so a custom URL cannot bypass the gateway's allowlist.
   var isCMS: Bool {
@@ -105,7 +131,7 @@ public struct AIBatchPolicy: Sendable {
 }
 
 public enum CredentialSource: Sendable {
-  case keychainOverride, environment, envFile, sharedEnvFile, missing, permissionError
+  case keychainOverride, environment, envFile, missing, permissionError
 }
 public struct Credential: Sendable, CustomStringConvertible {
   public let source: CredentialSource
@@ -116,18 +142,19 @@ public struct Credential: Sendable, CustomStringConvertible {
 public struct CredentialResolver: Sendable {
   private static let service = "com.meddrabrowser.ai"
   private let file: URL
-  private let sharedFile: URL?
   private let environment: [String: String]
   private let lookup: @Sendable (String) throws -> String?
   public init() {
     file = URL.homeDirectory.appending(path: ".omp/agent/.env")
-    sharedFile = URL(fileURLWithPath: "/Users/Shared/PersonalAppData/ai.env")
-    environment = ProcessInfo.processInfo.environment.filter { ["DGX_HOME_API_KEY", "CMS_SMK_API_KEY"].contains($0.key) }
+    var variables = ["CMS_SMK_API_KEY"]
+    #if INTERNAL_DGX
+    variables.append("DGX_HOME_API_KEY")
+    #endif
+    environment = ProcessInfo.processInfo.environment.filter { variables.contains($0.key) }
     lookup = { try Self.readKey($0) }
   }
-  init(file: URL, sharedFile: URL? = nil, environment: [String: String], lookup: @escaping @Sendable (String) throws -> String?) {
+  init(file: URL, environment: [String: String], lookup: @escaping @Sendable (String) throws -> String?) {
     self.file = file
-    self.sharedFile = sharedFile
     self.environment = environment
     self.lookup = lookup
   }
@@ -182,28 +209,29 @@ public struct CredentialResolver: Sendable {
         return Credential(source: .keychainOverride, key: try Self.clean(value))
       }
       guard endpoint != .custom else { return missing }
+      #if INTERNAL_DGX
       let variable = endpoint == .cms ? "CMS_SMK_API_KEY" : "DGX_HOME_API_KEY"
+      #else
+      let variable = "CMS_SMK_API_KEY"
+      #endif
       let value = try Self.clean(environment[variable] ?? "")
       if !value.isEmpty { return Credential(source: .environment, key: value) }
-      if let key = try Self.readEnv(file, variable: variable, shared: false) {
+      if let key = try Self.readEnv(file, variable: variable) {
         return Credential(source: .envFile, key: key)
-      }
-      if let sharedFile, let key = try Self.readEnv(sharedFile, variable: variable, shared: true) {
-        return Credential(source: .sharedEnvFile, key: key)
       }
       return missing
     } catch { return Credential(source: .permissionError, key: "") }
   }
 
-  private static func readEnv(_ file: URL, variable: String, shared: Bool) throws -> String? {
+  private static func readEnv(_ file: URL, variable: String) throws -> String? {
     let fd = open(file.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
     if fd < 0 && errno == ENOENT { return nil }
     guard fd >= 0 else { throw LLMClient.Failure.permission }
     let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     defer { try? handle.close() }
     var s = stat()
-    guard fstat(fd, &s) == 0, s.st_mode & S_IFMT == S_IFREG, shared || s.st_uid == getuid(),
-      (shared ? [0o400, 0o600, 0o440, 0o640] : [0o400, 0o600]).contains(s.st_mode & 0o7777), s.st_size <= 65536
+    guard fstat(fd, &s) == 0, s.st_mode & S_IFMT == S_IFREG, s.st_uid == getuid(),
+      [0o400, 0o600].contains(s.st_mode & 0o7777), s.st_size <= 65536
     else { throw LLMClient.Failure.permission }
     let data = try handle.read(upToCount: 65537) ?? Data()
     guard data.count <= 65536,

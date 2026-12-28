@@ -455,12 +455,11 @@ struct SidebarView: View {
 
             // Row 2: AI status -> jump straight to AI settings
             Button {
-                appState.settingsSection = .ai
-                appState.switchWorkspace(to: .settings, animated: true)
+                appState.openAISettings()
             } label: {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(appState.aiClient.enabled ? palette.semantic(.p3).fg : palette.inkMuted)
+                        .fill(appState.isAIConfigured ? palette.semantic(.p3).fg : palette.inkMuted)
                         .frame(width: 6, height: 6)
                     Text(appState.aiStatusSummary)
                         .font(AppPalette.microFont())

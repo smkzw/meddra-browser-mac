@@ -9,15 +9,22 @@ final class V23Tests: XCTestCase {
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
     let url = dir.appending(path: "test.env")
+    #if INTERNAL_DGX
     try Data("\u{feff}  export DGX_HOME_API_KEY = 'example=#' # ignored\r\n".utf8).write(to: url)
+    #else
+    try Data("export CMS_SMK_API_KEY = 'example=#' # ignored\n".utf8).write(to: url)
+    #endif
     let resolver = CredentialResolver(file: url, environment: [:], lookup: { _ in nil })
     for mode in [0o600, 0o400, 0o644] {
       try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: url.path)
+      #if INTERNAL_DGX
       XCTAssertEqual(resolver.resolve(.dgx).source, mode == 0o644 ? .permissionError : .envFile)
+      #else
+      XCTAssertEqual(resolver.resolve(.cms).source, mode == 0o644 ? .permissionError : .envFile)
+      #endif
     }
     let other = CredentialResolver(
-      file: url, environment: ["DGX_HOME_API_KEY":"synthetic"], lookup: { $0 == "cms" ? "override" : nil })
-    XCTAssertEqual(other.resolve(.dgx).source, .environment)
+      file: url, environment: ["CMS_SMK_API_KEY":"synthetic"], lookup: { $0 == "cms" ? "override" : nil })
     XCTAssertEqual(other.resolve(.cms).source, .keychainOverride)
     XCTAssertEqual(other.resolve(.custom).source, .missing)
     XCTAssertEqual(other.resolve(.custom, custom: "https://other.invalid").source, .missing)

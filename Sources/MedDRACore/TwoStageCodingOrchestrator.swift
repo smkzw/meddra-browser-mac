@@ -1,3 +1,4 @@
+#if INTERNAL_DGX
 import Foundation
 
 public struct Candidate: Sendable {
@@ -42,7 +43,7 @@ public struct TwoStageCodingOrchestrator: Sendable {
 
     public static func fastTriage(stage2: LLMClient, endpointID: EndpointID, credential: Credential,
                                  enabled: Bool, external: Bool = false) -> Self? {
-        guard enabled, !external, !externalDistribution, stage2.enabled, endpointID != .custom,
+        guard EndpointID.dgx.url() != nil, enabled, !external, !externalDistribution, stage2.enabled, endpointID != .custom,
               endpointID.url() == stage2.preset.baseURL, credential.available else { return nil }
         return Self(stage2: stage2, endpointID: endpointID, stage1: Clef2Stage1Judge(key: credential.key),
                     internalOptIn: true, timeout: .seconds(80))
@@ -136,3 +137,9 @@ public struct TwoStageCodingOrchestrator: Sendable {
         return Selection(accepted:accepted)
     }
 }
+
+public typealias CodingPipeline = TwoStageCodingOrchestrator
+#else
+/// No optional preprocessing service exists in public builds.
+public enum CodingPipeline {}
+#endif

@@ -248,7 +248,7 @@ public actor CodingSession {
                               columnOverrides: listing.columnOverrides, selectedMetaColumns: listing.selectedMetaColumns, items: items, summary: summary, diffSummary: diffSummary, fingerprint:fingerprint, overrides:Array(overrides.values))
     }
     public func suggestBatch(chunkSize: Int = 20, candidateLimit: Int = 12, store:DecisionStore? = nil, client:LLMClient? = nil,
-                             pipeline:TwoStageCodingOrchestrator? = nil,
+                             pipeline:CodingPipeline? = nil,
                              progress: @escaping @Sendable (SuggestionProgress) -> Void = { _ in }) async throws {
         try requireCurrentDictionary(); try Task.checkCancellation()
         cancelRequests()
@@ -670,8 +670,15 @@ extension CodingSession {
                 kind = .saved; code = saved.lltCode; state = .matched; source = projectKeys.contains(ListingTerm.key(saved.normalizedRawTerm,saved.domain)) ? "项目决策库" : "决策库"
             } else if let ai {
                 code = ai.llt.code; kind = .aiSuggestion; source = "AI 建议"
-                if mode == .coding && (ai.fastPass || ai.confidence >= 0.90) && Self.safeAI(ai,raw:term.rawTerm,domain:term.codingType,hits:response?.hits ?? [],reader:reader) {
-                    state = .matched; kind = .aiMatch; source = ai.fastPass ? "快速匹配" : "AI 匹配"
+                #if INTERNAL_DGX
+                let confident = ai.fastPass || ai.confidence >= 0.90
+                let matchLabel = ai.fastPass ? "快速匹配" : "AI 匹配"
+                #else
+                let confident = ai.confidence >= 0.90
+                let matchLabel = "AI 匹配"
+                #endif
+                if mode == .coding && confident && Self.safeAI(ai,raw:term.rawTerm,domain:term.codingType,hits:response?.hits ?? [],reader:reader) {
+                    state = .matched; kind = .aiMatch; source = matchLabel
                 }
             } else if let top, top.clinicalWarning == nil, top.score >= 91, top.matchChannel.rawValue <= 2,
                       !SearchEngine.negated(term.rawTerm),
@@ -804,6 +811,7 @@ extension CodingSession {
     }
 
     public func requestAI(id:String,client:LLMClient) async throws -> CodingRowDelta? {
+        guard client.enabled else { return nil }
         try requireCurrentDictionary()
         prepareRows()
         try listing.validateColumnRoles()
@@ -849,11 +857,12 @@ extension CodingSession {
     @discardableResult
     public func supplementAI(
         _ client: LLMClient, confirmed: Bool = false, onlyIDs: Set<String>? = nil,
-        pipeline: TwoStageCodingOrchestrator? = nil,
+        pipeline: CodingPipeline? = nil,
         onBatch: @escaping @MainActor @Sendable ([CodingRowDelta], AIBatchProgress) -> Void = { _,_ in },
         onUpdate: @escaping @MainActor @Sendable (CodingRowDelta?, SuggestionProgress) -> Void = { _,_ in }
     ) async throws -> AIBatchResult {
         try requireCurrentDictionary()
+        guard client.enabled else { lastAIBatch = .unconfigured; return .unconfigured }
         guard batchTask == nil else { throw CodingError.superseded }
         let task = Task { try await runPackets(client,confirmed:confirmed,onlyIDs:onlyIDs,pipeline:pipeline,onBatch:onBatch,onUpdate:onUpdate) }
         batchTask = task
@@ -861,7 +870,7 @@ extension CodingSession {
         return try await withTaskCancellationHandler(operation:{ try await task.value },onCancel:{ task.cancel() })
     }
 
-    private func runPackets(_ client: LLMClient,confirmed:Bool,onlyIDs:Set<String>?,pipeline:TwoStageCodingOrchestrator?,
+    private func runPackets(_ client: LLMClient,confirmed:Bool,onlyIDs:Set<String>?,pipeline:CodingPipeline?,
         onBatch: @escaping @MainActor @Sendable ([CodingRowDelta], AIBatchProgress) -> Void,
         onUpdate: @escaping @MainActor @Sendable (CodingRowDelta?, SuggestionProgress) -> Void
     ) async throws -> AIBatchResult {
@@ -904,6 +913,7 @@ extension CodingSession {
         }
         await flush(true)
         func elapsedMS() -> Int { Int((ProcessInfo.processInfo.systemUptime - start) * 1000) }
+        #if INTERNAL_DGX
         struct Check: Sendable {
             let job: Job, question: JudgeItem, hits: [SearchHit], origin: FastTriageEvidence.Origin
             let pool: [Candidate]
@@ -942,20 +952,34 @@ extension CodingSession {
             } else { direct.append(item) }
         }
         queue = scheduler.pack(direct)
+        #else
+        queue = scheduler.pack(inputs)
+        #endif
         enum Response {
             case packet(Packet, LLMClient.PacketResponse)
             case eligible(Packet)
-            case judged([Check], Int, TwoStageCodingOrchestrator.Selection?)
+            #if INTERNAL_DGX
+            case judged([Check], Int, CodingPipeline.Selection?)
+            #endif
             case refresh
         }
         do {
             try await withThrowingTaskGroup(of:Response.self) { group in
                 var active = 0, stopped = false, waiting = 0, refreshing = false
+                #if INTERNAL_DGX
                 var judging = false, cursor = 0
+                #endif
                 var sentFirst = Set<String>(), sentSecond = Set<String>()
-                while !queue.isEmpty || active > 0 || waiting > 0 || judging || cursor < triage.count || !keywords.isEmpty || !initialChoices.isEmpty || !recalledChoices.isEmpty {
+                while true {
+                    #if INTERNAL_DGX
+                    let preprocessing = judging || cursor < triage.count || !keywords.isEmpty || !initialChoices.isEmpty || !recalledChoices.isEmpty
+                    #else
+                    let preprocessing = false
+                    #endif
+                    if queue.isEmpty && active == 0 && waiting == 0 && !preprocessing { break }
                     try Task.checkCancellation()
                     guard generation == ticket else { throw CodingError.superseded }
+                    #if INTERNAL_DGX
                     let drain = active == 0 && waiting == 0 && queue.isEmpty
                     if !judging, let pipeline, cursor < triage.count || !initialChoices.isEmpty ||
                         keywords.count >= 12 || recalledChoices.count >= 12 ||
@@ -991,6 +1015,7 @@ extension CodingSession {
                             return .judged(batch, began, choices)
                         }
                     }
+                    #endif
                     while !queue.isEmpty && active < scheduler.limit {
                         var packet = queue.removeFirst()
                         let pending = packet.items.filter { item in
@@ -1017,12 +1042,17 @@ extension CodingSession {
                             .packet(packet, await client.packet(prompt,ticket:epoch))
                         }
                     }
+                    #if INTERNAL_DGX
                     if active == 0 && waiting == 0 && !judging { continue }
+                    #else
+                    if active == 0 && waiting == 0 { continue }
+                    #endif
                     guard let event = try await group.next() else { break }
                     try Task.checkCancellation()
                     guard ticket == generation else { throw CodingError.superseded }
                     let packet: Packet, response: LLMClient.PacketResponse
                     switch event {
+                    #if INTERNAL_DGX
                     case .judged(let batch, let began, let choices):
                         judging = false
                         let end = elapsedMS()
@@ -1099,6 +1129,7 @@ extension CodingSession {
                         }
                         if !deltas.isEmpty { await flush(true) }
                         continue
+                    #endif
                     case .refresh:
                         refreshing = false
                         if !deltas.isEmpty { await flush(true) }
@@ -1159,6 +1190,7 @@ extension CodingSession {
                         if let reason = a.hold {
                             reviewHolds[id] = reason
                             deltas.append(updateRow(id))
+                            if a.needsSplit == true { result.metrics.splitHolds += 1 }
                             result.metrics.manualHolds += 1
                             if input.round == 1 { result.metrics.firstManualHolds += 1 }
                             result.skippedIDs.append(id)
@@ -1173,9 +1205,13 @@ extension CodingSession {
                             let next = Job(id,id:input.id,domain:input.domain,raw:input.term,decision:item.decision,
                                            hits:recall.hits,reader:reader,round:2)
                             guard recall.compoundAlert == nil, !next.input.candidates.isEmpty else { result.skippedIDs.append(id); continue }
+                            #if INTERNAL_DGX
                             if pipeline?.usesClef == true, !result.metrics.stage1Fallback, let entry = check(next) {
                                 keywords.append(entry)
                             } else { second.append(next) }
+                            #else
+                            second.append(next)
+                            #endif
                             continue
                         }
                         guard let code = a.lltCode, input.candidates.contains(where: { $0.first == code }),
@@ -1191,6 +1227,7 @@ extension CodingSession {
                         let delta = updateRow(id)
                         deltas.append(delta)
                         filled += count
+                        if input.round == 1 { result.metrics.firstWrites += 1 } else { result.metrics.secondWrites += 1 }
                         if delta.row.sourceKind == .aiMatch { result.matched += 1 }
                         else { result.attention += 1 }
                     }

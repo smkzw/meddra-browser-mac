@@ -1,6 +1,8 @@
 # MedDRA 智能编码 · macOS 原生工作站
 
-SwiftUI + AppKit，macOS 14 及以上；macOS 26 及以上使用 Liquid Glass，较早系统使用原生材质。版本 2.5.0 支持 Apple Silicon 与 Intel（Universal），无第三方 SwiftPM 依赖，默认离线运行，不含 MedDRA 词典。
+SwiftUI + AppKit，macOS 14 及以上；macOS 26 及以上使用 Liquid Glass，较早系统使用原生材质。版本 2.5.1 支持 Apple Silicon 与 Intel（Universal），无第三方 SwiftPM 依赖，不含 MedDRA 词典。
+
+未开启 AI 或未配置密钥时，仅使用本地词典匹配。CMS 网关固定使用 `glm-5.3-flash`，可在设置中填写密钥，也可从进程环境或 `~/.omp/agent/.env` 读取 `CMS_SMK_API_KEY`。如未手动关闭 AI，首次发现可用密钥时会默认启用。通用可配置网关使用独立的 HTTPS 地址、模型 ID 和密钥。
 
 采用与 WHODrug 工作站一致的左侧 208pt 融合侧栏（含顶部「当前项目切换器」）与 KV v1.1 亮琥珀视觉规范，统一为 4+1 双子架构：
 
@@ -35,4 +37,4 @@ python3 scripts/verify_release.py '/path/to/MedDRA'
 
 打包需 macOS 工具、Chrome 和 Python 3。图标校验脚本 `scripts/verify_icon.py` 需要 Pillow，可在当前虚拟环境执行 `python3 -m pip install Pillow`。应用运行时无需 Python。
 
-2.5.0 的输出位于 `dist/`，包括 `MedDRA Browser Mac.app`、`meddra-browser-mac.dmg`、`meddra-browser-mac-app.zip` 与 `SHA256SUMS.txt`。安装盘另含 `安装指引.pdf` 和 `放行入口.webloc`，不包含词典或索引。
+2.5.1 的输出位于 `dist/`，包括 `MedDRA Browser Mac.app`、`meddra-browser-mac.dmg`、`meddra-browser-mac-app.zip` 与 `SHA256SUMS.txt`。安装盘另含 `安装指引.pdf` 和 `放行入口.webloc`，不包含词典或索引。

@@ -1447,12 +1447,14 @@ struct CodingWorkspaceView: View {
         .background(palette.elevated)
     }
 
+    #if INTERNAL_DGX
     private var fastPassCountInScope: Int {
         if isRowMode, let sheet = currentSheet {
             return sheet.rows.filter { $0.coding?.source == "快速匹配" }.count
         }
         return appState.coding.activeUniqueRows().filter { $0.source == "快速匹配" }.count
     }
+    #endif
 
     // MARK: - Layer 3 (Review Mode): Clinical Review Capsules + Reversible Consistency Drawer Toggle
     private var reviewToolbar: some View {
@@ -1715,7 +1717,9 @@ struct CodingWorkspaceView: View {
     // MARK: - Layer 3: Three-Bucket Triage Capsules + Conditional 快速初判 + AI Batch + Search (30pt GEOM-01)
     private func triageAndSearchToolbar(counts: [CodingTriageBucket: Int]) -> some View {
         let localCount = counts[.localConfirmed, default: 0]
+        #if INTERNAL_DGX
         let fastCount = fastPassCountInScope
+        #endif
         let aiPending = counts[.aiPending, default: 0]
         let aiMatched = counts[.aiMatched, default: 0]
         let aiSuggestion = counts[.aiSuggestion, default: 0]
@@ -1728,9 +1732,11 @@ struct CodingWorkspaceView: View {
         return HStack(spacing: 6) {
             triageCapsule(filter: .all, count: allTotal, dotColor: nil, tooltip: isRowViewActive ? "当前工作表全部已映射行" : "全部唯一原话")
             triageCapsule(filter: .localConfirmed, count: localCount, dotColor: palette.semantic(.ok).fg, tooltip: "词典精确或同义规则确定、决策库及上轮沿用（不消耗 AI）")
+            #if INTERNAL_DGX
             if fastCount > 0 {
                 triageCapsule(filter: .fastPass, count: fastCount, dotColor: palette.textAccent, tooltip: "高速语义核对自动确定，已通过本地词典核验")
             }
+            #endif
             triageCapsule(
                 filter: .aiAssisted,
                 count: aiTotal,
@@ -1894,7 +1900,11 @@ struct CodingWorkspaceView: View {
             Image(systemName: hasError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                 .font(.system(size: 11.5))
                 .foregroundStyle(st.fg)
+            #if INTERNAL_DGX
             let fastText = batch.metrics.stage1FastPass > 0 ? "（含快速初判 \(batch.metrics.stage1FastPass) 条）" : ""
+            #else
+            let fastText = ""
+            #endif
             Text("AI 辨析完成 · 自动确定 \(batch.matched) 条\(fastText)")
                 .font(AppPalette.microFont(weight: .medium))
                 .foregroundStyle(st.fg)
@@ -2177,12 +2187,14 @@ struct CodingWorkspaceView: View {
                     appState.coding.triageFilter = .aiMatchedOnly
                 }
             }
+            #if INTERNAL_DGX
             if fastPassCountInScope > 0 {
                 statusDot()
                 statusCountButton("含快速初判 \(fastPassCountInScope)", active: appState.coding.triageFilter == .fastPass) {
                     appState.coding.triageFilter = .fastPass
                 }
             }
+            #endif
             if pendingTotal > 0 {
                 statusDot()
                 statusCountButton("待处理 \(pendingTotal)", active: appState.coding.triageFilter == .manualAttention, highlight: true) {
@@ -2697,10 +2709,8 @@ struct CodingWorkspaceView: View {
     // MARK: - Actions
     private func triggerAIBatch() {
         guard !isLocked else { return }
-        guard appState.aiClient.enabled else {
-            appState.showToast("请先在设置中启用 AI 并确认密钥可用", severity: .p2)
-            appState.settingsSection = .ai
-            appState.switchWorkspace(to: .settings)
+        guard appState.isAIConfigured else {
+            appState.openAISettings()
             return
         }
         Task {
@@ -2724,10 +2734,8 @@ struct CodingWorkspaceView: View {
 
     private func triggerSingleAI(rowID: String) {
         guard !isLocked else { return }
-        guard appState.aiClient.enabled else {
-            appState.showToast("请先在设置中启用 AI 并确认密钥可用", severity: .p2)
-            appState.settingsSection = .ai
-            appState.switchWorkspace(to: .settings)
+        guard appState.isAIConfigured else {
+            appState.openAISettings()
             return
         }
         aiRequestingRowID = rowID

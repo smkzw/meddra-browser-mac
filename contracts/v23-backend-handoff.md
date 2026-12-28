@@ -4,7 +4,7 @@
 
 ## DGX 实网记录
 
-独立 Swift 程序链接本树 Release 的 MedDRACore，在私有临时目录中运行。进程移除同名环境变量，检查 CredentialResolver 返回 .envFile，使用默认 DGX 地址 https://spark-a321.tail623d86.ts.net/v1。仅用合成原话。真实 EDC 回归离线进行。未打印或保存密钥、请求头、推理过程。
+独立 Swift 程序链接本树 Release 的 MedDRACore，在私有临时目录中运行。进程移除同名环境变量，检查 CredentialResolver 返回 .envFile，使用默认 DGX 地址 https://<internal-intranet-gateway>/v1。仅用合成原话。真实 EDC 回归离线进行。未打印或保存密钥、请求头、推理过程。
 
 - 最后一次目录检查耗时 63 ms。带鉴权依次请求 /models 和 /catalog.json，均为 HTTP 200。返回 7 个对话模型，qwen、deepseek 为常驻在线，lingsante、deepseek-x、glm、glm:fast、inkling 均未加载。未列出生图模型。
 - 二级探活均重新核对目录。qwen（low）477 ms，deepseek（none）133 ms。收到首个非空文本增量即断流，包含可能先到的思考文本。未向其他模型发推理请求。

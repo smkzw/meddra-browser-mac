@@ -28,18 +28,27 @@ public struct AIBatchProgress: Sendable {
   }
 }
 public struct BatchMetrics: Sendable {
+  #if INTERNAL_DGX
   public struct JudgeStep: Sendable {
     public internal(set) var items = 0, packets = 0, milliseconds = 0, passed = 0
     public internal(set) var singleSkipped = 0, samePTSkipped = 0
   }
   public internal(set) var initialTop = JudgeStep(), initialChoice = JudgeStep()
   public internal(set) var recalledTop = JudgeStep(), recalledChoice = JudgeStep()
-  public internal(set) var firstManualHolds = 0
+  #endif
+  public internal(set) var firstManualHolds = 0, splitHolds = 0
+  public internal(set) var firstWrites = 0, secondWrites = 0
+  #if INTERNAL_DGX
   public internal(set) var stage1Packets = 0, stage1Items = 0, stage1FastPass = 0, stage1Fallback = false
   public internal(set) var narrativeRecovered = 0, singleItems = 0, keywordItems = 0, keywordPackets = 0
+  #endif
   public internal(set) var firstItems = 0, secondItems = 0, manualHolds = 0
+  #if INTERNAL_DGX
   public internal(set) var initialJudgeMS = 0, keywordJudgeMS = 0
   public internal(set) var stage1StartMS: Int?, stage1EndMS: Int?, stage2StartMS: Int?
+  #else
+  public internal(set) var stage2StartMS: Int?
+  #endif
   public internal(set) var firstTokenMS = [Int](), packetMS = [Int]()
   public internal(set) var truncations = 0, requestErrors = 0, validationSplits = 0
   public internal(set) var firstPackets = 0, secondPackets = 0, splits = 0, backoffs = 0, peak = 0
@@ -80,6 +89,7 @@ struct BatchScheduler {
   struct Answer: Decodable {
     let id: String, lltCode, keyword, rationale: String?, confidence: Double
     var hold: String? = nil
+    var needsSplit: Bool? = nil
   }
   struct Packet: Sendable {
     let items: [Item]
@@ -160,7 +170,8 @@ struct BatchScheduler {
       for (id, value) in root where !duplicates.contains(id) {
         guard !id.isEmpty, id.utf8.allSatisfy({ (48...57).contains($0) }) else { continue }
         if let reason = reviewReason(value) {
-          result[id] = Answer(id:id,lltCode:nil,keyword:nil,rationale:nil,confidence:0,hold:reason)
+          let split = (value as? [String:Any])?["needs_split"] as? Bool == true
+          result[id] = Answer(id:id,lltCode:nil,keyword:nil,rationale:nil,confidence:0,hold:reason,needsSplit:split)
         } else if let row = value as? [String:Any], let keyword = row["keyword"] as? String,
                   !keyword.isEmpty, keyword.count <= 120,
                   Set(row.keys).isSubset(of:["keyword","needs_split","needs_review","uncertain","manual_review"]) {
@@ -190,7 +201,8 @@ struct BatchScheduler {
     for case let row as [String: Any] in array {
       guard let id = row["id"] as? String else { continue }
       if let reason = reviewReason(row) {
-        result[id] = Answer(id:id,lltCode:nil,keyword:nil,rationale:nil,confidence:0,hold:reason)
+        result[id] = Answer(id:id,lltCode:nil,keyword:nil,rationale:nil,confidence:0,hold:reason,
+                            needsSplit:row["needs_split"] as? Bool == true)
         continue
       }
       if result[id]?.hold != nil { continue }

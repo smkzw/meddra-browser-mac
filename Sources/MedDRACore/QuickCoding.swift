@@ -44,7 +44,7 @@ public struct QuickCoding: Sendable {
     }
 
     public func run(store: DecisionStore? = nil, client: LLMClient? = nil,
-                    pipeline: TwoStageCodingOrchestrator? = nil) async throws -> [CodingRowSummary] {
+                    pipeline: CodingPipeline? = nil) async throws -> [CodingRowSummary] {
         try await session.suggestBatch(store: store, client: client, pipeline: pipeline)
         return await rows()
     }

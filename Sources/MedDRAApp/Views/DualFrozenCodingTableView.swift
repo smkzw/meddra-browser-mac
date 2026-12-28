@@ -50,7 +50,11 @@ func codingTriageBadgeStyle(_ row: CodingRowSummary, palette: AppPalette) -> (te
         return (label, s.fg, s.bg, s.border)
     case .aiMatched:
         let s = palette.nsSemantic(.p3)
+        #if INTERNAL_DGX
         let label = row.source == "快速匹配" ? "快速初判" : "AI 已确定"
+        #else
+        let label = "AI 已确定"
+        #endif
         return (label, s.fg, s.bg, s.border)
     case .aiSuggestion:
         let s = palette.nsSemantic(.p3)

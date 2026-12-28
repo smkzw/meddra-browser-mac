@@ -1057,10 +1057,8 @@ struct AuditWorkbenchView: View {
     }
 
     private func triggerAuditAI(row: AuditRow) {
-        guard appState.aiClient.enabled else {
-            appState.showToast("请先在设置中启用 AI 并确认密钥可用", severity: .p2)
-            appState.settingsSection = .ai
-            appState.switchWorkspace(to: .settings)
+        guard appState.isAIConfigured else {
+            appState.openAISettings()
             return
         }
         aiRequestingRowID = row.id

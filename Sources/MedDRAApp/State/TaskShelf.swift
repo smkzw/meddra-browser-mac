@@ -265,6 +265,7 @@ extension AppState {
 
   @discardableResult
   func requestAuditAI(rowID: ReviewRowID) async throws -> AIRecommendation? {
+    guard isAIConfigured else { return nil }
     guard let engine = audit, engine.dictionary == activeIdentity,
       auditRows(in: .filtered).contains(where: { $0.id == rowID })
     else { throw CodingError.superseded }
@@ -279,6 +280,7 @@ extension AppState {
 
   @discardableResult
   func runAIBatchForAttention() async throws -> AIBatchResult {
+    guard isAIConfigured else { return .unconfigured }
     guard let session = coding.session, !coding.isSuggesting, let reader = activeReader,
       !isCodingLocked
     else { throw CodingError.superseded }

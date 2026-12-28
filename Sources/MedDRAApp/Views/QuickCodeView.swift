@@ -494,10 +494,8 @@ struct QuickCodeView: View {
             appState.showToast("该条已人工处置，未发起 AI 辨析", severity: .p2)
             return
         }
-        guard appState.aiClient.enabled else {
-            appState.showToast("请先在设置中启用 AI 并确认密钥可用", severity: .p2)
-            appState.settingsSection = .ai
-            appState.switchWorkspace(to: .settings)
+        guard appState.isAIConfigured else {
+            appState.openAISettings()
             return
         }
         aiRequestingID = row.id

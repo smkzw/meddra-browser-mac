@@ -158,7 +158,9 @@ enum CodingStatusGroupFilter: String, CaseIterable, Identifiable {
 enum CodingTriageFilter: String, CaseIterable, Identifiable {
     case all
     case localConfirmed
+    #if INTERNAL_DGX
     case fastPass
+    #endif
     case aiAssisted
     case manualAttention
     case manualAdjusted
@@ -172,7 +174,9 @@ enum CodingTriageFilter: String, CaseIterable, Identifiable {
         switch self {
         case .all: return "全部"
         case .localConfirmed: return "免 AI · 本地确定"
+        #if INTERNAL_DGX
         case .fastPass: return "快速初判"
+        #endif
         case .aiAssisted: return "AI 辅助辨析"
         case .manualAttention: return "需人工关注 / 质疑"
         case .manualAdjusted: return "已人工确认"
@@ -186,7 +190,9 @@ enum CodingTriageFilter: String, CaseIterable, Identifiable {
         switch self {
         case .all: return []
         case .localConfirmed: return [.localConfirmed]
+        #if INTERNAL_DGX
         case .fastPass: return [.aiMatched]
+        #endif
         case .aiAssisted: return [.aiPending, .aiMatched, .aiSuggestion]
         case .manualAttention: return [.manualAttention]
         case .manualAdjusted: return [.manualAdjusted]
@@ -542,7 +548,9 @@ struct ToastMessage: Identifiable, Equatable {
 
 struct StoredPreferences: Codable {
     var aiEnabledExplicit: Bool?
+    #if INTERNAL_DGX
     var enableFastTriage: Bool?
+    #endif
     var endpointID: EndpointID = .cms
     var modelID = LLMPreset.cmsModel
     var effortByModel = [String:String]()
@@ -567,7 +575,11 @@ struct StoredPreferences: Codable {
         case inspectorWidth, codingInspectorWidth, browseSidebarWidth, browseGridViewMode
         case showBrowseSidebar, showInspector, codingColumnWidths
         case pinnedItems, historyItems
+        #if INTERNAL_DGX
         case aiEnabledExplicit, enableFastTriage, endpointID, modelID, effortByModel, customBaseURL, customModel
+        #else
+        case aiEnabledExplicit, endpointID, modelID, effortByModel, customBaseURL, customModel
+        #endif
     }
 
     init() {}
@@ -604,17 +616,22 @@ struct StoredPreferences: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        #if INTERNAL_DGX
         enableFastTriage = try c.decodeIfPresent(Bool.self, forKey:.enableFastTriage)
+        #endif
         aiEnabledExplicit = try c.decodeIfPresent(Bool.self, forKey:.aiEnabledExplicit)
         endpointID = (try? c.decode(EndpointID.self,forKey:.endpointID)) ?? .cms
+        #if INTERNAL_DGX
         let savedModel = try? c.decode(String.self,forKey:.modelID)
         modelID = endpointID == .cms ? LLMPreset.cmsModel : DGXModel.find(savedModel ?? "")?.id ?? LLMPreset.dgx.model
+        #endif
         effortByModel = try c.decodeIfPresent([String:String].self,forKey:.effortByModel) ?? [:]
         if let old = effortByModel[LLMPreset.cmsModel] { effortByModel[LLMPreset.cmsModel] = LLMPreset.cmsEffort(old) }
         if effortByModel["qwen"] == "off" { effortByModel["qwen"] = "none" }
         for id in ["deepseek", "deepseek-x"] where effortByModel[id] == "max" { effortByModel[id] = "xhigh" }
         customBaseURL = try c.decodeIfPresent(String.self,forKey:.customBaseURL) ?? ""
         customModel = try c.decodeIfPresent(String.self,forKey:.customModel) ?? ""
+        if endpointID == .custom { modelID = customModel }
         rootPaths = try c.decodeIfPresent([String].self, forKey: .rootPaths) ?? []
         lastSelectedVersion = try c.decodeIfPresent(String.self, forKey: .lastSelectedVersion)
         appearance = try c.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system

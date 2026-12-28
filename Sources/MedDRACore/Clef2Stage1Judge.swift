@@ -1,3 +1,4 @@
+#if INTERNAL_DGX
 import Foundation
 
 /// Only packet-local identifiers cross this boundary. No project, row, document or subject fields.
@@ -115,8 +116,8 @@ public struct Clef2Stage1Judge: Stage1CandidateJudge {
     }
 
     public func judge(_ items: [JudgeItem]) async throws -> [Judgement] {
-        guard !key.isEmpty else { throw LLMClient.Failure.unavailable }
-        var request = URLRequest(url: EndpointID.dgx.url()!.appendingPathComponent("systemone"), timeoutInterval: 75)
+        guard !key.isEmpty, let base = EndpointID.dgx.url() else { throw LLMClient.Failure.unavailable }
+        var request = URLRequest(url: base.appendingPathComponent("systemone"), timeoutInterval: 75)
         request.httpMethod = "POST"
         request.httpBody = try Self.body(items)
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
@@ -139,3 +140,4 @@ public struct Clef2Stage1Judge: Stage1CandidateJudge {
         return try Self.decode(data, items: items)
     }
 }
+#endif
